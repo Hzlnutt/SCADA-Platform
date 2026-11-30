@@ -536,6 +536,11 @@ export const DEFAULT_CT3_EQ_CONFIGS: ConfigEqRow[] = [
   { tagKey: "CT3_FASTENERS_TIGHT", tagName: "CT-3 Fasteners & Bolts Tightening", baseline: 3400, lowLimit: 0, highLimit: 4000, unit: "h", enableAlert: true, suppressAlert: false, status: "—" }
 ];
 
+export const DEFAULT_BOILER5_EQ_CONFIGS: ConfigEqRow[] = [
+  { tagKey: "BURNER_B5", tagName: "Burner Boiler-5 Running Hours", baseline: 64745, lowLimit: 0, highLimit: 75000, unit: "h", enableAlert: true, suppressAlert: false, status: "ON" },
+  { tagKey: "BOILER_B5", tagName: "Boiler-5 Main Unit Running Hours", baseline: 123434, lowLimit: 0, highLimit: 150000, unit: "h", enableAlert: true, suppressAlert: false, status: "ON" }
+];
+
 export type ConfigTagRow = {
   tagKey: string;
   tagName: string;
@@ -620,6 +625,26 @@ export const getDefaultSensorConfigs = (unitId: string): ConfigTagRow[] => {
     ];
   }
 
+  if (unitId === "boiler-5" || unitId === "boiler-factory-2") {
+    return [
+      { tagKey: "boiler-5/flowmeter_gas", tagName: "Gas Flowmeter (Boiler-5)", lowLimit: 0, baseline: 1100000, highLimit: 2000000, unit: "Nm³", enableAlert: false, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/flowmeter_gas_view", tagName: "Gas Flowmeter View", lowLimit: 0, baseline: 1100000, highLimit: 2000000, unit: "Nm³", enableAlert: false, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/gas_total", tagName: "Total Gas Consumption", lowLimit: 0, baseline: 1690000, highLimit: 5000000, unit: "Nm³", enableAlert: false, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/press_steam_b5", tagName: "Steam Pressure B5", lowLimit: 6.0, baseline: 8.8, highLimit: 11.0, unit: "bar", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/temp_steam_b5", tagName: "Steam Temperature B5", lowLimit: 150.0, baseline: 179.0, highLimit: 195.0, unit: "°C", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/flow_steam_b5", tagName: "Steam Flow Rate B5", lowLimit: 100.0, baseline: 805.0, highLimit: 1500.0, unit: "kg/h", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/total_steam_b5", tagName: "Total Steam Production B5", lowLimit: 0, baseline: 29460000, highLimit: 50000000, unit: "kg", enableAlert: false, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/boiler_pressure", tagName: "Boiler Drum Pressure", lowLimit: 6.0, baseline: 8.9, highLimit: 11.0, unit: "bar", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/header_pressure", tagName: "Main Header Steam Pressure", lowLimit: 6.5, baseline: 9.6, highLimit: 12.0, unit: "bar", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/boiler_level", tagName: "Boiler Drum Water Level", lowLimit: 40.0, baseline: 63.0, highLimit: 85.0, unit: "%", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/status_burner", tagName: "Burner Operation Status", lowLimit: 0, baseline: 1, highLimit: 1, unit: "status", enableAlert: false, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/burner_on", tagName: "Burner ON/OFF Status", lowLimit: 0, baseline: 1, highLimit: 1, unit: "status", enableAlert: false, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/burner_trouble", tagName: "Burner Trouble Alarm", lowLimit: 0, baseline: 0, highLimit: 1, unit: "status", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/burner_running_hour", tagName: "Burner Running Hours", lowLimit: 0, baseline: 64745, highLimit: 100000, unit: "hrs", enableAlert: true, suppressAlert: false, direction: "above" },
+      { tagKey: "boiler-5/boiler_running_hour", tagName: "Boiler Running Hours", lowLimit: 0, baseline: 123434, highLimit: 200000, unit: "hrs", enableAlert: true, suppressAlert: false, direction: "above" }
+    ];
+  }
+
   const isCooling = unitId === "cooling-water-1" || unitId === "cooling-water-2" || unitId === "cooling-water-3";
   if (!isCooling) {
     return [
@@ -678,6 +703,7 @@ export const getDefaultEqConfigs = (unitId: string): ConfigEqRow[] => {
   if (unitId === "cooling-water-1") return DEFAULT_CT1_EQ_CONFIGS;
   if (unitId === "cooling-water-2") return DEFAULT_CT2_EQ_CONFIGS;
   if (unitId === "cooling-water-3") return DEFAULT_CT3_EQ_CONFIGS;
+  if (unitId === "boiler-5" || unitId === "boiler-factory-2") return DEFAULT_BOILER5_EQ_CONFIGS;
   if (unitId.includes("hvac") || unitId.includes("ahu")) return DEFAULT_HVAC_EQ_CONFIGS;
   return DEFAULT_EQ_CONFIGS;
 };

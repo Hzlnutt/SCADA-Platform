@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { NextFunction, Request, Response, Router } from "express";
 import { authenticate, authorize } from "../auth/auth.middleware";
 import {
   getCategoriesHandler,
@@ -40,10 +40,19 @@ import {
   reorderEquipmentItemsHandler,
   renameEquipmentCategoryHandler,
   verifyAndRegisterNewPmHandler,
-  discoverEndpointPmsHandler
+  discoverEndpointPmsHandler,
+  streamBoiler5SseHandler,
+  getBoilerTrendHandler
 } from "./config.controller";
 
 export const configRouter = Router();
+
+function attachQueryTokenToHeader(req: Request, _res: Response, next: NextFunction) {
+  if (!req.headers.authorization && typeof req.query.token === "string" && req.query.token.trim()) {
+    req.headers.authorization = `Bearer ${req.query.token.trim()}`;
+  }
+  next();
+}
 
 const configAdminRoles = [
   "admin",
@@ -86,6 +95,8 @@ configRouter.post("/config/api-sources", authenticate, authorize(configAdminRole
 configRouter.patch("/config/api-sources/:id", authenticate, authorize(configAdminRoles), updateApiSourceHandler);
 configRouter.delete("/config/api-sources/:id", authenticate, authorize(configAdminRoles), deleteApiSourceHandler);
 configRouter.post("/config/api-sources/test", authenticate, testApiSourceHandler);
+configRouter.get("/config/boiler5/stream", attachQueryTokenToHeader, authenticate, streamBoiler5SseHandler);
+configRouter.get("/config/boiler/trend", authenticate, getBoilerTrendHandler);
 configRouter.get("/config/api-sources-map", authenticate, getApiSourcesMapHandler);
 configRouter.post("/config/api-sources-map", authenticate, authorize(configAdminRoles), upsertApiSourcesMapHandler);
 

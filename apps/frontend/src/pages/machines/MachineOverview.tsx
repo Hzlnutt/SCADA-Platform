@@ -127,6 +127,21 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/makeup_wtr_ph": "Scaled_PH_Makeup",
   "cooling-water/makeup_wtr_vol": "Scaled_Vol_Makeup",
   "cooling-water/blowdown_vol": "Scaled_Vol_Blowdown",
+  "boiler-5/flowmeter_gas": "flowmeterGas",
+  "boiler-5/flowmeter_gas_view": "flowmeterGasView",
+  "boiler-5/gas_total": "gasTotal",
+  "boiler-5/press_steam_b5": "pressSteamB5",
+  "boiler-5/temp_steam_b5": "tempSteamB5",
+  "boiler-5/flow_steam_b5": "flowSteamB5",
+  "boiler-5/total_steam_b5": "totalSteamB5",
+  "boiler-5/boiler_pressure": "boilerPressure",
+  "boiler-5/header_pressure": "headerPressure",
+  "boiler-5/boiler_level": "boilerLevel",
+  "boiler-5/status_burner": "statusBurner",
+  "boiler-5/burner_on": "burnerOn",
+  "boiler-5/burner_trouble": "burnerTrouble",
+  "boiler-5/burner_running_hour": "burnerRunningHour",
+  "boiler-5/boiler_running_hour": "boilerRunningHour",
 };
 
 function StandardMachineOverview({
@@ -159,9 +174,16 @@ function StandardMachineOverview({
 
   // Reset and sync API sources from LocalStorage/Postgres when unitId changes
   useEffect(() => {
+    const isBoiler5Unit = unitId === "boiler-5" || unitId === "boiler-factory-2";
     const defaultMap: Record<string, string> = {};
     if (unitId.startsWith("cooling-water")) {
       const defaultUrl = "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/cooling3";
+      const sensorList = getDefaultSensorConfigs(unitId);
+      sensorList.forEach((s) => {
+        defaultMap[s.tagKey] = defaultUrl;
+      });
+    } else if (isBoiler5Unit) {
+      const defaultUrl = "boiler_gas_consumption";
       const sensorList = getDefaultSensorConfigs(unitId);
       sensorList.forEach((s) => {
         defaultMap[s.tagKey] = defaultUrl;
@@ -175,7 +197,7 @@ function StandardMachineOverview({
         const parsed = JSON.parse(savedUrls);
         const healed: Record<string, string> = {};
         Object.entries(parsed).forEach(([key, val]) => {
-          if (typeof val === "string") {
+          if (typeof val === "string" && (!isBoiler5Unit || key.startsWith("boiler-5/"))) {
             healed[key] = val;
           }
         });
@@ -195,7 +217,7 @@ function StandardMachineOverview({
         const map: Record<string, string> = {};
         if (Array.isArray(parsed)) {
           parsed.forEach((row: any) => {
-            if (row.tagKey && row.jsonKey) {
+            if (row.tagKey && row.jsonKey && (!isBoiler5Unit || row.tagKey.startsWith("boiler-5/"))) {
               map[row.tagKey] = row.jsonKey;
             }
           });
@@ -214,11 +236,17 @@ function StandardMachineOverview({
     )
       .then((res) => {
         if (res && res.success) {
-          if (res.sources) {
-            setApiSourceUrls((prev) => ({ ...prev, ...res.sources }));
-            localStorage.setItem(`scada.config.api_sources.${unitId}`, JSON.stringify(res.sources));
+          const hasValidBoilerSources =
+            !isBoiler5Unit ||
+            (res.sources && Object.keys(res.sources).some((k) => k.startsWith("boiler-5/")));
+          if (res.sources && hasValidBoilerSources) {
+            setApiSourceUrls((prev) => ({ ...defaultMap, ...prev, ...res.sources }));
+            localStorage.setItem(`scada.config.api_sources.${unitId}`, JSON.stringify({ ...defaultMap, ...res.sources }));
           }
-          if (res.rows) {
+          const hasValidBoilerRows =
+            !isBoiler5Unit ||
+            (Array.isArray(res.rows) && res.rows.some((r: any) => r.tagKey?.startsWith("boiler-5/")));
+          if (res.rows && hasValidBoilerRows) {
             localStorage.setItem(`scada.config.api_sources_list.${unitId}`, JSON.stringify(res.rows));
             const map: Record<string, string> = {};
             res.rows.forEach((row: any) => {
@@ -338,10 +366,20 @@ function StandardMachineOverview({
   // Load sensor configurations from Configuration page (local storage or default)
   const sensorConfigs = useMemo(() => {
     let configs = getDefaultSensorConfigs(unitId);
-    const savedSensor = localStorage.getItem(`scada.config.sensor.${unitId}`);
+    const savedSensor =
+      localStorage.getItem(`scada.config.${unitId}`) ||
+      localStorage.getItem(`scada.config.sensor.${unitId}`);
     if (savedSensor) {
       try {
-        configs = JSON.parse(savedSensor);
+        const parsed = JSON.parse(savedSensor);
+        const isBoiler5Unit = unitId === "boiler-5" || unitId === "boiler-factory-2";
+        if (
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          (!isBoiler5Unit || parsed.some((r: any) => r.tagKey?.startsWith("boiler-5/")))
+        ) {
+          configs = parsed;
+        }
       } catch (e) {}
     }
     return configs;
@@ -1125,6 +1163,443 @@ function StandardMachineOverview({
   };
 
   if (!machine) return null;
+
+  if (unitId === "boiler-5" || unitId === "boiler-factory-2") {
+    const getBoilerVal = (tagKey: string): any => {
+      const url = apiSourceUrls[tagKey] || "boiler_gas_consumption";
+      if (!url.trim()) return "Belum Ada API";
+      const jsonKey = jsonKeyMap[tagKey] || TAG_KEY_TO_API_JSON_KEY[tagKey] || tagKey.split("/")[1];
+      if (!jsonKey) return "xx";
+      if (apiLiveData[url] === null) return "Gagal Polling API";
+      const val = apiLiveData[url]?.[jsonKey];
+      if (val === undefined || val === null) return "xx";
+      return val;
+    };
+
+    const fmtBoilerNum = (val: any, decimals = 1, unitStr = "") => {
+      if (isOfflineVal(val)) return String(val);
+      const num = Number(val);
+      if (isNaN(num)) return `${val} ${unitStr}`.trim();
+      const formatted =
+        decimals === 0
+          ? Math.round(num).toLocaleString("id-ID")
+          : num.toLocaleString("id-ID", {
+              minimumFractionDigits: decimals,
+              maximumFractionDigits: decimals
+            });
+      return `${formatted} ${unitStr}`.trim();
+    };
+
+    const rawFlowmeterGas = getBoilerVal("boiler-5/flowmeter_gas");
+    const rawFlowmeterGasView = getBoilerVal("boiler-5/flowmeter_gas_view");
+    const rawGasTotal = getBoilerVal("boiler-5/gas_total");
+    const rawPressSteamB5 = getBoilerVal("boiler-5/press_steam_b5");
+    const rawTempSteamB5 = getBoilerVal("boiler-5/temp_steam_b5");
+    const rawFlowSteamB5 = getBoilerVal("boiler-5/flow_steam_b5");
+    const rawTotalSteamB5 = getBoilerVal("boiler-5/total_steam_b5");
+    const rawBoilerPressure = getBoilerVal("boiler-5/boiler_pressure");
+    const rawHeaderPressure = getBoilerVal("boiler-5/header_pressure");
+    const rawBoilerLevel = getBoilerVal("boiler-5/boiler_level");
+    const rawStatusBurner = getBoilerVal("boiler-5/status_burner");
+    const rawBurnerOn = getBoilerVal("boiler-5/burner_on");
+    const rawBurnerTrouble = getBoilerVal("boiler-5/burner_trouble");
+    const rawBurnerRh = getBoilerVal("boiler-5/burner_running_hour");
+    const rawBoilerRh = getBoilerVal("boiler-5/boiler_running_hour");
+
+    const isBurnerOn =
+      rawBurnerOn === true ||
+      rawBurnerOn === 1 ||
+      String(rawBurnerOn).toLowerCase() === "true" ||
+      String(rawStatusBurner).toLowerCase().includes("production") ||
+      String(rawStatusBurner).toLowerCase() === "on";
+    const isBurnerTrouble =
+      rawBurnerTrouble === true ||
+      rawBurnerTrouble === 1 ||
+      String(rawBurnerTrouble).toLowerCase() === "true";
+    const isApiOffline = isOfflineVal(rawStatusBurner) && isOfflineVal(rawPressSteamB5) && isOfflineVal(rawFlowmeterGas);
+
+    const burnerStatusText = isApiOffline
+      ? String(rawStatusBurner)
+      : typeof rawStatusBurner === "string" && !isOfflineVal(rawStatusBurner)
+      ? rawStatusBurner
+      : isBurnerOn
+      ? "ON"
+      : "OFF";
+
+    const kpiCards = [
+      {
+        label: "Status Burner",
+        val: burnerStatusText,
+        sub: isApiOffline
+          ? "Endpoint: boiler5_gas_consumption"
+          : `Burner: ${isBurnerOn ? "ON" : "OFF"} · Trouble: ${isBurnerTrouble ? "YES" : "NORMAL"}`,
+        color: isApiOffline
+          ? "text-amber-500 font-bold text-sm"
+          : isBurnerTrouble
+          ? "text-rose-500 font-extrabold"
+          : isBurnerOn
+          ? "text-emerald-600 dark:text-emerald-400 font-extrabold"
+          : "text-slate-500 font-extrabold",
+        dot: isBurnerTrouble ? "bg-rose-500" : isBurnerOn ? "bg-emerald-500" : "bg-amber-500"
+      },
+      {
+        label: "Gas Flowmeter",
+        val: fmtBoilerNum(rawFlowmeterGas, 0, "Nm³"),
+        sub: `View: ${fmtBoilerNum(rawFlowmeterGasView, 1, "Nm³")}`,
+        color: isOfflineVal(rawFlowmeterGas) ? "text-amber-500 font-bold text-sm" : "text-amber-600 dark:text-amber-400 font-extrabold",
+        dot: "bg-amber-500"
+      },
+      {
+        label: "Gas Total",
+        val: fmtBoilerNum(rawGasTotal, 0, "Nm³"),
+        sub: "Cumulative Gas Boiler-5",
+        color: isOfflineVal(rawGasTotal) ? "text-amber-500 font-bold text-sm" : "text-orange-600 dark:text-orange-400 font-extrabold",
+        dot: "bg-orange-500"
+      },
+      {
+        label: "Steam Pressure B5",
+        val: fmtBoilerNum(rawPressSteamB5, 2, "bar"),
+        sub: `Drum: ${fmtBoilerNum(rawBoilerPressure, 2, "bar")} · Header: ${fmtBoilerNum(rawHeaderPressure, 2, "bar")}`,
+        color: isOfflineVal(rawPressSteamB5) ? "text-amber-500 font-bold text-sm" : "text-sky-600 dark:text-sky-400 font-extrabold",
+        dot: "bg-sky-500"
+      },
+      {
+        label: "Steam Temp B5",
+        val: fmtBoilerNum(rawTempSteamB5, 1, "°C"),
+        sub: `Water Level: ${fmtBoilerNum(rawBoilerLevel, 1, "%")}`,
+        color: isOfflineVal(rawTempSteamB5) ? "text-amber-500 font-bold text-sm" : "text-rose-600 dark:text-rose-400 font-extrabold",
+        dot: "bg-rose-500"
+      },
+      {
+        label: "Steam Flow B5",
+        val: fmtBoilerNum(rawFlowSteamB5, 1, "kg/h"),
+        sub: `Total: ${fmtBoilerNum(rawTotalSteamB5, 0, "kg")}`,
+        color: isOfflineVal(rawFlowSteamB5) ? "text-amber-500 font-bold text-sm" : "text-indigo-600 dark:text-indigo-400 font-extrabold",
+        dot: "bg-indigo-500"
+      },
+      {
+        label: "Running Hours",
+        val: fmtBoilerNum(rawBoilerRh, 0, "hrs"),
+        sub: `Burner RH: ${fmtBoilerNum(rawBurnerRh, 0, "hrs")}`,
+        color: isOfflineVal(rawBoilerRh) ? "text-amber-500 font-bold text-sm" : "text-purple-600 dark:text-purple-400 font-extrabold",
+        dot: "bg-purple-500"
+      }
+    ];
+
+    const boilerTelemetryRows = sensorConfigs.map((cfg) => {
+      const raw = getBoilerVal(cfg.tagKey);
+      const isStatus = cfg.unit === "status";
+      let displayVal = "—";
+      if (isOfflineVal(raw)) {
+        displayVal = String(raw);
+      } else if (isStatus) {
+        if (typeof raw === "boolean") {
+          displayVal = cfg.tagKey.includes("trouble")
+            ? raw
+              ? "TROUBLE"
+              : "NORMAL"
+            : raw
+            ? "ON"
+            : "OFF";
+        } else {
+          displayVal = String(raw);
+        }
+      } else if (typeof raw === "number") {
+        const dec = cfg.unit === "bar" ? 2 : cfg.unit === "°C" || cfg.unit === "%" || cfg.unit === "kg/h" ? 1 : 0;
+        displayVal = fmtBoilerNum(raw, dec, cfg.unit);
+      } else {
+        displayVal = `${raw} ${cfg.unit}`.trim();
+      }
+
+      const numVal = typeof raw === "number" ? raw : NaN;
+      const isAlert =
+        cfg.enableAlert &&
+        !cfg.suppressAlert &&
+        !isNaN(numVal) &&
+        cfg.highLimit > 0 &&
+        (cfg.direction === "below" ? numVal <= cfg.highLimit : numVal >= cfg.highLimit);
+
+      const jsonKey = jsonKeyMap[cfg.tagKey] || TAG_KEY_TO_API_JSON_KEY[cfg.tagKey] || cfg.tagKey.split("/")[1];
+
+      return {
+        tagKey: cfg.tagKey,
+        name: cfg.tagName,
+        jsonKey,
+        val: displayVal,
+        baseline: cfg.baseline !== null && cfg.baseline !== undefined && !isStatus ? `${cfg.baseline.toLocaleString("id-ID")} ${cfg.unit}` : "—",
+        highLimit: !isStatus && cfg.highLimit ? `${cfg.highLimit.toLocaleString("id-ID")} ${cfg.unit}` : "—",
+        alert: isAlert || (cfg.tagKey === "boiler-5/burner_trouble" && isBurnerTrouble),
+        offline: isOfflineVal(raw)
+      };
+    });
+
+    const boilerLevelPct =
+      typeof rawBoilerLevel === "number" ? Math.max(0, Math.min(100, rawBoilerLevel)) : 0;
+
+    return (
+      <div className="space-y-6">
+        {/* Status Banner */}
+        <div className="flex flex-wrap justify-between items-center gap-3 bg-[#f7fbff]/80 dark:bg-slate-950/70 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-3.5 backdrop-blur-md transition-colors duration-300">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider ${
+              isApiOffline
+                ? "bg-amber-500/15 text-amber-500 border border-amber-500/30"
+                : isBurnerTrouble
+                ? "bg-rose-500/15 text-rose-500 border border-rose-500/30 animate-pulse"
+                : isBurnerOn
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
+                : "bg-slate-500/15 text-slate-500 border border-slate-500/30"
+            }`}>
+              <span className={`w-2 h-2 rounded-full ${isApiOffline ? "bg-amber-500" : isBurnerTrouble ? "bg-rose-500" : isBurnerOn ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
+              {isApiOffline ? "OFFLINE / POLLING" : isBurnerTrouble ? "BURNER TROUBLE" : burnerStatusText}
+            </span>
+            <span className="text-xs font-semibold text-[#002b5c] dark:text-slate-200">
+              Boiler-5 (Factory 2) — Gas &amp; Steam Live Telemetry
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-sky-500/10 text-[#1f6fb5] dark:text-sky-400 font-bold border border-sky-500/20">
+              API: boiler_gas_consumption
+            </span>
+            <Link
+              to={`/machines/${groupId}/factory-2/${unitId}/configuration`}
+              className="px-3 py-1 rounded-lg bg-[#1f6fb5] hover:bg-[#155c99] text-white font-bold text-xs transition"
+            >
+              Konfigurasi API Sources
+            </Link>
+          </div>
+        </div>
+
+        {/* Top Summary KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-4">
+          {kpiCards.map((card, idx) => (
+            <div
+              key={idx}
+              className="flex flex-col justify-between p-4 bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl transition-all duration-300 hover:scale-[1.01] hover:shadow-lg dark:hover:shadow-sky-950/20 shadow-sm"
+            >
+              <div className="text-[10px] sm:text-xs uppercase tracking-wider text-[#47729f] dark:text-slate-500 font-bold">
+                {card.label}
+              </div>
+              <div className={`mt-2 text-lg sm:text-xl font-extrabold tracking-tight break-words ${card.color}`}>
+                {card.val}
+              </div>
+              <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-slate-400 dark:text-slate-500">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${card.dot}`} />
+                <span className="truncate">{card.sub}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* 3 Domain Detail Cards: Gas, Steam & Drum, Burner & Running Hours */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {/* Card 1: Gas Consumption & Flowmeter */}
+          <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl overflow-hidden shadow-sm flex flex-col">
+            <div className="p-4 bg-gradient-to-r from-amber-500/10 to-orange-500/10 border-b border-[#acd3ff]/50 dark:border-slate-800/50 flex items-center justify-between">
+              <h4 className="font-bold text-sm text-[#002b5c] dark:text-slate-100 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                Gas Consumption &amp; Flowmeter
+              </h4>
+              <span className="text-[10px] font-mono font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full">
+                GAS B5
+              </span>
+            </div>
+            <div className="p-4 grid grid-cols-1 gap-3 text-xs flex-1">
+              {[
+                { label: "Flowmeter Gas (flowmeterGas)", value: fmtBoilerNum(rawFlowmeterGas, 0, "Nm³") },
+                { label: "Flowmeter Gas View (flowmeterGasView)", value: fmtBoilerNum(rawFlowmeterGasView, 1, "Nm³") },
+                { label: "Total Gas Consumption (gasTotal)", value: fmtBoilerNum(rawGasTotal, 0, "Nm³") }
+              ].map((item, i) => (
+                <div key={i} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800/70 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#47729f] dark:text-slate-400 font-semibold">{item.label}</span>
+                  <span className="font-bold font-mono text-sm text-[#002b5c] dark:text-slate-100">{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Card 2: Steam Boiler-5 & Drum */}
+          <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl overflow-hidden shadow-sm flex flex-col">
+            <div className="p-4 bg-gradient-to-r from-sky-500/10 to-indigo-500/10 border-b border-[#acd3ff]/50 dark:border-slate-800/50 flex items-center justify-between">
+              <h4 className="font-bold text-sm text-[#002b5c] dark:text-slate-100 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-sky-500" />
+                Steam Production &amp; Boiler Drum
+              </h4>
+              <span className="text-[10px] font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded-full">
+                STEAM B5
+              </span>
+            </div>
+            <div className="p-4 space-y-3 text-xs flex-1">
+              <div className="grid grid-cols-2 gap-2.5">
+                {[
+                  { label: "Steam Pressure B5", value: fmtBoilerNum(rawPressSteamB5, 2, "bar") },
+                  { label: "Steam Temp B5", value: fmtBoilerNum(rawTempSteamB5, 1, "°C") },
+                  { label: "Steam Flow B5", value: fmtBoilerNum(rawFlowSteamB5, 1, "kg/h") },
+                  { label: "Total Steam B5", value: fmtBoilerNum(rawTotalSteamB5, 0, "kg") },
+                  { label: "Boiler Drum Press", value: fmtBoilerNum(rawBoilerPressure, 2, "bar") },
+                  { label: "Header Pressure", value: fmtBoilerNum(rawHeaderPressure, 2, "bar") }
+                ].map((item, i) => (
+                  <div key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800/70 flex flex-col justify-between">
+                    <span className="text-[10px] text-[#47729f] dark:text-slate-400 font-medium">{item.label}</span>
+                    <span className="mt-1 font-bold font-mono text-xs text-[#002b5c] dark:text-slate-100">{item.value}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="pt-1 space-y-1">
+                <div className="flex justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  <span>Boiler Drum Water Level</span>
+                  <span className="font-mono text-[#002b5c] dark:text-slate-200">{fmtBoilerNum(rawBoilerLevel, 1, "%")}</span>
+                </div>
+                <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                  <div className="h-full bg-sky-500 rounded-full transition-all duration-500" style={{ width: `${boilerLevelPct}%` }} />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: Burner Status & Running Hours */}
+          <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl overflow-hidden shadow-sm flex flex-col">
+            <div className="p-4 bg-gradient-to-r from-emerald-500/10 to-teal-500/10 border-b border-[#acd3ff]/50 dark:border-slate-800/50 flex items-center justify-between">
+              <h4 className="font-bold text-sm text-[#002b5c] dark:text-slate-100 flex items-center gap-2">
+                <span className={`w-2.5 h-2.5 rounded-full ${isBurnerTrouble ? "bg-rose-500 animate-pulse" : isBurnerOn ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
+                Burner &amp; Running Hours
+              </h4>
+              <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                isBurnerTrouble
+                  ? "bg-rose-500/15 text-rose-500"
+                  : isBurnerOn
+                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                  : "bg-slate-500/15 text-slate-500"
+              }`}>
+                {isBurnerOn ? "ACTIVE" : "STANDBY"}
+              </span>
+            </div>
+            <div className="p-4 grid grid-cols-1 gap-2.5 text-xs flex-1">
+              {[
+                { label: "Status Burner (statusBurner)", value: burnerStatusText, tone: isBurnerOn ? "text-emerald-600 dark:text-emerald-400" : "" },
+                { label: "Burner State (burnerOn)", value: isOfflineVal(rawBurnerOn) ? String(rawBurnerOn) : isBurnerOn ? "ON (True)" : "OFF (False)", tone: isBurnerOn ? "text-emerald-600 dark:text-emerald-400" : "" },
+                { label: "Burner Trouble (burnerTrouble)", value: isOfflineVal(rawBurnerTrouble) ? String(rawBurnerTrouble) : isBurnerTrouble ? "TROUBLE" : "NORMAL (False)", tone: isBurnerTrouble ? "text-rose-500" : "text-emerald-600 dark:text-emerald-400" },
+                { label: "Burner Running Hours", value: fmtBoilerNum(rawBurnerRh, 0, "hrs"), tone: "" },
+                { label: "Boiler Running Hours", value: fmtBoilerNum(rawBoilerRh, 0, "hrs"), tone: "" }
+              ].map((item, i) => (
+                <div key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800/70 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#47729f] dark:text-slate-400 font-semibold">{item.label}</span>
+                  <span className={`font-bold font-mono text-xs ${item.tone || "text-[#002b5c] dark:text-slate-100"}`}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Telemetry Table & Latest Active Alarms */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-6 shadow-sm transition-colors duration-300">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#acd3ff]/50 dark:border-slate-800/50 pb-3">
+              <h3 className="text-base font-bold text-[#002b5c] dark:text-slate-100 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                Live Process Telemetry — Boiler-5 Gas &amp; Steam
+              </h3>
+              <span className="text-xs text-[#47729f] dark:text-slate-500 font-mono">
+                Updates every 1s
+              </span>
+            </div>
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[560px] text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800/50 text-[11px] uppercase tracking-wider text-[#47729f] dark:text-slate-500 font-bold">
+                    <th className="pb-2 pr-3">Parameter</th>
+                    <th className="pb-2 px-3">JSON Key</th>
+                    <th className="pb-2 px-3 text-right">Current Live Value</th>
+                    <th className="pb-2 px-3 text-right">Baseline / Setpoint</th>
+                    <th className="pb-2 pl-3 text-right">Alarm Limit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-300">
+                  {boilerTelemetryRows.map((row) => (
+                    <tr key={row.tagKey} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
+                      <td className="py-2.5 pr-3 font-semibold">{row.name}</td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400">{row.jsonKey}</td>
+                      <td className={`py-2.5 px-3 text-right font-mono font-bold ${
+                        row.alert
+                          ? "text-rose-500 animate-pulse"
+                          : row.offline
+                          ? "text-amber-500"
+                          : "text-[#002b5c] dark:text-slate-100"
+                      }`}>
+                        {row.val}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[#47729f] dark:text-slate-500">{row.baseline}</td>
+                      <td className="py-2.5 pl-3 text-right font-mono text-slate-400 dark:text-slate-600">{row.highLimit}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Latest Alarms Card */}
+          <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-6 shadow-sm flex flex-col justify-between transition-colors duration-300">
+            <div>
+              <div className="mb-4 flex items-center justify-between border-b border-[#acd3ff]/50 dark:border-slate-800/50 pb-3">
+                <h3 className="text-base font-bold text-[#002b5c] dark:text-slate-100 flex items-center gap-2">
+                  <svg className="w-5 h-5 text-rose-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                  Latest Active Alarms
+                </h3>
+              </div>
+              <div className="space-y-3">
+                {isBurnerTrouble && (
+                  <div className="flex items-start justify-between p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30">
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                        Burner Boiler-5 Trouble Alarm Active
+                      </div>
+                      <div className="text-[9px] text-rose-500 font-mono">
+                        boiler-5/burner_trouble | LIVE
+                      </div>
+                    </div>
+                    <span className="text-[8px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-500 border border-rose-500/30">
+                      Critical
+                    </span>
+                  </div>
+                )}
+                {allActiveAlarms.length > 0 ? (
+                  allActiveAlarms.slice(0, 5).map((alarm) => (
+                    <div key={alarm.id} className="flex items-start justify-between p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-800">
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-bold text-[#002b5c] dark:text-slate-200 line-clamp-1">
+                          {formatAlarmMessage(alarm.description, alarm.equipment)}
+                        </div>
+                        <div className="text-[9px] text-[#47729f] dark:text-slate-500 font-mono">
+                          {alarm.equipment} | {alarm.timestamp}
+                        </div>
+                      </div>
+                      <span className="text-[8px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 border border-amber-500/30">
+                        Alarm
+                      </span>
+                    </div>
+                  ))
+                ) : !isBurnerTrouble ? (
+                  <div className="py-6 text-center text-xs text-[#47729f] dark:text-slate-500 italic font-semibold">
+                    No active alarms. Boiler-5 operating normal.
+                  </div>
+                ) : null}
+              </div>
+            </div>
+            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-900 text-center">
+              <Link
+                to={`/machines/${groupId}/${unitId}/alarm`}
+                className="text-xs font-bold text-[#1f6fb5] hover:text-[#002b5c] dark:hover:text-slate-200 hover:underline"
+              >
+                View All Alarms &rarr;
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

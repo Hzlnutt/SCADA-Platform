@@ -106,29 +106,37 @@ export const getClientMac = (req?: Request, clientIp?: string): string => {
 
 export const recordAudit = async (entry: AuditEntry) => {
   const db = getMongoDb();
-  const collection = db.collection(AUDIT_COLLECTION);
+  if (!db || typeof db.collection !== "function") {
+    return;
+  }
 
-  const ip = entry.ip || "127.0.0.1";
-  const mac = entry.mac || getClientMac(undefined, ip);
+  try {
+    const collection = db.collection(AUDIT_COLLECTION);
 
-  const meta = {
-    ...(entry.meta || {}),
-    networkInfo: {
+    const ip = entry.ip || "127.0.0.1";
+    const mac = entry.mac || getClientMac(undefined, ip);
+
+    const meta = {
+      ...(entry.meta || {}),
+      networkInfo: {
+        ip,
+        mac,
+        ...(entry.meta?.networkInfo && typeof entry.meta.networkInfo === "object" ? entry.meta.networkInfo : {})
+      }
+    };
+
+    await collection.insertOne({
+      actorId: entry.actorId,
+      action: entry.action,
+      resourceType: entry.resourceType,
+      resourceId: entry.resourceId,
+      meta,
       ip,
       mac,
-      ...(entry.meta?.networkInfo && typeof entry.meta.networkInfo === "object" ? entry.meta.networkInfo : {})
-    }
-  };
-
-  await collection.insertOne({
-    actorId: entry.actorId,
-    action: entry.action,
-    resourceType: entry.resourceType,
-    resourceId: entry.resourceId,
-    meta,
-    ip,
-    mac,
-    ts: new Date()
-  });
+      ts: new Date()
+    });
+  } catch {
+    // Ignore audit write errors in PostgreSQL-only mode
+  }
 };
 
