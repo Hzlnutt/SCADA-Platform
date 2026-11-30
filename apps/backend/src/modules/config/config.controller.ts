@@ -12,7 +12,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { getSocketServer } from "../../services/socket.manager";
 import { recordAudit, getClientIp } from "../../services/audit.service";
-import { refreshDynamicCustomPmSources, getWorkingBaseUrl, latestRawApiData } from "../../core/scheduler";
+import { refreshDynamicCustomPmSources, getWorkingBaseUrl, latestRawApiData, computeGasCorrectionFactor, getLatestBoiler5Live } from "../../core/scheduler";
 
 // Zod schemas for validation
 const machinePayloadSchema = z.object({
@@ -45,6 +45,10 @@ const thresholdPayloadSchema = z.object({
 export const getCategoriesHandler = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const db = getMongoDb();
+    if (!db || typeof db.collection !== "function") {
+      res.json({ data: [] });
+      return;
+    }
     const categories = await db.collection(MACHINE_CATEGORIES_COLLECTION).find().toArray();
     res.json({ data: categories });
   } catch (err) {
@@ -55,6 +59,10 @@ export const getCategoriesHandler = async (req: Request, res: Response, next: Ne
 export const getMachinesHandler = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const db = getMongoDb();
+    if (!db || typeof db.collection !== "function") {
+      res.json({ data: [] });
+      return;
+    }
     const status = req.query.status as string;
     const filter = status ? { status } : {};
     const machines = await db.collection(MACHINE_CONFIGS_COLLECTION).find(filter).toArray();
@@ -1419,7 +1427,8 @@ export const testApiSourceHandler = async (req: Request, res: Response, next: Ne
       "electric_ew23": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_ew23",
       "hvac_retain_plc1": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc1",
       "hvac_retain_plc2_2": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_2",
-      "hvac_retain_plc2_3": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_3"
+      "hvac_retain_plc2_3": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_3",
+      "boiler_gas_consumption": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/boiler"
     };
 
     if (typeof url === "string" && CORE_ENDPOINT_URLS[url.trim()]) {
@@ -1548,6 +1557,411 @@ export const testApiSourceHandler = async (req: Request, res: Response, next: Ne
     };
     if (reqMethod === "GET" && targetUrl) apiProxyCache.set(targetUrl, result);
     res.json(result);
+  }
+};
+
+// Sliding window of gasTotal samples (last 5 minutes) to compute live Nm³/h rate
+const boiler5GasSamples: { ts: number; val: number }[] = [];
+let boiler5SamplesSeeded = false;
+
+const seedBoiler5GasSamplesFromDb = async () => {
+  if (boiler5SamplesSeeded) return;
+  boiler5SamplesSeeded = true;
+  try {
+    const pool = getPostgresPool();
+    const res = await pool.query(`
+      SELECT t_stamp, gas_total
+      FROM boiler5_telemetry_minute
+      WHERE gas_total IS NOT NULL
+        AND t_stamp >= NOW() - INTERVAL '10 minutes'
+      ORDER BY t_stamp ASC
+      LIMIT 15
+    `);
+    for (const r of res.rows) {
+      const ts = new Date(r.t_stamp).getTime();
+      const val = Number(r.gas_total);
+      if (!isNaN(ts) && !isNaN(val)) {
+        boiler5GasSamples.push({ ts, val });
+      }
+    }
+  } catch {
+    // Table may not have historical rows yet
+  }
+};
+
+const computeBoiler5GasFlowRateNm3h = (data: any, nowMs: number): number => {
+  if (!data || typeof data !== "object") return 0;
+  const currentVal =
+    typeof data.gasTotal === "number" && !isNaN(data.gasTotal)
+      ? data.gasTotal
+      : null;
+
+  if (currentVal !== null) {
+    const last = boiler5GasSamples[boiler5GasSamples.length - 1];
+    if (!last || last.val !== currentVal || nowMs - last.ts >= 10000) {
+      boiler5GasSamples.push({ ts: nowMs, val: currentVal });
+    }
+  }
+
+  // Prune samples older than 5 minutes
+  while (boiler5GasSamples.length > 0 && nowMs - boiler5GasSamples[0].ts > 5 * 60 * 1000) {
+    boiler5GasSamples.shift();
+  }
+
+  if (data.burnerTrouble === true) return 0;
+  const isBurnerActive =
+    data.burnerOn === true ||
+    String(data.statusBurner || "").toLowerCase().includes("production");
+  if (!isBurnerActive || currentVal === null) return 0;
+
+  // Find earliest sample in window that is at least 5 seconds old (preferring one with val < currentVal)
+  let ref = boiler5GasSamples.find((s) => nowMs - s.ts >= 5000 && s.val < currentVal);
+  if (!ref) {
+    ref = boiler5GasSamples.find((s) => nowMs - s.ts >= 5000);
+  }
+  if (!ref) return 0;
+
+  const diff = currentVal - ref.val;
+  const dtHours = (nowMs - ref.ts) / 3600000;
+  if (diff <= 0 || dtHours <= 0) return 0;
+
+  return Number((diff / dtHours).toFixed(1));
+};
+
+export const streamBoiler5SseHandler = async (req: Request, res: Response) => {
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  await seedBoiler5GasSamplesFromDb();
+
+  let closed = false;
+
+  const fetchBoiler5Payload = async (): Promise<any | null> => {
+    const cached = latestRawApiData["boiler5"] || latestRawApiData["boiler5_gas_consumption"];
+    if (cached?.data && Date.now() - cached.ts < 4000) {
+      return cached.data;
+    }
+
+    const workingBase = getWorkingBaseUrl();
+    const candidateUrls = [
+      "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/boiler5",
+      "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/boiler5"
+    ];
+    if (workingBase) {
+      const baseClean = workingBase.replace("http://", "").replace("https://", "");
+      candidateUrls.sort((a, b) => {
+        const aHas = a.includes(baseClean);
+        const bHas = b.includes(baseClean);
+        return aHas === bHas ? 0 : aHas ? -1 : 1;
+      });
+    }
+
+    for (const candUrl of candidateUrls) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 2500);
+        const apiRes = await fetch(candUrl, {
+          method: "GET",
+          headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" },
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        if (apiRes.ok) {
+          const data = await apiRes.json();
+          latestRawApiData["boiler5"] = { data, ts: Date.now() };
+          latestRawApiData["boiler5_gas_consumption"] = { data, ts: Date.now() };
+          return data;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+    return null;
+  };
+
+  const pushSnapshot = async () => {
+    if (closed) return;
+    try {
+      const data = await fetchBoiler5Payload();
+      if (closed) return;
+      const nowMs = Date.now();
+      const gasFlowRateNm3h = data ? computeBoiler5GasFlowRateNm3h(data, nowMs) : 0;
+      const payload = {
+        online: data !== null,
+        ts: nowMs,
+        gasFlowRateNm3h,
+        data
+      };
+      res.write(`event: boiler5\ndata: ${JSON.stringify(payload)}\n\n`);
+    } catch {
+      if (!closed) {
+        res.write(`event: boiler5\ndata: ${JSON.stringify({ online: false, ts: Date.now(), gasFlowRateNm3h: 0, data: null })}\n\n`);
+      }
+    }
+  };
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ ts: Date.now(), endpoint: "boiler5_gas_consumption" })}\n\n`);
+  void pushSnapshot();
+
+  const streamInterval = setInterval(() => {
+    void pushSnapshot();
+  }, 1500);
+
+  const pingInterval = setInterval(() => {
+    if (closed) return;
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      closed = true;
+      clearInterval(streamInterval);
+      clearInterval(pingInterval);
+    }
+  }, 15000);
+
+  req.on("close", () => {
+    closed = true;
+    clearInterval(streamInterval);
+    clearInterval(pingInterval);
+  });
+};
+
+export const getBoilerTrendHandler = async (req: Request, res: Response) => {
+  try {
+    const rawRange = typeof req.query.range === "string" ? req.query.range.trim().toLowerCase() : "1h";
+    const range = ["live", "1h", "6h", "24h", "7d"].includes(rawRange) ? rawRange : "1h";
+
+    const nowMs = Date.now();
+    const bucketMinutes =
+      range === "live" ? 1 : range === "1h" ? 1 : range === "6h" ? 5 : range === "24h" ? 15 : 60;
+    const bucketMs = bucketMinutes * 60 * 1000;
+    const displayWindowMs =
+      range === "live"
+        ? 15 * 60 * 1000
+        : range === "1h"
+        ? 60 * 60 * 1000
+        : range === "6h"
+        ? 6 * 60 * 60 * 1000
+        : range === "24h"
+        ? 24 * 60 * 60 * 1000
+        : 7 * 24 * 60 * 60 * 1000;
+
+    // Fetch 2 extra buckets before display cutoff so the first displayed point has a previous totalizer reference
+    const queryCutoff = new Date(nowMs - displayWindowMs - bucketMs * 2);
+    const displayCutoffMs = nowMs - displayWindowMs;
+
+    const pool = getPostgresPool();
+
+    interface RawBucket {
+      ts: number;
+      flow5: number | null;
+      flow4: number | null;
+      pGas: number | null;
+      tGas: number | null;
+      factor: number | null;
+      steamFlowB5: number | null;
+      pressSteamB5: number | null;
+      burnerTrouble: boolean;
+    }
+
+    const bucketsMap = new Map<number, RawBucket>();
+    const toFiniteNum = (v: any): number | null =>
+      v !== null && v !== undefined && v !== "" && !isNaN(Number(v)) ? Number(v) : null;
+
+    if (range === "7d") {
+      const dbRes = await pool.query(
+        `
+          SELECT
+            date_trunc('hour', t_stamp) AS bucket_ts,
+            MAX(flowmeter_gas) AS flowmeter_gas,
+            MAX(flowmeter_gas_4) AS flowmeter_gas_4,
+            AVG(pressure_gas_5) AS pressure_gas_5,
+            AVG(temp_gas_5) AS temp_gas_5,
+            AVG(gas_correction_factor) AS gas_correction_factor,
+            AVG(flow_steam_b5) AS flow_steam_b5,
+            AVG(press_steam_b5) AS press_steam_b5,
+            BOOL_AND(COALESCE(burner_trouble, false)) AS burner_trouble
+          FROM (
+            SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5,
+                   gas_correction_factor, flow_steam_b5, press_steam_b5, burner_trouble
+            FROM boiler5_telemetry
+            WHERE t_stamp >= $1
+            UNION ALL
+            SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5,
+                   gas_correction_factor, flow_steam_b5, press_steam_b5, burner_trouble
+            FROM boiler5_telemetry_minute
+            WHERE t_stamp >= $1
+          ) combined
+          GROUP BY 1
+          ORDER BY 1 ASC
+        `,
+        [queryCutoff]
+      );
+
+      for (const r of dbRes.rows) {
+        const ts = new Date(r.bucket_ts).getTime();
+        if (isNaN(ts)) continue;
+        bucketsMap.set(ts, {
+          ts,
+          flow5: toFiniteNum(r.flowmeter_gas),
+          flow4: toFiniteNum(r.flowmeter_gas_4),
+          pGas: toFiniteNum(r.pressure_gas_5),
+          tGas: toFiniteNum(r.temp_gas_5),
+          factor: toFiniteNum(r.gas_correction_factor),
+          steamFlowB5: toFiniteNum(r.flow_steam_b5),
+          pressSteamB5: toFiniteNum(r.press_steam_b5),
+          burnerTrouble: Boolean(r.burner_trouble)
+        });
+      }
+    } else {
+      const dbRes = await pool.query(
+        `
+          SELECT
+            t_stamp,
+            flowmeter_gas,
+            flowmeter_gas_4,
+            pressure_gas_5,
+            temp_gas_5,
+            gas_correction_factor,
+            flow_steam_b5,
+            press_steam_b5,
+            burner_trouble
+          FROM boiler5_telemetry_minute
+          WHERE t_stamp >= $1
+          ORDER BY t_stamp ASC
+        `,
+        [queryCutoff]
+      );
+
+      for (const r of dbRes.rows) {
+        const rawTs = new Date(r.t_stamp).getTime();
+        if (isNaN(rawTs)) continue;
+        const bTs = Math.floor(rawTs / bucketMs) * bucketMs;
+        const f5 = toFiniteNum(r.flowmeter_gas);
+        const f4 = toFiniteNum(r.flowmeter_gas_4);
+        const pG = toFiniteNum(r.pressure_gas_5);
+        const tG = toFiniteNum(r.temp_gas_5);
+        const fac = toFiniteNum(r.gas_correction_factor);
+        const sf = toFiniteNum(r.flow_steam_b5);
+        const ps = toFiniteNum(r.press_steam_b5);
+        const bt = Boolean(r.burner_trouble);
+
+        const existing = bucketsMap.get(bTs);
+        if (!existing) {
+          bucketsMap.set(bTs, {
+            ts: bTs,
+            flow5: f5,
+            flow4: f4,
+            pGas: pG,
+            tGas: tG,
+            factor: fac,
+            steamFlowB5: sf,
+            pressSteamB5: ps,
+            burnerTrouble: bt
+          });
+        } else {
+          if (f5 !== null && (existing.flow5 === null || f5 > existing.flow5)) existing.flow5 = f5;
+          if (f4 !== null && (existing.flow4 === null || f4 > existing.flow4)) existing.flow4 = f4;
+          if (pG !== null) existing.pGas = pG;
+          if (tG !== null) existing.tGas = tG;
+          if (fac !== null) existing.factor = fac;
+          if (sf !== null) existing.steamFlowB5 = sf;
+          if (ps !== null) existing.pressSteamB5 = ps;
+          existing.burnerTrouble = bt;
+        }
+      }
+    }
+
+    const sortedBuckets = Array.from(bucketsMap.values()).sort((a, b) => a.ts - b.ts);
+    const points: {
+      ts: number;
+      boiler5VbRate: number;
+      boiler4VbRate: number;
+      totalBoilerVbRate: number;
+      pressureGas: number | null;
+      tempGas: number | null;
+      gasCorrectionFactor: number;
+      steamFlowB5: number;
+      pressSteamB5: number | null;
+    }[] = [];
+
+    for (let i = 0; i < sortedBuckets.length; i++) {
+      const curr = sortedBuckets[i];
+      if (curr.ts < displayCutoffMs) continue;
+
+      const factor =
+        curr.factor !== null && curr.factor > 0
+          ? curr.factor
+          : computeGasCorrectionFactor(curr.pGas, curr.tGas);
+
+      let rate5 = 0;
+      let rate4 = 0;
+
+      if (i > 0) {
+        const prev = sortedBuckets[i - 1];
+        const dtHours = (curr.ts - prev.ts) / 3600000;
+        if (dtHours > 0 && dtHours <= 4) {
+          if (!curr.burnerTrouble && curr.flow5 !== null && prev.flow5 !== null) {
+            const diff5 = curr.flow5 - prev.flow5;
+            if (diff5 > 0) {
+              const calc5 = (diff5 * factor) / dtHours;
+              if (calc5 <= 5000) rate5 = Number(calc5.toFixed(1));
+            }
+          }
+          if (curr.flow4 !== null && prev.flow4 !== null) {
+            const diff4 = curr.flow4 - prev.flow4;
+            if (diff4 > 0) {
+              const calc4 = (diff4 * factor) / dtHours;
+              if (calc4 <= 5000) rate4 = Number(calc4.toFixed(1));
+            }
+          }
+        }
+      }
+
+      points.push({
+        ts: curr.ts,
+        boiler5VbRate: rate5,
+        boiler4VbRate: rate4,
+        totalBoilerVbRate: Number((rate5 + rate4).toFixed(1)),
+        pressureGas: curr.pGas !== null ? Number(curr.pGas.toFixed(2)) : null,
+        tempGas: curr.tGas !== null ? Number(curr.tGas.toFixed(1)) : null,
+        gasCorrectionFactor: Number(factor.toFixed(4)),
+        steamFlowB5: curr.steamFlowB5 !== null ? Number(curr.steamFlowB5.toFixed(1)) : 0,
+        pressSteamB5: curr.pressSteamB5 !== null ? Number(curr.pressSteamB5.toFixed(2)) : null
+      });
+    }
+
+    // Append current live snapshot if Boiler API is online so chart always includes real-time point
+    const live = getLatestBoiler5Live();
+    if (live && live.online && live.data) {
+      const d = live.data;
+      const lastPoint = points[points.length - 1];
+      const liveTs = live.ts || nowMs;
+      if (!lastPoint || liveTs - lastPoint.ts >= 15000) {
+        const r5 = typeof live.gasFlowRateNm3h === "number" ? Number(live.gasFlowRateNm3h.toFixed(1)) : 0;
+        const r4 = typeof live.boiler4GasRateNm3h === "number" ? Number(live.boiler4GasRateNm3h.toFixed(1)) : 0;
+        const sFlow = d.flowSteamB5_5 ?? d.flowSteamB5;
+        const sPress = d.pressSteamB5_5 ?? d.pressSteamB5;
+        points.push({
+          ts: liveTs,
+          boiler5VbRate: r5,
+          boiler4VbRate: r4,
+          totalBoilerVbRate: Number((r5 + r4).toFixed(1)),
+          pressureGas: typeof live.pressureGas === "number" ? Number(live.pressureGas.toFixed(2)) : null,
+          tempGas: typeof live.tempGas === "number" ? Number(live.tempGas.toFixed(1)) : null,
+          gasCorrectionFactor: Number((live.gasCorrectionFactor || 1).toFixed(4)),
+          steamFlowB5: typeof sFlow === "number" ? Number(sFlow.toFixed(1)) : 0,
+          pressSteamB5: typeof sPress === "number" ? Number(sPress.toFixed(2)) : null
+        });
+      }
+    }
+
+    res.json({ range, bucketMinutes, points });
+  } catch (err) {
+    console.error("[getBoilerTrendHandler] Error:", err);
+    res.json({ range: "1h", bucketMinutes: 1, points: [] });
   }
 };
 

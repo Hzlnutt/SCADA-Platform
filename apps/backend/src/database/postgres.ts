@@ -187,6 +187,130 @@ export const ensurePostgresTables = async () => {
         id_device VARCHAR(50) NOT NULL
       );
     `);
+
+    // --- BOILER-5 DEDICATED TELEMETRY TABLES (MINUTE BUFFER + HOURLY ROLLUP) ---
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS boiler5_telemetry_minute (
+        id SERIAL PRIMARY KEY,
+        t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL UNIQUE,
+        flowmeter_gas NUMERIC(15,3),
+        flowmeter_gas_view NUMERIC(15,3),
+        gas_total NUMERIC(15,3),
+        boiler_pressure NUMERIC(12,3),
+        header_pressure NUMERIC(12,3),
+        boiler_level NUMERIC(12,3),
+        press_steam_b5 NUMERIC(12,3),
+        temp_steam_b5 NUMERIC(12,3),
+        flow_steam_b5 NUMERIC(12,3),
+        total_steam_b5 NUMERIC(18,3),
+        status_burner VARCHAR(50),
+        burner_on BOOLEAN,
+        burner_trouble BOOLEAN,
+        burner_running_hour NUMERIC(12,2),
+        boiler_running_hour NUMERIC(12,2),
+        deaerator_level NUMERIC(12,3),
+        deaerator_temp NUMERIC(12,3),
+        conductivity NUMERIC(12,3),
+        oxygen NUMERIC(12,3),
+        pump1 BOOLEAN,
+        pump2 BOOLEAN,
+        motor_temp NUMERIC(10,3),
+        vib_x_accel NUMERIC(10,3),
+        vib_z_accel NUMERIC(10,3),
+        vib_x_rms NUMERIC(10,3),
+        vib_z_rms NUMERIC(10,3),
+        temp_wt NUMERIC(12,3),
+        press_wt NUMERIC(12,3),
+        flow_wt NUMERIC(12,3),
+        total_wt NUMERIC(18,3),
+        temp_st4 NUMERIC(12,3),
+        press_st4 NUMERIC(12,3),
+        press_steam_st4 NUMERIC(12,3),
+        flow_st4 NUMERIC(12,3),
+        total_st4 NUMERIC(18,3),
+        temp_st5 NUMERIC(12,3),
+        press_st5 NUMERIC(12,3),
+        press_steam_st5 NUMERIC(12,3),
+        flow_st5 NUMERIC(12,3),
+        total_st5 NUMERIC(18,3),
+        temp_hot_loop NUMERIC(12,3),
+        press_hot_loop NUMERIC(12,3),
+        flow_hot_loop NUMERIC(12,3),
+        total_hot_loop NUMERIC(18,3)
+      );
+      CREATE INDEX IF NOT EXISTS idx_boiler5_telemetry_minute_ts ON boiler5_telemetry_minute (t_stamp);
+
+      CREATE TABLE IF NOT EXISTS boiler5_telemetry (
+        id SERIAL PRIMARY KEY,
+        t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL UNIQUE,
+        flowmeter_gas NUMERIC(15,3),
+        flowmeter_gas_view NUMERIC(15,3),
+        gas_total NUMERIC(15,3),
+        boiler_pressure NUMERIC(12,3),
+        header_pressure NUMERIC(12,3),
+        boiler_level NUMERIC(12,3),
+        press_steam_b5 NUMERIC(12,3),
+        temp_steam_b5 NUMERIC(12,3),
+        flow_steam_b5 NUMERIC(12,3),
+        total_steam_b5 NUMERIC(18,3),
+        status_burner VARCHAR(50),
+        burner_on BOOLEAN,
+        burner_trouble BOOLEAN,
+        burner_running_hour NUMERIC(12,2),
+        boiler_running_hour NUMERIC(12,2),
+        deaerator_level NUMERIC(12,3),
+        deaerator_temp NUMERIC(12,3),
+        conductivity NUMERIC(12,3),
+        oxygen NUMERIC(12,3),
+        pump1 BOOLEAN,
+        pump2 BOOLEAN,
+        motor_temp NUMERIC(10,3),
+        vib_x_accel NUMERIC(10,3),
+        vib_z_accel NUMERIC(10,3),
+        vib_x_rms NUMERIC(10,3),
+        vib_z_rms NUMERIC(10,3),
+        temp_wt NUMERIC(12,3),
+        press_wt NUMERIC(12,3),
+        flow_wt NUMERIC(12,3),
+        total_wt NUMERIC(18,3),
+        temp_st4 NUMERIC(12,3),
+        press_st4 NUMERIC(12,3),
+        press_steam_st4 NUMERIC(12,3),
+        flow_st4 NUMERIC(12,3),
+        total_st4 NUMERIC(18,3),
+        temp_st5 NUMERIC(12,3),
+        press_st5 NUMERIC(12,3),
+        press_steam_st5 NUMERIC(12,3),
+        flow_st5 NUMERIC(12,3),
+        total_st5 NUMERIC(18,3),
+        temp_hot_loop NUMERIC(12,3),
+        press_hot_loop NUMERIC(12,3),
+        flow_hot_loop NUMERIC(12,3),
+        total_hot_loop NUMERIC(18,3)
+      );
+      CREATE INDEX IF NOT EXISTS idx_boiler5_telemetry_ts ON boiler5_telemetry (t_stamp);
+
+      -- Ensure Boiler-4 & Gas VB correction columns exist on both tables
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS pressure_gas_5 NUMERIC(12,4);
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS temp_gas_5 NUMERIC(12,4);
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS gas_correction_factor NUMERIC(12,6);
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS vb_gas_5 NUMERIC(18,3);
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS flowmeter_gas_4 NUMERIC(15,3);
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS vb_gas_4 NUMERIC(18,3);
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS burner_motor_b4 BOOLEAN;
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS ignition_gas_b4 BOOLEAN;
+      ALTER TABLE boiler5_telemetry_minute ADD COLUMN IF NOT EXISTS feed_pump2_4 BOOLEAN;
+
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS pressure_gas_5 NUMERIC(12,4);
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS temp_gas_5 NUMERIC(12,4);
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS gas_correction_factor NUMERIC(12,6);
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS vb_gas_5 NUMERIC(18,3);
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS flowmeter_gas_4 NUMERIC(15,3);
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS vb_gas_4 NUMERIC(18,3);
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS burner_motor_b4 BOOLEAN;
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS ignition_gas_b4 BOOLEAN;
+      ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS feed_pump2_4 BOOLEAN;
+    `);
     
     await pool.query(`
       CREATE TABLE IF NOT EXISTS equipment_running_hours (
@@ -1100,6 +1224,25 @@ export const ensurePostgresTables = async () => {
       WHERE EXTRACT(MINUTE FROM t_stamp) != 0 OR EXTRACT(SECOND FROM t_stamp) != 0;
     `).catch((err) => {
       logger.warn({ err }, "Migration of legacy non-hourly electricity data completed or skipped");
+    });
+
+    // Ensure unique indexes for Sub-distribution PM minute & hourly tables (required by ON CONFLICT (t_stamp, pm_id))
+    await pool.query(`
+      DELETE FROM electric_pm_telemetry_minute a USING electric_pm_telemetry_minute b
+      WHERE a.id < b.id AND a.t_stamp = b.t_stamp AND a.pm_id = b.pm_id;
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_pm_minute_tstamp_pm ON electric_pm_telemetry_minute (t_stamp, pm_id);
+
+      WITH ranked AS (
+        SELECT id, ROW_NUMBER() OVER (
+          PARTITION BY t_stamp, pm_id
+          ORDER BY (CASE WHEN active_energy IS NOT NULL AND active_energy > 0 THEN 0 ELSE 1 END), id DESC
+        ) AS rn
+        FROM electric_pm_telemetry
+      )
+      DELETE FROM electric_pm_telemetry WHERE id IN (SELECT id FROM ranked WHERE rn > 1);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_pm_hourly_tstamp_pm ON electric_pm_telemetry (t_stamp, pm_id);
+    `).catch((err) => {
+      logger.warn({ err }, "Failed to ensure unique indexes on electric_pm_telemetry tables");
     });
 
     // --- CREATE TRIGGERS TO ROUTE EXTERNAL / IGNITION PER-SECOND INSERTS TO BUFFER TABLES ---

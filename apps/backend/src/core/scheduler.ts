@@ -2074,6 +2074,9 @@ export const startIncomingElectricityPolling = () => {
       runHvacRollupAndCleanup().catch((err) => {
         logger.error({ err: err.message }, "Hourly HVAC rollup failed on hour change");
       });
+      runBoiler5RollupAndCleanup().catch((err) => {
+        logger.error({ err: err.message }, "Hourly Boiler-5 rollup failed on hour change");
+      });
     } else if (lastElectricityHour === -1) {
       lastElectricityHour = currentHour;
     }
@@ -2093,7 +2096,8 @@ export const startIncomingElectricityPolling = () => {
       ew22Raw,
       plc1Data,
       plc2_2Data,
-      plc2_3Data
+      plc2_3Data,
+      boiler5Raw
     ] = await Promise.all([
       fetchApiData("electric_pln").catch(() => null),
       fetchApiData("electric_wf1").catch(() => null),
@@ -2105,6 +2109,7 @@ export const startIncomingElectricityPolling = () => {
       fetchApiData("hvac_retain_plc1").catch(() => null),
       fetchApiData("hvac_retain_plc2_2").catch(() => null),
       fetchApiData("hvac_retain_plc2_3").catch(() => null),
+      fetchApiData("boiler").catch(() => null),
     ]);
 
     if (plnRaw) latestRawApiData["electric_pln"] = { data: plnRaw, ts: Date.now() };
@@ -2114,6 +2119,9 @@ export const startIncomingElectricityPolling = () => {
     if (ew23Raw) latestRawApiData["electric_ew23"] = { data: ew23Raw, ts: Date.now() };
     if (ew21Raw) latestRawApiData["electric_ew21"] = { data: ew21Raw, ts: Date.now() };
     if (ew22Raw) latestRawApiData["electric_ew22"] = { data: ew22Raw, ts: Date.now() };
+    if (boiler5Raw) {
+      latestRawApiData["boiler"] = { data: boiler5Raw, ts: Date.now() };
+    }
 
     const nowTs = Date.now();
     // Anti-jitter: if 1 transient packet drops, gracefully use last known payload (<3500ms) before declaring outage
@@ -2121,6 +2129,16 @@ export const startIncomingElectricityPolling = () => {
     const wf1RawToUse = wf1Raw || (latestRawApiData["electric_wf1"]?.data && nowTs - latestRawApiData["electric_wf1"].ts < 3500 ? latestRawApiData["electric_wf1"].data : null);
     const wf2RawToUse = wf2Raw || (latestRawApiData["electric_wf2"]?.data && nowTs - latestRawApiData["electric_wf2"].ts < 3500 ? latestRawApiData["electric_wf2"].data : null);
     const pltsRawToUse = pltsRaw || (latestRawApiData["electric_plts"]?.data && nowTs - latestRawApiData["electric_plts"].ts < 3500 ? latestRawApiData["electric_plts"].data : null);
+    const boiler5RawToUse = boiler5Raw || (latestRawApiData["boiler"]?.data && nowTs - latestRawApiData["boiler"].ts < 3500 ? latestRawApiData["boiler"].data : null);
+
+    // Broadcast Boiler-5 live state via Socket.IO every 1s
+    updateAndBroadcastBoiler5Live(boiler5RawToUse, nowTs);
+
+    if (isNewMinute && boiler5RawToUse) {
+      insertBoiler5MinuteTelemetry(boiler5RawToUse, minuteTs).catch((err) => {
+        logger.warn({ err: err.message }, "Failed to insert Boiler-5 minute telemetry");
+      });
+    }
 
     // 1. Process PLN
     let plnParsed: ReturnType<typeof parsePlnApi> | ReturnType<typeof getNullPlnRecord> = getNullPlnRecord(ts);
@@ -3629,6 +3647,506 @@ export const runHvacRollupAndCleanup = async () => {
   }
 };
 
+export interface Boiler5LivePayload {
+  online: boolean;
+  ts: number;
+  gasCorrectionFactor: number;
+  pressureGas: number | null;
+  tempGas: number | null;
+  gasFlowRateNm3h: number;
+  boiler5VbTotal: number | null;
+  boiler4GasRateNm3h: number;
+  boiler4VbTotal: number | null;
+  data: any | null;
+}
+
+const GAS_TB_C = 27; // Base temperature (PGN Indonesia standard: 27 °C)
+const GAS_K_FACTOR = 1.005;
+
+export const computeGasCorrectionFactor = (
+  pressureGas: number | null,
+  tempGas: number | null
+): number => {
+  const P = pressureGas !== null && !isNaN(pressureGas) ? pressureGas : 0;
+  const TAVG = tempGas !== null && !isNaN(tempGas) ? tempGas : GAS_TB_C;
+  const factor =
+    ((1.01325 + P) / 1.01325) *
+    ((273 + GAS_TB_C) / (273 + TAVG)) *
+    GAS_K_FACTOR;
+  return Number(factor.toFixed(6));
+};
+
+const boiler5GasSamples: { ts: number; val: number }[] = [];
+const boiler4GasSamples: { ts: number; val: number }[] = [];
+let boiler5SamplesSeeded = false;
+let latestBoiler5LivePayload: Boiler5LivePayload = {
+  online: false,
+  ts: Date.now(),
+  gasCorrectionFactor: 1,
+  pressureGas: null,
+  tempGas: null,
+  gasFlowRateNm3h: 0,
+  boiler5VbTotal: null,
+  boiler4GasRateNm3h: 0,
+  boiler4VbTotal: null,
+  data: null
+};
+
+export const getLatestBoiler5Live = (): Boiler5LivePayload => latestBoiler5LivePayload;
+
+const seedBoiler5GasSamplesFromDb = async () => {
+  if (boiler5SamplesSeeded) return;
+  boiler5SamplesSeeded = true;
+  try {
+    const pool = getPostgresPool();
+    const res = await pool.query(`
+      SELECT t_stamp, flowmeter_gas, flowmeter_gas_4
+      FROM boiler5_telemetry_minute
+      WHERE t_stamp >= NOW() - INTERVAL '10 minutes'
+      ORDER BY t_stamp ASC
+      LIMIT 15
+    `);
+    for (const r of res.rows) {
+      const ts = new Date(r.t_stamp).getTime();
+      if (isNaN(ts)) continue;
+      if (r.flowmeter_gas !== null && r.flowmeter_gas !== undefined) {
+        const v5 = Number(r.flowmeter_gas);
+        if (!isNaN(v5)) boiler5GasSamples.push({ ts, val: v5 });
+      }
+      if (r.flowmeter_gas_4 !== null && r.flowmeter_gas_4 !== undefined) {
+        const v4 = Number(r.flowmeter_gas_4);
+        if (!isNaN(v4)) boiler4GasSamples.push({ ts, val: v4 });
+      }
+    }
+  } catch {
+    // Table may not have historical rows yet
+  }
+};
+
+const computeWindowRate = (
+  samples: { ts: number; val: number }[],
+  currentVal: number | null,
+  isActive: boolean,
+  factor: number,
+  nowMs: number
+): number => {
+  if (currentVal !== null) {
+    const last = samples[samples.length - 1];
+    if (!last || last.val !== currentVal || nowMs - last.ts >= 10000) {
+      samples.push({ ts: nowMs, val: currentVal });
+    }
+  }
+
+  while (samples.length > 0 && nowMs - samples[0].ts > 5 * 60 * 1000) {
+    samples.shift();
+  }
+
+  if (!isActive || currentVal === null) return 0;
+
+  let ref = samples.find((s) => nowMs - s.ts >= 5000 && s.val < currentVal);
+  if (!ref) {
+    ref = samples.find((s) => nowMs - s.ts >= 5000);
+  }
+  if (!ref) return 0;
+
+  const diff = currentVal - ref.val;
+  const dtHours = (nowMs - ref.ts) / 3600000;
+  if (diff <= 0 || dtHours <= 0) return 0;
+
+  return Number(((diff / dtHours) * factor).toFixed(1));
+};
+
+const updateAndBroadcastBoiler5Live = (data: any | null, nowMs: number) => {
+  if (!boiler5SamplesSeeded) {
+    void seedBoiler5GasSamplesFromDb();
+  }
+
+  const pGas =
+    data && typeof data.PressureGas_5 === "number" && !isNaN(data.PressureGas_5)
+      ? data.PressureGas_5
+      : null;
+  const tGas =
+    data && typeof data.TempGas_5 === "number" && !isNaN(data.TempGas_5)
+      ? data.TempGas_5
+      : null;
+  const factor = computeGasCorrectionFactor(pGas, tGas);
+
+  const rawFlow5 =
+    data && typeof (data.flowmeterGas_5 ?? data.flowmeterGas) === "number"
+      ? Number(data.flowmeterGas_5 ?? data.flowmeterGas)
+      : null;
+  const rawFlow4 =
+    data && typeof data.FlowmeterGas_4 === "number"
+      ? Number(data.FlowmeterGas_4)
+      : null;
+
+  const b5Trouble = Boolean(data?.burnerTrouble_5 ?? data?.burnerTrouble);
+  const b5Active =
+    !b5Trouble &&
+    (Boolean(data?.burnerOn_5 ?? data?.burnerOn) ||
+      String(data?.statusBurner_5 ?? data?.statusBurner ?? "")
+        .toLowerCase()
+        .includes("production"));
+  const b4Active = Boolean(data?.Ignition_Gas_B4) || Boolean(data?.Burner_Motor_B4);
+
+  const gasFlowRateNm3h = data
+    ? computeWindowRate(boiler5GasSamples, rawFlow5, b5Active, factor, nowMs)
+    : 0;
+  const boiler4GasRateNm3h = data
+    ? computeWindowRate(boiler4GasSamples, rawFlow4, b4Active, factor, nowMs)
+    : 0;
+
+  const boiler5VbTotal =
+    rawFlow5 !== null ? Number((rawFlow5 * factor).toFixed(2)) : null;
+  const boiler4VbTotal =
+    rawFlow4 !== null ? Number((rawFlow4 * factor).toFixed(2)) : null;
+
+  latestBoiler5LivePayload = {
+    online: data !== null,
+    ts: nowMs,
+    gasCorrectionFactor: factor,
+    pressureGas: pGas,
+    tempGas: tGas,
+    gasFlowRateNm3h,
+    boiler5VbTotal,
+    boiler4GasRateNm3h,
+    boiler4VbTotal,
+    data
+  };
+  const io = getSocketServer();
+  if (io) {
+    io.emit("boiler5:live", latestBoiler5LivePayload);
+  }
+};
+
+export const insertBoiler5MinuteTelemetry = async (data: any, minuteTs: Date) => {
+  if (!data || typeof data !== "object") return;
+  const pool = getPostgresPool();
+  const toNum = (v: any): number | null =>
+    v !== undefined && v !== null && v !== "" && !isNaN(Number(v)) ? Number(v) : null;
+  const toBool = (v: any): boolean | null =>
+    v === undefined || v === null ? null : Boolean(v);
+  const toStr = (v: any): string | null =>
+    v !== undefined && v !== null ? String(v).slice(0, 50) : null;
+
+  const flow5 = toNum(data.flowmeterGas_5 ?? data.flowmeterGas);
+  const flow4 = toNum(data.FlowmeterGas_4);
+  const pGas = toNum(data.PressureGas_5);
+  const tGas = toNum(data.TempGas_5);
+  const factor = computeGasCorrectionFactor(pGas, tGas);
+  const vbGas5 = flow5 !== null ? Number((flow5 * factor).toFixed(3)) : null;
+  const vbGas4 = flow4 !== null ? Number((flow4 * factor).toFixed(3)) : null;
+
+  await pool.query(
+    `
+      INSERT INTO boiler5_telemetry_minute (
+        t_stamp,
+        flowmeter_gas, flowmeter_gas_view, gas_total,
+        boiler_pressure, header_pressure, boiler_level,
+        press_steam_b5, temp_steam_b5, flow_steam_b5, total_steam_b5,
+        status_burner, burner_on, burner_trouble, burner_running_hour, boiler_running_hour,
+        deaerator_level, deaerator_temp, conductivity, oxygen, pump1, pump2,
+        motor_temp, vib_x_accel, vib_z_accel, vib_x_rms, vib_z_rms,
+        temp_wt, press_wt, flow_wt, total_wt,
+        temp_st4, press_st4, press_steam_st4, flow_st4, total_st4,
+        temp_st5, press_st5, press_steam_st5, flow_st5, total_st5,
+        temp_hot_loop, press_hot_loop, flow_hot_loop, total_hot_loop,
+        pressure_gas_5, temp_gas_5, gas_correction_factor, vb_gas_5,
+        flowmeter_gas_4, vb_gas_4, burner_motor_b4, ignition_gas_b4, feed_pump2_4
+      ) VALUES (
+        $1,
+        $2, $3, $4,
+        $5, $6, $7,
+        $8, $9, $10, $11,
+        $12, $13, $14, $15, $16,
+        $17, $18, $19, $20, $21, $22,
+        $23, $24, $25, $26, $27,
+        $28, $29, $30, $31,
+        $32, $33, $34, $35, $36,
+        $37, $38, $39, $40, $41,
+        $42, $43, $44, $45,
+        $46, $47, $48, $49,
+        $50, $51, $52, $53, $54
+      )
+      ON CONFLICT (t_stamp) DO UPDATE SET
+        flowmeter_gas = EXCLUDED.flowmeter_gas,
+        flowmeter_gas_view = EXCLUDED.flowmeter_gas_view,
+        gas_total = EXCLUDED.gas_total,
+        boiler_pressure = EXCLUDED.boiler_pressure,
+        header_pressure = EXCLUDED.header_pressure,
+        boiler_level = EXCLUDED.boiler_level,
+        press_steam_b5 = EXCLUDED.press_steam_b5,
+        temp_steam_b5 = EXCLUDED.temp_steam_b5,
+        flow_steam_b5 = EXCLUDED.flow_steam_b5,
+        total_steam_b5 = EXCLUDED.total_steam_b5,
+        status_burner = EXCLUDED.status_burner,
+        burner_on = EXCLUDED.burner_on,
+        burner_trouble = EXCLUDED.burner_trouble,
+        burner_running_hour = EXCLUDED.burner_running_hour,
+        boiler_running_hour = EXCLUDED.boiler_running_hour,
+        deaerator_level = EXCLUDED.deaerator_level,
+        deaerator_temp = EXCLUDED.deaerator_temp,
+        conductivity = EXCLUDED.conductivity,
+        oxygen = EXCLUDED.oxygen,
+        pump1 = EXCLUDED.pump1,
+        pump2 = EXCLUDED.pump2,
+        motor_temp = EXCLUDED.motor_temp,
+        vib_x_accel = EXCLUDED.vib_x_accel,
+        vib_z_accel = EXCLUDED.vib_z_accel,
+        vib_x_rms = EXCLUDED.vib_x_rms,
+        vib_z_rms = EXCLUDED.vib_z_rms,
+        temp_wt = EXCLUDED.temp_wt,
+        press_wt = EXCLUDED.press_wt,
+        flow_wt = EXCLUDED.flow_wt,
+        total_wt = EXCLUDED.total_wt,
+        temp_st4 = EXCLUDED.temp_st4,
+        press_st4 = EXCLUDED.press_st4,
+        press_steam_st4 = EXCLUDED.press_steam_st4,
+        flow_st4 = EXCLUDED.flow_st4,
+        total_st4 = EXCLUDED.total_st4,
+        temp_st5 = EXCLUDED.temp_st5,
+        press_st5 = EXCLUDED.press_st5,
+        press_steam_st5 = EXCLUDED.press_steam_st5,
+        flow_st5 = EXCLUDED.flow_st5,
+        total_st5 = EXCLUDED.total_st5,
+        temp_hot_loop = EXCLUDED.temp_hot_loop,
+        press_hot_loop = EXCLUDED.press_hot_loop,
+        flow_hot_loop = EXCLUDED.flow_hot_loop,
+        total_hot_loop = EXCLUDED.total_hot_loop,
+        pressure_gas_5 = EXCLUDED.pressure_gas_5,
+        temp_gas_5 = EXCLUDED.temp_gas_5,
+        gas_correction_factor = EXCLUDED.gas_correction_factor,
+        vb_gas_5 = EXCLUDED.vb_gas_5,
+        flowmeter_gas_4 = EXCLUDED.flowmeter_gas_4,
+        vb_gas_4 = EXCLUDED.vb_gas_4,
+        burner_motor_b4 = EXCLUDED.burner_motor_b4,
+        ignition_gas_b4 = EXCLUDED.ignition_gas_b4,
+        feed_pump2_4 = EXCLUDED.feed_pump2_4
+    `,
+    [
+      minuteTs,
+      flow5, toNum(data.flowmeterGasView ?? data.flowmeterGas_5), toNum(data.gasTotal ?? data.flowmeterGas_5),
+      toNum(data.boilerPressure_5 ?? data.boilerPressure), toNum(data.headerPressure_5 ?? data.headerPressure), toNum(data.boilerLevel_5 ?? data.boilerLevel),
+      toNum(data.pressSteamB5_5 ?? data.pressSteamB5), toNum(data.tempSteamB5_5 ?? data.tempSteamB5), toNum(data.flowSteamB5_5 ?? data.flowSteamB5), toNum(data.totalSteamB5_5 ?? data.totalSteamB5),
+      toStr(data.statusBurner_5 ?? data.statusBurner), toBool(data.burnerOn_5 ?? data.burnerOn), toBool(data.burnerTrouble_5 ?? data.burnerTrouble), toNum(data.burnerRunningHour_5 ?? data.burnerRunningHour), toNum(data.boilerRunningHour_5 ?? data.boilerRunningHour),
+      toNum(data.deaeratorLevel_5 ?? data.deaeratorLevel), toNum(data.deaeratorTemp_5 ?? data.deaeratorTemp), toNum(data.conductivity5 ?? data.conductivity), toNum(data.oxygen_5 ?? data.oxygen), toBool(data.pump1_5 ?? data.pump1), toBool(data.pump2_5 ?? data.pump2),
+      toNum(data.motorTemp_5 ?? data.motorTemp), toNum(data.vibXAccel_5 ?? data.vibXAccel), toNum(data.vibZAccel_5 ?? data.vibZAccel), toNum(data.vibXRMS_5 ?? data.vibXRMS), toNum(data.vibZRMS_5 ?? data.vibZRMS),
+      toNum(data.tempWT_5 ?? data.tempWT), toNum(data.pressWT_5 ?? data.pressWT), toNum(data.flowWT_5 ?? data.flowWT), toNum(data.totalWT_5 ?? data.totalWT),
+      toNum(data.tempST4_5 ?? data.tempST4), toNum(data.pressST4_5 ?? data.pressST4), toNum(data.pressSteamST4_5 ?? data.pressSteamST4), toNum(data.flowST4_5 ?? data.flowST4), toNum(data.totalST4_5 ?? data.totalST4),
+      toNum(data.tempST5_5 ?? data.tempST5), toNum(data.pressST5_5 ?? data.pressST5), toNum(data.pressSteamST5_5 ?? data.pressSteamST5), toNum(data.flowST5_5 ?? data.flowST5), toNum(data.totalST5_5 ?? data.totalST5),
+      toNum(data.tempHotLoop_5 ?? data.tempHotLoop), toNum(data.pressHotLoop_5 ?? data.pressHotLoop), toNum(data.flowHotLoop_5 ?? data.flowHotLoop), toNum(data.totalHotLoop_5 ?? data.totalHotLoop),
+      pGas, tGas, factor, vbGas5,
+      flow4, vbGas4, toBool(data.Burner_Motor_B4), toBool(data.Ignition_Gas_B4), toBool(data.Feed_Pump2_4)
+    ]
+  );
+};
+
+export const runBoiler5RollupAndCleanup = async () => {
+  const pool = getPostgresPool();
+  try {
+    const findRes = await pool.query(`
+      SELECT
+        to_char(date_trunc('hour', t_stamp), 'YYYY-MM-DD HH24:00:00') as hour_bucket_str
+      FROM boiler5_telemetry_minute
+      WHERE t_stamp < date_trunc('hour', NOW() AT TIME ZONE 'Asia/Jakarta')
+      GROUP BY hour_bucket_str
+      ORDER BY hour_bucket_str ASC;
+    `);
+
+    for (const b of findRes.rows) {
+      const hourStartStr = b.hour_bucket_str;
+      if (!hourStartStr) continue;
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const aggRes = await client.query(
+          `
+            SELECT
+              MAX(flowmeter_gas) AS flowmeter_gas,
+              MAX(flowmeter_gas_view) AS flowmeter_gas_view,
+              MAX(gas_total) AS gas_total,
+              AVG(boiler_pressure) AS boiler_pressure,
+              AVG(header_pressure) AS header_pressure,
+              AVG(boiler_level) AS boiler_level,
+              AVG(press_steam_b5) AS press_steam_b5,
+              AVG(temp_steam_b5) AS temp_steam_b5,
+              AVG(flow_steam_b5) AS flow_steam_b5,
+              MAX(total_steam_b5) AS total_steam_b5,
+              (ARRAY_AGG(status_burner ORDER BY t_stamp DESC) FILTER (WHERE status_burner IS NOT NULL))[1] AS status_burner,
+              BOOL_OR(burner_on) AS burner_on,
+              BOOL_OR(burner_trouble) AS burner_trouble,
+              MAX(burner_running_hour) AS burner_running_hour,
+              MAX(boiler_running_hour) AS boiler_running_hour,
+              AVG(deaerator_level) AS deaerator_level,
+              AVG(deaerator_temp) AS deaerator_temp,
+              AVG(conductivity) AS conductivity,
+              AVG(oxygen) AS oxygen,
+              BOOL_OR(pump1) AS pump1,
+              BOOL_OR(pump2) AS pump2,
+              AVG(motor_temp) AS motor_temp,
+              AVG(vib_x_accel) AS vib_x_accel,
+              AVG(vib_z_accel) AS vib_z_accel,
+              AVG(vib_x_rms) AS vib_x_rms,
+              AVG(vib_z_rms) AS vib_z_rms,
+              AVG(temp_wt) AS temp_wt,
+              AVG(press_wt) AS press_wt,
+              AVG(flow_wt) AS flow_wt,
+              MAX(total_wt) AS total_wt,
+              AVG(temp_st4) AS temp_st4,
+              AVG(press_st4) AS press_st4,
+              AVG(press_steam_st4) AS press_steam_st4,
+              AVG(flow_st4) AS flow_st4,
+              MAX(total_st4) AS total_st4,
+              AVG(temp_st5) AS temp_st5,
+              AVG(press_st5) AS press_st5,
+              AVG(press_steam_st5) AS press_steam_st5,
+              AVG(flow_st5) AS flow_st5,
+              MAX(total_st5) AS total_st5,
+              AVG(temp_hot_loop) AS temp_hot_loop,
+              AVG(press_hot_loop) AS press_hot_loop,
+              AVG(flow_hot_loop) AS flow_hot_loop,
+              MAX(total_hot_loop) AS total_hot_loop,
+              AVG(pressure_gas_5) AS pressure_gas_5,
+              AVG(temp_gas_5) AS temp_gas_5,
+              AVG(gas_correction_factor) AS gas_correction_factor,
+              MAX(vb_gas_5) AS vb_gas_5,
+              MAX(flowmeter_gas_4) AS flowmeter_gas_4,
+              MAX(vb_gas_4) AS vb_gas_4,
+              BOOL_OR(burner_motor_b4) AS burner_motor_b4,
+              BOOL_OR(ignition_gas_b4) AS ignition_gas_b4,
+              BOOL_OR(feed_pump2_4) AS feed_pump2_4
+            FROM boiler5_telemetry_minute
+            WHERE t_stamp >= $1 AND t_stamp < $1::timestamp + INTERVAL '1 hour'
+          `,
+          [hourStartStr]
+        );
+
+        const row = aggRes.rows[0];
+        if (row) {
+          const num = (v: any, dec = 3) =>
+            v !== null && v !== undefined && !isNaN(Number(v)) ? Number(Number(v).toFixed(dec)) : null;
+
+          await client.query(
+            `
+              INSERT INTO boiler5_telemetry (
+                t_stamp,
+                flowmeter_gas, flowmeter_gas_view, gas_total,
+                boiler_pressure, header_pressure, boiler_level,
+                press_steam_b5, temp_steam_b5, flow_steam_b5, total_steam_b5,
+                status_burner, burner_on, burner_trouble, burner_running_hour, boiler_running_hour,
+                deaerator_level, deaerator_temp, conductivity, oxygen, pump1, pump2,
+                motor_temp, vib_x_accel, vib_z_accel, vib_x_rms, vib_z_rms,
+                temp_wt, press_wt, flow_wt, total_wt,
+                temp_st4, press_st4, press_steam_st4, flow_st4, total_st4,
+                temp_st5, press_st5, press_steam_st5, flow_st5, total_st5,
+                temp_hot_loop, press_hot_loop, flow_hot_loop, total_hot_loop,
+                pressure_gas_5, temp_gas_5, gas_correction_factor, vb_gas_5,
+                flowmeter_gas_4, vb_gas_4, burner_motor_b4, ignition_gas_b4, feed_pump2_4
+              ) VALUES (
+                $1,
+                $2, $3, $4,
+                $5, $6, $7,
+                $8, $9, $10, $11,
+                $12, $13, $14, $15, $16,
+                $17, $18, $19, $20, $21, $22,
+                $23, $24, $25, $26, $27,
+                $28, $29, $30, $31,
+                $32, $33, $34, $35, $36,
+                $37, $38, $39, $40, $41,
+                $42, $43, $44, $45,
+                $46, $47, $48, $49,
+                $50, $51, $52, $53, $54
+              )
+              ON CONFLICT (t_stamp) DO UPDATE SET
+                flowmeter_gas = EXCLUDED.flowmeter_gas,
+                flowmeter_gas_view = EXCLUDED.flowmeter_gas_view,
+                gas_total = EXCLUDED.gas_total,
+                boiler_pressure = EXCLUDED.boiler_pressure,
+                header_pressure = EXCLUDED.header_pressure,
+                boiler_level = EXCLUDED.boiler_level,
+                press_steam_b5 = EXCLUDED.press_steam_b5,
+                temp_steam_b5 = EXCLUDED.temp_steam_b5,
+                flow_steam_b5 = EXCLUDED.flow_steam_b5,
+                total_steam_b5 = EXCLUDED.total_steam_b5,
+                status_burner = EXCLUDED.status_burner,
+                burner_on = EXCLUDED.burner_on,
+                burner_trouble = EXCLUDED.burner_trouble,
+                burner_running_hour = EXCLUDED.burner_running_hour,
+                boiler_running_hour = EXCLUDED.boiler_running_hour,
+                deaerator_level = EXCLUDED.deaerator_level,
+                deaerator_temp = EXCLUDED.deaerator_temp,
+                conductivity = EXCLUDED.conductivity,
+                oxygen = EXCLUDED.oxygen,
+                pump1 = EXCLUDED.pump1,
+                pump2 = EXCLUDED.pump2,
+                motor_temp = EXCLUDED.motor_temp,
+                vib_x_accel = EXCLUDED.vib_x_accel,
+                vib_z_accel = EXCLUDED.vib_z_accel,
+                vib_x_rms = EXCLUDED.vib_x_rms,
+                vib_z_rms = EXCLUDED.vib_z_rms,
+                temp_wt = EXCLUDED.temp_wt,
+                press_wt = EXCLUDED.press_wt,
+                flow_wt = EXCLUDED.flow_wt,
+                total_wt = EXCLUDED.total_wt,
+                temp_st4 = EXCLUDED.temp_st4,
+                press_st4 = EXCLUDED.press_st4,
+                press_steam_st4 = EXCLUDED.press_steam_st4,
+                flow_st4 = EXCLUDED.flow_st4,
+                total_st4 = EXCLUDED.total_st4,
+                temp_st5 = EXCLUDED.temp_st5,
+                press_st5 = EXCLUDED.press_st5,
+                press_steam_st5 = EXCLUDED.press_steam_st5,
+                flow_st5 = EXCLUDED.flow_st5,
+                total_st5 = EXCLUDED.total_st5,
+                temp_hot_loop = EXCLUDED.temp_hot_loop,
+                press_hot_loop = EXCLUDED.press_hot_loop,
+                flow_hot_loop = EXCLUDED.flow_hot_loop,
+                total_hot_loop = EXCLUDED.total_hot_loop,
+                pressure_gas_5 = EXCLUDED.pressure_gas_5,
+                temp_gas_5 = EXCLUDED.temp_gas_5,
+                gas_correction_factor = EXCLUDED.gas_correction_factor,
+                vb_gas_5 = EXCLUDED.vb_gas_5,
+                flowmeter_gas_4 = EXCLUDED.flowmeter_gas_4,
+                vb_gas_4 = EXCLUDED.vb_gas_4,
+                burner_motor_b4 = EXCLUDED.burner_motor_b4,
+                ignition_gas_b4 = EXCLUDED.ignition_gas_b4,
+                feed_pump2_4 = EXCLUDED.feed_pump2_4
+            `,
+            [
+              hourStartStr,
+              num(row.flowmeter_gas), num(row.flowmeter_gas_view), num(row.gas_total),
+              num(row.boiler_pressure), num(row.header_pressure), num(row.boiler_level),
+              num(row.press_steam_b5), num(row.temp_steam_b5), num(row.flow_steam_b5), num(row.total_steam_b5),
+              row.status_burner ?? null, row.burner_on ?? false, row.burner_trouble ?? false, num(row.burner_running_hour, 2), num(row.boiler_running_hour, 2),
+              num(row.deaerator_level), num(row.deaerator_temp), num(row.conductivity), num(row.oxygen), row.pump1 ?? false, row.pump2 ?? false,
+              num(row.motor_temp), num(row.vib_x_accel), num(row.vib_z_accel), num(row.vib_x_rms), num(row.vib_z_rms),
+              num(row.temp_wt), num(row.press_wt), num(row.flow_wt), num(row.total_wt),
+              num(row.temp_st4), num(row.press_st4), num(row.press_steam_st4), num(row.flow_st4), num(row.total_st4),
+              num(row.temp_st5), num(row.press_st5), num(row.press_steam_st5), num(row.flow_st5), num(row.total_st5),
+              num(row.temp_hot_loop), num(row.press_hot_loop), num(row.flow_hot_loop), num(row.total_hot_loop),
+              num(row.pressure_gas_5, 4), num(row.temp_gas_5, 4), num(row.gas_correction_factor, 6), num(row.vb_gas_5),
+              num(row.flowmeter_gas_4), num(row.vb_gas_4), row.burner_motor_b4 ?? false, row.ignition_gas_b4 ?? false, row.feed_pump2_4 ?? false
+            ]
+          );
+        }
+
+        await client.query("COMMIT");
+      } catch (err: any) {
+        await client.query("ROLLBACK");
+        logger.error({ err: err.message, hour: hourStartStr }, "Failed to roll up Boiler-5 hour");
+      } finally {
+        client.release();
+      }
+    }
+
+    // Retain 7 days of minute-level Boiler-5 data for high-resolution trends
+    await pool.query(`DELETE FROM boiler5_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';`);
+  } catch (err: any) {
+    logger.error({ err: err.message }, "Error during Boiler-5 rollup check");
+  }
+};
+
 
 export const startPostgresPolling = () => {
   if (pollingInterval) return;
@@ -4182,6 +4700,9 @@ export const startScheduler = () => {
   runHvacRollupAndCleanup().catch((err) => {
     logger.error({ err }, "Initial HVAC rollup/cleanup failed");
   });
+  runBoiler5RollupAndCleanup().catch((err) => {
+    logger.error({ err }, "Initial Boiler-5 rollup/cleanup failed");
+  });
 
   // Periodic cooling tower rollup (runs every 5 minutes to roll up completed hours)
   setInterval(() => {
@@ -4201,6 +4722,13 @@ export const startScheduler = () => {
   setInterval(() => {
     runHvacRollupAndCleanup().catch((err) => {
       logger.error({ err }, "Periodic HVAC rollup/cleanup failed");
+    });
+  }, 5 * 60 * 1000);
+
+  // Periodic Boiler-5 rollup (runs every 5 minutes to roll up completed hours)
+  setInterval(() => {
+    runBoiler5RollupAndCleanup().catch((err) => {
+      logger.error({ err }, "Periodic Boiler-5 rollup/cleanup failed");
     });
   }, 5 * 60 * 1000);
 
