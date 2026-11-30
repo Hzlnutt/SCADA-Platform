@@ -4,6 +4,7 @@ import { getElectricityAnalytics } from "./electricity.analytics";
 import { getWaterAnalytics } from "./water.analytics";
 import { getGasAnalytics } from "./gas.analytics";
 import { getSolarAnalytics, getLatestSolarLiveState } from "./solar.analytics";
+import { getPltsWeatherForAnalytics } from "../../services/plts-weather.service";
 import { getMongoDb } from "../../database/mongo";
 import { GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
 import { getPostgresPool } from "../../database/postgres";
@@ -213,6 +214,25 @@ export const getSolarAnalyticsHandler = async (
   }
 };
 
+export const getSolarWeatherHandler = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const todayStr = getWibDateTime(new Date()).dateStr;
+    const targetDate = (req.query.date as string | undefined) || (req.query.from as string | undefined) || todayStr;
+    const fromDate = req.query.from as string | undefined;
+    const toDate = req.query.to as string | undefined;
+    const year = req.query.year ? Number(req.query.year) : undefined;
+    const data = await getPltsWeatherForAnalytics({ targetDate, fromDate, toDate, year });
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const getSolarLatestHandler = async (
   _req: Request,
   res: Response,
@@ -231,23 +251,26 @@ export const getSolarLatestHandler = async (
     `);
     const p1 = dbRes.rows.find((r: any) => r.poi_id === "POI_1");
     const p2 = dbRes.rows.find((r: any) => r.poi_id === "POI_2");
+    const p1Online = Boolean(p1?.status);
+    const p2Online = Boolean(p2?.status);
     const fallbackLive = {
       t_stamp: dbRes.rows[0]?.t_stamp || new Date(),
       poi1: {
-        status: Boolean(p1?.status),
-        activePower: p1?.active_power !== null && p1?.active_power !== undefined ? Number(p1.active_power) : null,
-        powerFactor: p1?.power_factor !== null && p1?.power_factor !== undefined ? Number(p1.power_factor) : null,
-        voltAb: p1?.volt_ab !== null && p1?.volt_ab !== undefined ? Number(p1.volt_ab) : null,
+        status: p1Online,
+        activePower: p1Online && p1?.active_power !== null && p1?.active_power !== undefined ? Number(p1.active_power) : 0,
+        powerFactor: p1Online && p1?.power_factor !== null && p1?.power_factor !== undefined ? Number(p1.power_factor) : null,
+        voltAb: p1Online && p1?.volt_ab !== null && p1?.volt_ab !== undefined ? Number(p1.volt_ab) : null,
         totalKwh: p1?.total_kwh !== null && p1?.total_kwh !== undefined ? Number(p1.total_kwh) : null,
       },
       poi2: {
-        status: Boolean(p2?.status),
-        activePower: p2?.active_power !== null && p2?.active_power !== undefined ? Number(p2.active_power) : null,
-        powerFactor: p2?.power_factor !== null && p2?.power_factor !== undefined ? Number(p2.power_factor) : null,
-        voltAb: p2?.volt_ab !== null && p2?.volt_ab !== undefined ? Number(p2.volt_ab) : null,
+        status: p2Online,
+        activePower: p2Online && p2?.active_power !== null && p2?.active_power !== undefined ? Number(p2.active_power) : 0,
+        powerFactor: p2Online && p2?.power_factor !== null && p2?.power_factor !== undefined ? Number(p2.power_factor) : null,
+        voltAb: p2Online && p2?.volt_ab !== null && p2?.volt_ab !== undefined ? Number(p2.volt_ab) : null,
         totalKwh: p2?.total_kwh !== null && p2?.total_kwh !== undefined ? Number(p2.total_kwh) : null,
       },
-      online: Boolean(p1?.status || p2?.status)
+      online: p1Online || p2Online,
+      status: p1Online || p2Online
     };
     res.json({ data: fallbackLive });
   } catch (err) {

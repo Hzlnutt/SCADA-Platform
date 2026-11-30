@@ -16,6 +16,17 @@ import { canAccessConfigAndAudit, isSeniorUnitHeadOrAdmin } from "../../utils/ro
 import { ElectricityExportModal } from "../../components/electricity/ElectricityExportModal";
 import { SeniorUnitHeadConfigModal, type ConsumptionFactCategory } from "../../components/electricity/SeniorUnitHeadConfigModal";
 import { EquipmentConfigModal, type EquipmentDisplayItem } from "../../components/electricity/EquipmentConfigModal";
+import {
+  PltsWeatherSvgIcon,
+  buildPltsWeatherTooltipLines,
+  createPltsDistributedBarsPlugin,
+  createPltsExternalTooltipHandler,
+  createPltsWeatherIconsPlugin,
+  destroyPltsExternalTooltip,
+  getPltsWeatherMeta,
+  type PltsBarWeatherSlot,
+  type PltsWeatherPayload
+} from "../../components/electricity/pltsWeatherChart";
 import { ErrorBoundary } from "../../components/ui/ErrorBoundary";
 import {
   getMachineSeries
@@ -23,6 +34,15 @@ import {
 
 
 /* ═══════════ CONSTANTS ═══════════ */
+/** Smooth waving 3-dot loading animation for SCADA badges & status labels */
+const WaveDots = ({ className = "ml-1" }: { className?: string }) => (
+  <span className={`scada-wave-dots ${className}`} aria-hidden="true">
+    <span />
+    <span />
+    <span />
+  </span>
+);
+
 const dailyEnergyTotal = machineGroups.reduce((sum, group) => {
   const energy = group.summaryCards.find((card) => card.label === "Total Energy")?.value ?? 0;
   return sum + energy;
@@ -241,6 +261,7 @@ interface MonthlyBreakdownItem {
   poi2: number;
   wbp: number;
   lwbp: number;
+  distributedNote?: string;
 }
 
 const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
@@ -408,6 +429,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
           },
           {
             label: "Solar PLTS",
+            _isPltsDistributedTarget: true,
             data: solarData,
             backgroundColor: "rgba(16, 185, 129, 0.85)",
             hoverBackgroundColor: "rgba(5, 150, 105, 1)",
@@ -428,6 +450,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
       datasets: [
         {
           label: currMonthName ? `Bulan Ini (${currMonthName})` : "Bulan Ini",
+          ...(isPvSelector ? { _isPltsDistributedTarget: true } : {}),
           data: paddedCurrentData,
           backgroundColor: "rgba(59, 130, 246, 0.85)",
           hoverBackgroundColor: "rgba(37, 99, 235, 1)",
@@ -451,6 +474,30 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
       ]
     };
   }, [dayLabels, paddedCurrentData, paddedPreviousData, currMonthName, prevMonthName, selectorType, currentBreakdown, previousBreakdown, showPrevious, isZoomed, daysInMonth, isDark]);
+
+  const innerIsDarkRef = useRef<boolean>(isDark);
+  innerIsDarkRef.current = isDark;
+  const monthlyDistributedFlags = useMemo(
+    () =>
+      Array.from({ length: daysInMonth }, (_, i) =>
+        Boolean(currentBreakdown?.[i]?.distributedNote)
+      ),
+    [currentBreakdown, daysInMonth]
+  );
+  const monthlyDistributedFlagsRef = useRef<boolean[]>(monthlyDistributedFlags);
+  monthlyDistributedFlagsRef.current = monthlyDistributedFlags;
+  const monthlyDistributedPlugin = useMemo(
+    () =>
+      createPltsDistributedBarsPlugin(monthlyDistributedFlagsRef, innerIsDarkRef, {
+        badgePlacement: "above",
+        accentColor: "#059669"
+      }),
+    []
+  );
+  const innerExternalTooltipHandler = useMemo(
+    () => createPltsExternalTooltipHandler(innerIsDarkRef),
+    []
+  );
 
   const options: any = useMemo(() => ({
     responsive: true,
@@ -486,19 +533,14 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
         }
       },
       tooltip: {
+        enabled: false,
+        external: innerExternalTooltipHandler,
         animation: {
           duration: 180,
           easing: "easeOutQuad"
         },
-        backgroundColor: isDark ? "rgba(13, 21, 39, 0.98)" : "rgba(255, 255, 255, 1)",
-        titleColor: isDark ? "#38bdf8" : "#0284c7",
-        titleFont: { size: isZoomed ? 16 : 14, weight: "700" as const },
-        bodyColor: isDark ? "#f1f5f9" : "#0f172a",
-        borderColor: isDark ? "rgba(56, 189, 248, 0.4)" : "rgba(14, 165, 233, 0.4)",
-        borderWidth: 1.5,
-        padding: isZoomed ? 16 : 13,
-        boxPadding: 6,
-        bodyFont: { family: "IBM Plex Mono, monospace", size: isZoomed ? 14.5 : 13, weight: "500" as const },
+        filter: (tooltipItem: any) =>
+          tooltipItem.raw !== null && tooltipItem.raw !== undefined && Number(tooltipItem.raw) > 0,
         callbacks: {
           title: (items: any[]) => {
             if (!items || items.length === 0) return "";
@@ -507,6 +549,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
           },
           label: (ctx: any) => {
             const val = Number(ctx.parsed.y || 0);
+            if (val <= 0) return null;
             const idx = ctx.dataIndex;
             const curVal = Number(paddedCurrentData[idx] || 0);
             const prevVal = Number(paddedPreviousData[idx] || 0);
@@ -528,12 +571,16 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
             const idx = items[0].dataIndex;
             const curVal = Number(paddedCurrentData[idx] || 0);
             const prevVal = Number(paddedPreviousData[idx] || 0);
+            if (curVal <= 0 && (!showPrevious || prevVal <= 0)) return [];
             const lines: string[] = [];
 
             if (selectorType === "all") {
               const b = currentBreakdown?.[idx];
               if (b && (b.poi1 > 0 || b.poi2 > 0)) {
                 lines.push(`• Rincian PLTS ${currMonthName || "Bulan Ini"}: POI-1 ${b.poi1.toLocaleString("id-ID", { maximumFractionDigits: 2 })} | POI-2 ${b.poi2.toLocaleString("id-ID", { maximumFractionDigits: 2 })} kWh`);
+                if (b.distributedNote) {
+                  lines.push(`ℹ PLTS: ${b.distributedNote}`);
+                }
               }
               const pb = previousBreakdown?.[idx];
               if (showPrevious && pb && (pb.poi1 > 0 || pb.poi2 > 0)) {
@@ -568,6 +615,9 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
                 lines.push(`• Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
               }
               lines.push(`• Estimasi Hemat: Rp ${savings.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+              if (b.distributedNote) {
+                lines.push(`ℹ ${b.distributedNote}`);
+              }
             }
 
             return lines;
@@ -637,7 +687,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
     }
   }), [isDark, paddedCurrentData, paddedPreviousData, currMonthName, prevMonthName, selectorType, currentBreakdown, previousBreakdown, solarRate, pvRate, isZoomed, dayLabels, dynamicMax]);
 
-  return <Bar data={data} options={options} />;
+  return <Bar data={data} options={options} plugins={[monthlyDistributedPlugin]} />;
 });
 
 const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
@@ -653,7 +703,8 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
   solarRate,
   pvRate,
   showPreviousControlled,
-  onToggleShowPrevious
+  onToggleShowPrevious,
+  isLoading = false
 }: {
   title: string;
   currentData: number[];
@@ -668,6 +719,7 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
   pvRate?: number;
   showPreviousControlled?: boolean;
   onToggleShowPrevious?: (val: boolean) => void;
+  isLoading?: boolean;
 }) {
   const isControlled = typeof showPreviousControlled === "boolean";
   const [internalShowPrevious, setInternalShowPrevious] = useState(true);
@@ -727,27 +779,56 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
         <div className="flex flex-col min-h-[46px] justify-between">
           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300 line-clamp-2" title={title}>{title}</h4>
           <div className="flex flex-wrap items-center gap-2 mt-1">
-            <span className="text-base font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
-              {formatNumber(currTotalKwh)} <span className="text-xs font-semibold text-slate-400 dark:text-slate-500 font-sans">kWh</span>
-            </span>
-            {showPrevious && diffPct !== null && (
-              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                Number(diffPct) > 0
-                  ? "bg-rose-500/10 text-rose-500 border border-rose-500/20"
-                  : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
-              }`}>
-                {Number(diffPct) > 0 ? `+${diffPct}%` : `${diffPct}%`} vs {prevMonthName ? prevMonthName.split(" ")[0] : "pembanding"}
-              </span>
+            {isLoading ? (
+              <>
+                <div className="h-6 w-28 bg-sky-500/20 dark:bg-sky-400/20 rounded-lg animate-pulse" />
+                <div className="h-4 w-20 bg-slate-200 dark:bg-slate-700/70 rounded-full animate-pulse" />
+              </>
+            ) : (
+              <>
+                <span className="text-base font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
+                  {formatNumber(currTotalKwh)} <span className="text-xs font-semibold text-slate-400 dark:text-slate-500 font-sans">kWh</span>
+                </span>
+                {showPrevious && diffPct !== null && (
+                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                    Number(diffPct) > 0
+                      ? "bg-rose-500/10 text-rose-500 border border-rose-500/20"
+                      : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
+                  }`}>
+                    {Number(diffPct) > 0 ? `+${diffPct}%` : `${diffPct}%`} vs {prevMonthName ? prevMonthName.split(" ")[0] : "pembanding"}
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>
 
         {/* Top-Right: Month badge & Zoom Button */}
         <div className="flex flex-wrap items-center gap-2">
+          {(selectorType === "all" || selectorType === "poi1" || selectorType === "poi2") &&
+            currentBreakdown?.some((b) => Boolean(b.distributedNote)) && (
+              <span
+                title="Bar berpola garis diagonal menandakan produksi PLTS yang dibagi rata dari akumulasi lonjakan setelah koneksi terputus"
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+              >
+                <span
+                  className="inline-block w-3.5 h-2.5 rounded-[3px] border border-emerald-500/60 shrink-0"
+                  style={{
+                    background:
+                      "repeating-linear-gradient(-45deg, rgba(16,185,129,0.85) 0 2px, rgba(255,255,255,0.85) 2px 4px)"
+                  }}
+                />
+                <span><strong>≈ Rata PLTS</strong> = bagi rata pasca-disconnect</span>
+              </span>
+            )}
           {showPrevious && (
-            <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-              {prevMonthName || "Pembanding"}: <strong>{formatNumber(prevTotalKwh)}</strong> kWh
-            </span>
+            isLoading ? (
+              <div className="h-6 w-36 bg-amber-500/15 dark:bg-amber-400/15 rounded-lg animate-pulse" />
+            ) : (
+              <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                {prevMonthName || "Pembanding"}: <strong>{formatNumber(prevTotalKwh)}</strong> kWh
+              </span>
+            )
           )}
           <button
             type="button"
@@ -763,19 +844,36 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
         </div>
       </div>
       <div style={{ height: 280 }}>
-        <MonthlyComparisonBarChart
-          currentData={currentData}
-          previousData={previousData}
-          isDark={isDark}
-          currMonthName={currMonthName}
-          prevMonthName={prevMonthName}
-          selectorType={selectorType}
-          currentBreakdown={currentBreakdown}
-          previousBreakdown={previousBreakdown}
-          solarRate={solarRate}
-          pvRate={pvRate}
-          showPrevious={showPrevious}
-        />
+        {isLoading ? (
+          <div className="h-full w-full rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/70 p-4 flex flex-col justify-end gap-3 animate-pulse">
+            <div className="flex items-end justify-between gap-1.5 h-48 px-2">
+              {[42, 68, 55, 82, 64, 76, 48, 90, 72, 60, 84, 52].map((pct, idx) => (
+                <div
+                  key={idx}
+                  className="flex-1 rounded-t-md bg-sky-500/15 dark:bg-sky-400/15"
+                  style={{ height: `${pct}%` }}
+                />
+              ))}
+            </div>
+            <div className="flex items-center justify-center gap-2 text-[11px] font-bold text-sky-600/80 dark:text-sky-400/80">
+              <span className="inline-flex items-center">Memuat data<WaveDots /></span>
+            </div>
+          </div>
+        ) : (
+          <MonthlyComparisonBarChart
+            currentData={currentData}
+            previousData={previousData}
+            isDark={isDark}
+            currMonthName={currMonthName}
+            prevMonthName={prevMonthName}
+            selectorType={selectorType}
+            currentBreakdown={currentBreakdown}
+            previousBreakdown={previousBreakdown}
+            solarRate={solarRate}
+            pvRate={pvRate}
+            showPrevious={showPrevious}
+          />
+        )}
       </div>
 
       {/* Zoom Popup Modal - Balanced Large Modal */}
@@ -2255,7 +2353,7 @@ const SectionHEquipment = memo(function SectionHEquipment({
     prevTotalKwh: number;
     hasData: boolean;
   }>>({});
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const fetchEquipmentBatch = useCallback((force = false) => {
     if (!force) setLoading(true);
@@ -2274,8 +2372,8 @@ const SectionHEquipment = memo(function SectionHEquipment({
         if (res?.data) {
           setBatchData(res.data);
           onBatchDataLoaded?.(res.data);
-          setLoading(false);
         }
+        setLoading(false);
       })
       .catch((err) => {
         console.error("Failed to load equipment monthly batch data:", err);
@@ -2419,6 +2517,7 @@ const SectionHEquipment = memo(function SectionHEquipment({
           isDark={isDark}
           currMonthName={currMonthLabel}
           prevMonthName={compMonthLabel}
+          isLoading={loading && Object.keys(batchData).length === 0}
         />
 
         {/* In-Card Layout Controls: ONLY rendered when Edit Position Mode is active AND only 1 card is in this row */}
@@ -2540,7 +2639,7 @@ const SectionHEquipment = memo(function SectionHEquipment({
                       disabled={isSavingPosition}
                       className="flex items-center gap-1.5 px-3 py-1 text-xs font-extrabold rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white shadow-md shadow-emerald-500/25 transition cursor-pointer active:scale-95 disabled:opacity-50"
                     >
-                      {isSavingPosition ? "Menyimpan..." : "💾 Simpan Posisi"}
+                      {isSavingPosition ? <span className="inline-flex items-center">Menyimpan<WaveDots /></span> : "💾 Simpan Posisi"}
                     </button>
                   </div>
                 )}
@@ -2611,7 +2710,7 @@ const SectionHEquipment = memo(function SectionHEquipment({
 
           <span className="text-[11px] font-bold text-emerald-500 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full flex items-center gap-1.5">
             <span className={`w-2 h-2 rounded-full ${loading ? "bg-amber-500 animate-ping" : "bg-emerald-500 animate-pulse"}`} />
-            {loading ? "Memuat Data Database..." : `${totalActiveCount} Unit Sub-Metering Terhubung (API Aktif)`}
+            {loading ? <span className="inline-flex items-center">Memuat Data Database<WaveDots /></span> : `${totalActiveCount} Unit Sub-Metering Terhubung (API Aktif)`}
           </span>
         </div>
       </div>
@@ -2656,7 +2755,7 @@ const SectionHEquipment = memo(function SectionHEquipment({
               {isSavingPosition ? (
                 <>
                   <span className="w-3.5 h-3.5 border-2 border-slate-900 border-t-transparent rounded-full animate-spin" />
-                  <span>Menyimpan...</span>
+                  <span className="inline-flex items-center">Menyimpan<WaveDots /></span>
                 </>
               ) : (
                 <>
@@ -2954,11 +3053,14 @@ export default function Electricity() {
 
   // Solar Panel (PLTS) states
   const [solarData, setSolarData] = useState<any>(null);
+  const [solarLoading, setSolarLoading] = useState<boolean>(true);
   const [solarLive, setSolarLive] = useState<any>(null);
+  const [pltsWeather, setPltsWeather] = useState<PltsWeatherPayload | null>(null);
 
   // Dedicated state for fixed monthly executive recap (Bulan Ini)
   const [fixedMonthlyPln, setFixedMonthlyPln] = useState<any>(null);
   const [fixedMonthlySolar, setFixedMonthlySolar] = useState<any>(null);
+  const [fixedMonthlyLoading, setFixedMonthlyLoading] = useState<boolean>(true);
   const [solarRange, setSolarRange] = useState<"hour" | "day" | "month" | "ytd" | "custom">("ytd");
   const [solarStartDate, setSolarStartDate] = useState(getLocalTodayString);
   const [solarEndDate, setSolarEndDate] = useState(getLocalTodayString);
@@ -3007,6 +3109,7 @@ export default function Electricity() {
   const [cubicleSelector, setCubicleSelector] = useState<"all" | "pln" | "wf1" | "wf2" | "poi1" | "poi2">("all");
   const [cubiclePoiView, setCubiclePoiView] = useState(false);
   const [cubicleAnalytics, setCubicleAnalytics] = useState<any>(null);
+  const [cubicleLoading, setCubicleLoading] = useState<boolean>(true);
 
   // Section F: Monthly Consumption Filter States (Bulan Utama & Bulan Pembanding)
   const [monthlyPrimaryYear, setMonthlyPrimaryYear] = useState<number>(() => new Date().getFullYear());
@@ -3023,6 +3126,7 @@ export default function Electricity() {
 
   // Fetch device-specific analytics when cubicle selector or selected month/year changes
   const fetchCubicleAnalytics = useCallback((force = false) => {
+    if (!force) setCubicleLoading(true);
     let devId = "all";
     if (cubicleSelector === "pln") devId = "Cubicle_PLN_PM8000";
     if (cubicleSelector === "wf1") devId = "Feeder_WF1_PM5560";
@@ -3062,6 +3166,9 @@ export default function Electricity() {
           setCubicleAnalytics(primaryRes);
         }
       }
+      setCubicleLoading(false);
+    }).catch(() => {
+      setCubicleLoading(false);
     });
   }, [cubicleSelector, monthlyPrimaryYear, monthlyCompareYear, monthlyCompareEnabled]);
 
@@ -3135,12 +3242,12 @@ export default function Electricity() {
     const daysCount = Math.max(daysInCurrMonth, daysInPrevMonth, 28);
 
     // Build solar daily lookup from solarData if needed as fallback
-    const solarDailyMap: Record<string, { poi1: number; poi2: number; wbp: number; lwbp: number }> = {};
+    const solarDailyMap: Record<string, { poi1: number; poi2: number; wbp: number; lwbp: number; distributedNote?: string }> = {};
     (solarData?.charts?.daily || []).forEach((d: any) => {
       if (d.day) {
         const p1 = (typeof d.poi1 === "number" && d.poi1 > 0) ? d.poi1 : 0;
         const p2 = (typeof d.poi2 === "number" && d.poi2 > 0) ? d.poi2 : 0;
-        solarDailyMap[d.day] = { poi1: p1, poi2: p2, wbp: d.wbp || 0, lwbp: d.lwbp || 0 };
+        solarDailyMap[d.day] = { poi1: p1, poi2: p2, wbp: d.wbp || 0, lwbp: d.lwbp || 0, distributedNote: d.distributedNote };
       }
     });
 
@@ -3163,6 +3270,7 @@ export default function Electricity() {
       plnLwbp: number;
       pvWbp: number;
       pvLwbp: number;
+      distributedNote?: string;
     }
 
     const currMap: Record<number, DayDetail> = {};
@@ -3204,7 +3312,8 @@ export default function Electricity() {
         plnWbp: plnWbpVal,
         plnLwbp: plnLwbpVal,
         pvWbp: pvWbpVal,
-        pvLwbp: pvLwbpVal
+        pvLwbp: pvLwbpVal,
+        distributedNote: d.distributedNote || solarDailyMap[d.day]?.distributedNote
       };
 
       if (isCurr) currMap[dayNum] = entry;
@@ -3235,7 +3344,8 @@ export default function Electricity() {
             plnWbp: pwbp,
             plnLwbp: plwbp,
             pvWbp: swbp,
-            pvLwbp: slwbp
+            pvLwbp: slwbp,
+            distributedNote: solarDailyMap[curDayStr]?.distributedNote
           };
         }
 
@@ -3257,7 +3367,8 @@ export default function Electricity() {
             plnWbp: pwbp,
             plnLwbp: plwbp,
             pvWbp: swbp,
-            pvLwbp: slwbp
+            pvLwbp: slwbp,
+            distributedNote: solarDailyMap[prevDayStr]?.distributedNote
           };
         }
       }
@@ -3265,8 +3376,8 @@ export default function Electricity() {
 
     const currentData: number[] = [];
     const previousData: number[] = [];
-    const currentBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number }[] = [];
-    const previousBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number }[] = [];
+    const currentBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number; distributedNote?: string }[] = [];
+    const previousBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number; distributedNote?: string }[] = [];
 
     for (let i = 1; i <= daysCount; i++) {
       const cur = currMap[i] || { val: 0, pln: 0, poi1: 0, poi2: 0, wbp: 0, lwbp: 0, plnWbp: 0, plnLwbp: 0, pvWbp: 0, pvLwbp: 0 };
@@ -3285,7 +3396,8 @@ export default function Electricity() {
         plnWbp: cur.plnWbp,
         plnLwbp: cur.plnLwbp,
         pvWbp: cur.pvWbp,
-        pvLwbp: cur.pvLwbp
+        pvLwbp: cur.pvLwbp,
+        ...(cur.distributedNote ? { distributedNote: cur.distributedNote } : {})
       });
 
       if (monthlyCompareEnabled) {
@@ -3299,7 +3411,8 @@ export default function Electricity() {
           plnWbp: prev.plnWbp,
           plnLwbp: prev.plnLwbp,
           pvWbp: prev.pvWbp,
-          pvLwbp: prev.pvLwbp
+          pvLwbp: prev.pvLwbp,
+          ...(prev.distributedNote ? { distributedNote: prev.distributedNote } : {})
         });
       }
     }
@@ -4297,6 +4410,7 @@ export default function Electricity() {
       if (cached.data.live && isTodayQuery) {
         setSolarLive(cached.data.live);
       }
+      setSolarLoading(false);
       setIsSolarFilterPending(false);
       if (isFresh) return; // 0ms instant display!
     } else if (showLoading) {
@@ -4313,11 +4427,13 @@ export default function Electricity() {
             setSolarLive(res.data.live);
           }
         }
+        setSolarLoading(false);
         setIsSolarFilterPending(false);
       })
       .catch((err) => {
         if (currentReqId !== solarReqIdRef.current) return;
         console.warn("Failed to load solar data", err);
+        setSolarLoading(false);
         setIsSolarFilterPending(false);
       });
   }, [solarRange, solarSelectedYear, solarSelectedMonth, solarStartDate, solarEndDate]);
@@ -4332,8 +4448,10 @@ export default function Electricity() {
     ]).then(([resPln, resSolar]) => {
       if (resPln?.data) setFixedMonthlyPln(resPln.data);
       if (resSolar?.data) setFixedMonthlySolar(resSolar.data);
+      setFixedMonthlyLoading(false);
     }).catch((err) => {
       console.warn("Failed to load fixed monthly executive data:", err);
+      setFixedMonthlyLoading(false);
     });
   }, []);
 
@@ -4853,6 +4971,14 @@ export default function Electricity() {
     ]
   }), [barLabels, barUnit, barLwbpValues, barWbpValues]);
 
+  const solarIsDarkRef = useRef<boolean>(isDark);
+  solarIsDarkRef.current = isDark;
+  const pltsExternalTooltipHandler = useMemo(
+    () => createPltsExternalTooltipHandler(solarIsDarkRef),
+    []
+  );
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
+
   const stackedBarOptions: any = useMemo(() => ({
     responsive: true,
     maintainAspectRatio: false,
@@ -4875,23 +5001,14 @@ export default function Electricity() {
     plugins: {
       legend: { display: true, position: "top", align: "end", labels: { color: isDark ? "rgba(148,163,184,.9)" : "rgba(71,85,105,.9)", font: { size: 10, weight: "600" as const }, usePointStyle: true, pointStyle: "rectRounded", padding: 12 } },
       tooltip: {
+        enabled: false,
+        external: pltsExternalTooltipHandler,
         animation: {
           duration: 180,
           easing: "easeOutQuad"
         },
         mode: "index",
         intersect: false,
-        backgroundColor: isDark ? "rgba(15, 23, 42, 0.98)" : "rgba(255, 255, 255, 1)",
-        titleColor: isDark ? "#ffffff" : "#000000",
-        bodyColor: isDark ? "#f8fafc" : "#0f172a",
-        borderColor: isDark ? "rgba(255, 255, 255, 0.3)" : "rgba(15, 23, 42, 0.15)",
-        borderWidth: 2,
-        padding: 16,
-        boxPadding: 8,
-        titleFont: { family: "IBM Plex Mono, monospace", size: 16, weight: "700" as const },
-        bodyFont: { family: "IBM Plex Mono, monospace", size: 14.5, weight: "bold" as const },
-        footerColor: isDark ? "#fbbf24" : "#b45309",
-        footerFont: { family: "IBM Plex Mono, monospace", size: 14, weight: "bold" as const },
         filter: (tooltipItem: any) => tooltipItem.raw !== null && tooltipItem.raw > 0,
         callbacks: {
           title: (tooltipItems: any[]) => {
@@ -4943,20 +5060,6 @@ export default function Electricity() {
             ];
             if (isHourlyView) {
               lines.push(`Zona Tarif: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${activeRate.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kWh)`);
-              const todayStr = getLocalTodayString();
-              const isToday = !chartStartDate || chartStartDate === todayStr;
-              const activeHour = typeof chartData?.charts?.currentHour === "number"
-                ? chartData.charts.currentHour
-                : liveClock.hour;
-              if (isToday && dataIndex === activeHour) {
-                const endM = typeof chartData?.charts?.progressiveMinute === "number"
-                  ? chartData.charts.progressiveMinute
-                  : liveClock.minute;
-                const padM = String(endM).padStart(2, "0");
-                lines.push(`Status: Progresif ${endM} menit (menit :00 s/d :${padM} real-time)`);
-              } else if (isToday && dataIndex < activeHour) {
-                lines.push(`Durasi: 60 Menit penuh`);
-              }
             }
             return lines;
           }
@@ -5175,11 +5278,301 @@ export default function Electricity() {
 
 
 
+  // Sync weather from solarData and refresh live minute-level weather every 60s
+  useEffect(() => {
+    if (solarData?.weather) {
+      setPltsWeather(solarData.weather as PltsWeatherPayload);
+    }
+  }, [solarData?.weather]);
+
+  useEffect(() => {
+    if (!isPageActive) return;
+    let active = true;
+
+    const loadWeather = async () => {
+      try {
+        const todayStr = getLocalTodayString();
+        const qs = new URLSearchParams();
+        if (solarRange === "hour") {
+          const d = solarStartDate || todayStr;
+          qs.set("date", d);
+          qs.set("from", d);
+          qs.set("to", d);
+        } else if (solarRange === "custom") {
+          qs.set("date", solarStartDate || todayStr);
+          qs.set("from", solarStartDate || todayStr);
+          qs.set("to", solarEndDate || solarStartDate || todayStr);
+        } else if (solarRange === "day") {
+          const mm = String(solarSelectedMonth + 1).padStart(2, "0");
+          const daysInMo = new Date(solarSelectedYear, solarSelectedMonth + 1, 0).getDate();
+          qs.set("date", todayStr);
+          qs.set("from", `${solarSelectedYear}-${mm}-01`);
+          qs.set("to", `${solarSelectedYear}-${mm}-${String(daysInMo).padStart(2, "0")}`);
+          qs.set("year", String(solarSelectedYear));
+        } else {
+          qs.set("date", todayStr);
+          qs.set("year", String(solarSelectedYear));
+        }
+        const res = await getJson<{ data?: PltsWeatherPayload }>(`/analytics/solar/weather?${qs.toString()}`);
+        if (active && res?.data) {
+          setPltsWeather(res.data);
+        }
+      } catch {
+        // Non-fatal weather refresh error
+      }
+    };
+
+    void loadWeather();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadWeather();
+      }
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isPageActive, solarRange, solarStartDate, solarEndDate, solarSelectedYear, solarSelectedMonth]);
+
+  const effectivePltsWeather: PltsWeatherPayload | null = pltsWeather || solarData?.weather || null;
+
+  const solarWeatherSlots = useMemo<(PltsBarWeatherSlot | null)[]>(() => {
+    const w = effectivePltsWeather;
+    if (!w) return solarBarLabels.map(() => null);
+
+    if (solarRange === "hour" || (solarRange === "custom" && solarStartDate === solarEndDate)) {
+      return Array.from({ length: 24 }, (_, h) => {
+        const pt = w.hourly?.[h];
+        if (!pt) return null;
+        return {
+          mode: "hourly",
+          weatherKey: pt.dominantWeatherKey,
+          label: pt.dominantLabel,
+          tempC: pt.avgTempC,
+          cloudPct: pt.avgCloudPct,
+          radiationWm2: pt.avgRadiationWm2,
+          precipMm: pt.totalPrecipMm,
+          transitionCount: Math.max(1, pt.segments?.length || 1),
+          hourlyPoint: pt
+        };
+      });
+    }
+
+    if (solarRange === "day") {
+      const targetMonthStr = `${solarSelectedYear}-${String(solarSelectedMonth + 1).padStart(2, "0")}`;
+      const daysCount = new Date(solarSelectedYear, solarSelectedMonth + 1, 0).getDate();
+      return Array.from({ length: daysCount }, (_, i) => {
+        const dStr = `${targetMonthStr}-${String(i + 1).padStart(2, "0")}`;
+        const dp = w.daily?.[dStr];
+        if (!dp) return null;
+        return {
+          mode: "daily",
+          weatherKey: dp.dominantWeatherKey,
+          label: dp.dominantLabel,
+          tempC: dp.avgTempC,
+          cloudPct: dp.avgCloudPct,
+          radiationWm2: dp.avgRadiationWm2,
+          precipMm: dp.totalPrecipMm,
+          transitionCount: Math.max(1, dp.segments?.length || 1),
+          dailyPoint: dp
+        };
+      });
+    }
+
+    if (solarRange === "custom") {
+      const customDaily = solarData?.charts?.daily || [];
+      return customDaily.map((d: any) => {
+        const dp = d?.day ? w.daily?.[d.day] : undefined;
+        if (!dp) return null;
+        return {
+          mode: "daily",
+          weatherKey: dp.dominantWeatherKey,
+          label: dp.dominantLabel,
+          tempC: dp.avgTempC,
+          cloudPct: dp.avgCloudPct,
+          radiationWm2: dp.avgRadiationWm2,
+          precipMm: dp.totalPrecipMm,
+          transitionCount: Math.max(1, dp.segments?.length || 1),
+          dailyPoint: dp
+        };
+      });
+    }
+
+    // Monthly / YTD
+    const monthlyList = solarData?.charts?.monthly || [];
+    if (monthlyList.length > 0) {
+      return monthlyList.map((m: any) => {
+        const mp = m?.month ? w.monthly?.[m.month] : undefined;
+        if (!mp) return null;
+        return {
+          mode: "monthly",
+          weatherKey: mp.dominantWeatherKey,
+          label: mp.dominantLabel,
+          tempC: mp.avgTempC,
+          cloudPct: null,
+          radiationWm2: mp.avgRadiationWm2,
+          precipMm: mp.totalPrecipMm,
+          transitionCount: 1,
+          monthlyPoint: mp
+        };
+      });
+    }
+
+    return Array.from({ length: 12 }, (_, idx) => {
+      const mStr = `${solarSelectedYear}-${String(idx + 1).padStart(2, "0")}`;
+      const mp = w.monthly?.[mStr];
+      if (!mp) return null;
+      return {
+        mode: "monthly",
+        weatherKey: mp.dominantWeatherKey,
+        label: mp.dominantLabel,
+        tempC: mp.avgTempC,
+        cloudPct: null,
+        radiationWm2: mp.avgRadiationWm2,
+        precipMm: mp.totalPrecipMm,
+        transitionCount: 1,
+        monthlyPoint: mp
+      };
+    });
+  }, [effectivePltsWeather, solarBarLabels, solarRange, solarStartDate, solarEndDate, solarSelectedYear, solarSelectedMonth, solarData]);
+
+  const solarHeaderWeatherBadge = useMemo(() => {
+    const w = effectivePltsWeather;
+    if (!w) return null;
+
+    const todayStr = getLocalTodayString();
+    const isHourlyView = solarRange === "hour" || (solarRange === "custom" && solarStartDate === solarEndDate);
+    const activeDate = solarStartDate || todayStr;
+
+    if (isHourlyView && activeDate === todayStr && w.current) {
+      return {
+        prefix: "Saat Ini",
+        weatherKey: w.current.weatherKey,
+        label: w.current.label,
+        temperatureC: w.current.temperatureC,
+        radiationWm2: w.current.radiationWm2,
+        tooltip: `${w.location.address} (${w.location.lat}, ${w.location.lon}) • Sumber: ${w.current.source.toUpperCase()} • Update: ${w.current.t_stamp.slice(11, 16)} WIB`
+      };
+    }
+
+    if (isHourlyView) {
+      const dp = w.daily?.[activeDate];
+      if (dp) {
+        const [, mm, dd] = activeDate.split("-");
+        const mShort = (MONTH_NAMES_ID[Math.max(0, Number(mm) - 1)] || mm).slice(0, 3);
+        return {
+          prefix: `${Number(dd)} ${mShort}`,
+          weatherKey: dp.dominantWeatherKey,
+          label: dp.dominantLabel,
+          temperatureC: dp.avgTempC,
+          radiationWm2: dp.avgRadiationWm2,
+          tooltip: `Rekap cuaca ${activeDate} • ${w.location.address}`
+        };
+      }
+    }
+
+    if (solarRange === "day") {
+      const mKey = `${solarSelectedYear}-${String(solarSelectedMonth + 1).padStart(2, "0")}`;
+      const mp = w.monthly?.[mKey];
+      if (mp) {
+        const mShort = (MONTH_NAMES_ID[solarSelectedMonth] || mKey).slice(0, 3);
+        return {
+          prefix: `${mShort} ${solarSelectedYear}`,
+          weatherKey: mp.dominantWeatherKey,
+          label: mp.dominantLabel,
+          temperatureC: mp.avgTempC,
+          radiationWm2: mp.avgRadiationWm2,
+          tooltip: `Rekap cuaca bulan ${MONTH_NAMES_ID[solarSelectedMonth]} ${solarSelectedYear} (${mp.recordedDays} hari tercatat) • ${w.location.address}`
+        };
+      }
+    }
+
+    // Aggregate across currently visible filtered slots (Per Bulan, YTD, Kustom multi-day, or fallback)
+    const validSlots = solarWeatherSlots.filter((s): s is PltsBarWeatherSlot => Boolean(s));
+    if (validSlots.length === 0) return null;
+
+    const freq = new Map<string, { count: number; slot: PltsBarWeatherSlot }>();
+    for (const s of validSlots) {
+      const prev = freq.get(s.weatherKey) || { count: 0, slot: s };
+      prev.count += 1;
+      freq.set(s.weatherKey, prev);
+    }
+    let dom = validSlots[0];
+    let bestCount = -1;
+    for (const entry of freq.values()) {
+      if (entry.count > bestCount) {
+        bestCount = entry.count;
+        dom = entry.slot;
+      }
+    }
+    const temps = validSlots.map((s) => s.tempC).filter((v): v is number => v !== null && Number.isFinite(v));
+    const rads = validSlots.map((s) => s.radiationWm2).filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+    const avgTemp = temps.length > 0 ? Number((temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1)) : null;
+    const avgRad = rads.length > 0 ? Math.round(rads.reduce((a, b) => a + b, 0) / rads.length) : null;
+
+    const prefix =
+      solarRange === "custom"
+        ? `${solarStartDate} s/d ${solarEndDate}`
+        : solarRange === "ytd"
+          ? `YTD ${solarSelectedYear}`
+          : String(solarSelectedYear);
+
+    return {
+      prefix,
+      weatherKey: dom.weatherKey,
+      label: dom.label,
+      temperatureC: avgTemp,
+      radiationWm2: avgRad,
+      tooltip: `Rekap cuaca periode ${prefix} • ${w.location.address}`
+    };
+  }, [effectivePltsWeather, solarWeatherSlots, solarRange, solarStartDate, solarEndDate, solarSelectedYear, solarSelectedMonth]);
+
+  const solarWeatherSlotsRef = useRef<(PltsBarWeatherSlot | null)[]>(solarWeatherSlots);
+  solarWeatherSlotsRef.current = solarWeatherSlots;
+  const pltsWeatherIconsPlugin = useMemo(
+    () => createPltsWeatherIconsPlugin(solarWeatherSlotsRef, solarIsDarkRef),
+    []
+  );
+
+  const solarDistributedFlags = useMemo<boolean[]>(() => {
+    if (solarRange === "day") {
+      const targetMonthStr = `${solarSelectedYear}-${String(solarSelectedMonth + 1).padStart(2, "0")}`;
+      const daysCount = new Date(solarSelectedYear, solarSelectedMonth + 1, 0).getDate();
+      const lookup: Record<string, boolean> = {};
+      (solarData?.charts?.daily || []).forEach((d: any) => {
+        if (d.day && d.day.startsWith(targetMonthStr) && d.isDistributed) {
+          lookup[d.day] = true;
+        }
+      });
+      return Array.from({ length: daysCount }, (_, i) => {
+        const dStr = `${targetMonthStr}-${String(i + 1).padStart(2, "0")}`;
+        return Boolean(lookup[dStr]);
+      });
+    }
+    if (solarRange === "custom" && solarStartDate !== solarEndDate) {
+      return (solarData?.charts?.daily || []).map((d: any) => Boolean(d?.isDistributed));
+    }
+    return [];
+  }, [solarRange, solarStartDate, solarEndDate, solarSelectedYear, solarSelectedMonth, solarData]);
+
+  const solarDistributedFlagsRef = useRef<boolean[]>(solarDistributedFlags);
+  solarDistributedFlagsRef.current = solarDistributedFlags;
+  const pltsDistributedBarsPlugin = useMemo(
+    () =>
+      createPltsDistributedBarsPlugin(solarDistributedFlagsRef, solarIsDarkRef, {
+        badgePlacement: "inside",
+        accentColor: "#0284c7"
+      }),
+    []
+  );
+  const hasSolarDistributedDays = solarDistributedFlags.some(Boolean);
+
   const solarBarData = useMemo(() => {
     const datasets: any[] = [];
     if (solarShowPoi1) {
       datasets.push({
         label: "POI-1 (kWh)",
+        _isPltsDistributedTarget: true,
         data: solarPoi1Values.map((v: number) => (v > 0 ? v : null)),
         backgroundColor: "rgba(59, 130, 246, 0.85)",
         borderColor: "rgba(37, 99, 235, 1)",
@@ -5193,6 +5586,7 @@ export default function Electricity() {
     if (solarShowPoi2) {
       datasets.push({
         label: "POI-2 (kWh)",
+        _isPltsDistributedTarget: true,
         data: solarPoi2Values.map((v: number) => (v > 0 ? v : null)),
         backgroundColor: "rgba(6, 182, 212, 0.85)",
         borderColor: "rgba(8, 145, 178, 1)",
@@ -5203,15 +5597,40 @@ export default function Electricity() {
         stack: "solar"
       });
     }
+    // Invisible zero-height hover anchor ONLY on already-recorded past slots that have weather data
+    // (future unrecorded hours stay null so hovering them never opens any tooltip)
+    if (solarWeatherSlots.some(Boolean)) {
+      datasets.push({
+        label: "__weather_anchor__",
+        _isWeatherAnchor: true,
+        data: solarBarLabels.map((_: string, idx: number) => {
+          const p1 = solarShowPoi1 ? Number(solarPoi1Values[idx]) || 0 : 0;
+          const p2 = solarShowPoi2 ? Number(solarPoi2Values[idx]) || 0 : 0;
+          return p1 + p2 === 0 && solarWeatherSlots[idx] ? 0 : null;
+        }),
+        backgroundColor: "transparent",
+        hoverBackgroundColor: "transparent",
+        borderColor: "transparent",
+        borderWidth: 0,
+        minBarLength: 0,
+        barPercentage: 0.65,
+        stack: "solar"
+      });
+    }
     return {
       labels: solarBarLabels,
       datasets
     };
-  }, [solarBarLabels, solarPoi1Values, solarPoi2Values, solarShowPoi1, solarShowPoi2]);
+  }, [solarBarLabels, solarPoi1Values, solarPoi2Values, solarShowPoi1, solarShowPoi2, solarWeatherSlots]);
 
   const solarBarOptions: any = useMemo(() => ({
     responsive: true,
     maintainAspectRatio: false,
+    layout: {
+      padding: {
+        top: 28
+      }
+    },
     animation: {
       duration: 350,
       easing: "easeOutQuart"
@@ -5238,10 +5657,13 @@ export default function Electricity() {
           font: { size: 10, weight: "600" as const },
           usePointStyle: true,
           pointStyle: "rectRounded",
-          padding: 12
+          padding: 12,
+          filter: (legendItem: any) => legendItem.text !== "__weather_anchor__"
         }
       },
       tooltip: {
+        enabled: false,
+        external: pltsExternalTooltipHandler,
         animation: {
           duration: 180,
           easing: "easeOutQuad"
@@ -5253,13 +5675,18 @@ export default function Electricity() {
         bodyColor: isDark ? "#f8fafc" : "#0f172a",
         borderColor: isDark ? "rgba(51, 65, 85, 0.8)" : "rgba(226, 232, 240, 1)",
         borderWidth: 2,
-        padding: 16,
-        boxPadding: 8,
-        titleFont: { family: "IBM Plex Mono, monospace", size: 16, weight: "700" as const },
-        bodyFont: { family: "IBM Plex Mono, monospace", size: 14.5, weight: "bold" as const },
+        padding: 14,
+        boxPadding: 6,
+        titleFont: { family: "IBM Plex Mono, monospace", size: 14, weight: "700" as const },
+        bodyFont: { family: "IBM Plex Mono, monospace", size: 12.5, weight: "600" as const },
         footerColor: isDark ? "#38bdf8" : "#0284c7",
-        footerFont: { family: "IBM Plex Mono, monospace", size: 14, weight: "bold" as const },
-        filter: (tooltipItem: any) => tooltipItem.raw !== null && tooltipItem.raw > 0,
+        footerFont: { family: "IBM Plex Mono, monospace", size: 12, weight: "bold" as const },
+        filter: (tooltipItem: any) => {
+          if (tooltipItem.dataset?._isWeatherAnchor) {
+            return tooltipItem.raw !== null && tooltipItem.raw !== undefined;
+          }
+          return tooltipItem.raw !== null && tooltipItem.raw > 0;
+        },
         callbacks: {
           title: (tooltipItems: any[]) => {
             if (!tooltipItems.length) return "";
@@ -5288,6 +5715,7 @@ export default function Electricity() {
             return `${padH}:00 - ${padH}:59`;
           },
           label: (ctx: any) => {
+            if (ctx.dataset?._isWeatherAnchor) return null;
             const val = ctx.raw;
             if (val === null || val === undefined || val === 0) return null;
             return `${ctx.dataset.label}: ${val.toLocaleString("id-ID", { maximumFractionDigits: 2 })} kWh`;
@@ -5298,7 +5726,19 @@ export default function Electricity() {
             const p1 = solarShowPoi1 ? (solarPoi1Values[idx] || 0) : 0;
             const p2 = solarShowPoi2 ? (solarPoi2Values[idx] || 0) : 0;
             const tot = p1 + p2;
-            if (tot === 0) return [];
+            const weatherSlot = solarWeatherSlots[idx] ?? null;
+            const weatherLines = buildPltsWeatherTooltipLines(weatherSlot);
+
+            if (tot <= 0) {
+              // No consumption and no recorded weather (e.g. future hours) -> keep tooltip completely hidden
+              if (weatherLines.length === 0) return [];
+              const zeroLines: string[] = [];
+              if (solarShowPoi1) zeroLines.push("POI-1 (kWh): 0 kWh");
+              if (solarShowPoi2) zeroLines.push("POI-2 (kWh): 0 kWh");
+              zeroLines.push("Total: 0 kWh");
+              return [...zeroLines, ...weatherLines];
+            }
+
             const isHourlyView = solarRange === "hour" || (solarRange === "custom" && solarStartDate === solarEndDate);
             const isWbpZone = isHourlyView && (idx >= 17 && idx <= 21);
             const plnRate = isWbpZone ? (wbpRate || 1553.67) : (lwbpRate || 1035.78);
@@ -5310,24 +5750,19 @@ export default function Electricity() {
               lines.push(`Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
             }
             lines.push(`Estimasi Hemat: Rp ${savings.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-            if (isHourlyView) {
-              lines.push(`Zona Tarif PLN: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${plnRate.toLocaleString("id-ID", { minimumFractionDigits: 2 })}/kWh)`);
-              const todayStr = getLocalTodayString();
-              const isToday = !solarStartDate || solarStartDate === todayStr;
-              const activeHour = typeof solarData?.charts?.currentHour === "number"
-                ? solarData.charts.currentHour
-                : liveClock.hour;
-              if (isToday && idx === activeHour) {
-                const endM = typeof solarData?.charts?.progressiveMinute === "number"
-                  ? solarData.charts.progressiveMinute
-                  : liveClock.minute;
-                const padM = String(endM).padStart(2, "0");
-                lines.push(`Status: Progresif ${endM} menit (menit :00 s/d :${padM} real-time)`);
-              } else if (isToday && idx < activeHour) {
-                lines.push(`Durasi: 60 Menit penuh`);
+            if (!isHourlyView && (solarRange === "day" || solarRange === "custom")) {
+              const targetMonthStr = `${solarSelectedYear}-${String(solarSelectedMonth + 1).padStart(2, "0")}`;
+              const dayObj = solarRange === "day"
+                ? (solarData?.charts?.daily || []).find((d: any) => d.day === `${targetMonthStr}-${String(idx + 1).padStart(2, "0")}`)
+                : (solarData?.charts?.daily || [])[idx];
+              if (dayObj?.distributedNote) {
+                lines.push(`ℹ ${dayObj.distributedNote}`);
               }
             }
-            return lines;
+            if (isHourlyView) {
+              lines.push(`Zona Tarif PLN: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${plnRate.toLocaleString("id-ID", { minimumFractionDigits: 2 })}/kWh)`);
+            }
+            return [...lines, ...weatherLines];
           }
         }
       }
@@ -5340,11 +5775,12 @@ export default function Electricity() {
       },
       y: {
         stacked: true,
+        grace: "18%",
         grid: { color: isDark ? "rgba(51,65,85,.4)" : "rgba(203,213,225,.6)" },
         ticks: { color: isDark ? "rgba(148,163,184,.8)" : "rgba(71,85,105,.8)", callback: (v: number) => `${v}` }
       }
     }
-  }), [isDark, solarPoi1Values, solarPoi2Values, solarShowPoi1, solarShowPoi2, lwbpRate, wbpRate, pvRate, solarData, liveClock, solarRange, solarStartDate, solarEndDate]);
+  }), [isDark, solarPoi1Values, solarPoi2Values, solarShowPoi1, solarShowPoi2, lwbpRate, wbpRate, pvRate, solarData, liveClock, solarRange, solarStartDate, solarEndDate, solarWeatherSlots]);
 
   /* ═══ COMBINED FACT TIMELINE CHART & DONUT STATE ═══ */
   const fact1Total = useMemo(() => {
@@ -5465,11 +5901,17 @@ export default function Electricity() {
     plugins: {
       legend: { display: false },
       tooltip: {
+        enabled: false,
+        external: pltsExternalTooltipHandler,
         animation: {
           duration: 180,
           easing: "easeOutQuad"
         },
-        callbacks: { label: (ctx: any) => `${formatNumber(Number(ctx.parsed.x))} kWh` }
+        filter: (tooltipItem: any) =>
+          tooltipItem.raw !== null && tooltipItem.raw !== undefined && Number(tooltipItem.raw) > 0,
+        callbacks: {
+          label: (ctx: any) => `Konsumsi: ${formatNumber(Number(ctx.parsed.x))} kWh`
+        }
       }
     },
     scales: {
@@ -5533,6 +5975,14 @@ export default function Electricity() {
   const fact1Pct = totalPlantLoadKw !== null && totalPlantLoadKw > 0 && !isFact1Offline && fact1Kw !== null ? (fact1Kw / totalPlantLoadKw) * 100 : 0;
   const fact2Pct = totalPlantLoadKw !== null && totalPlantLoadKw > 0 && !isFact2Offline && fact2Kw !== null ? (fact2Kw / totalPlantLoadKw) * 100 : 0;
 
+  // Unified initial skeleton loading flags across all Overview sections (matching Top 4 Live Cards)
+  const isPlnSummaryInitialLoading = summaryLoading && !summaryData;
+  const isSolarInitialLoading = solarLoading && !solarData;
+  const isExecPlnLoading = (fixedMonthlyLoading || summaryLoading) && !fixedMonthlyPln && !summaryData;
+  const isExecPvLoading = (fixedMonthlyLoading || solarLoading) && !fixedMonthlySolar && !solarData;
+  const isExecBothLoading = isExecPlnLoading || isExecPvLoading;
+  const isMonthlyCardLoading = cubicleLoading && !cubicleAnalytics && !(cubicleSelector === "pln" && summaryData);
+
   /* ═══ RENDER ═══ */
   return (
     <div className="space-y-6">
@@ -5584,7 +6034,7 @@ export default function Electricity() {
                     ? isDark ? 'bg-rose-500/20 text-rose-300 border-rose-500/30' : 'bg-rose-500/15 text-rose-700 border-rose-500/30'
                     : isDark ? 'bg-blue-400/20 text-blue-200 border-blue-400/30' : 'bg-blue-600/10 text-blue-700 border-blue-600/20'
                 }`}>
-                  {isLiveLoading ? "POLLING..." : isGatewayOffline ? "GATEWAY OFFLINE" : isPlnOffline ? "OFF" : `${gridPct.toFixed(1)}% Load`}
+                  {isLiveLoading ? <span className="inline-flex items-center">POLLING<WaveDots /></span> : isGatewayOffline ? "GATEWAY OFFLINE" : isPlnOffline ? "OFF" : `${gridPct.toFixed(1)}% Load`}
                 </span>
                 <div className={`h-8 w-8 rounded-lg ${isDark ? 'bg-white/10 text-white' : 'bg-blue-600/10 text-blue-700'} flex items-center justify-center`}><IconGrid /></div>
               </div>
@@ -5652,7 +6102,7 @@ export default function Electricity() {
                     ? isDark ? 'bg-rose-500/20 text-rose-300 border-rose-500/30' : 'bg-rose-500/15 text-rose-700 border-rose-500/30'
                     : isDark ? 'bg-emerald-400/20 text-emerald-200 border-emerald-400/30' : 'bg-emerald-600/10 text-emerald-700 border-emerald-600/20'
                 }`}>
-                  {isLiveLoading ? "POLLING..." : isGatewayOffline ? "GATEWAY OFFLINE" : isSolarOffline ? "OFF" : `${solarPct.toFixed(1)}% Load`}
+                  {isLiveLoading ? <span className="inline-flex items-center">POLLING<WaveDots /></span> : isGatewayOffline ? "GATEWAY OFFLINE" : isSolarOffline ? "OFF" : `${solarPct.toFixed(1)}% Load`}
                 </span>
                 <div className={`h-8 w-8 rounded-lg ${isDark ? 'bg-white/10 text-white' : 'bg-emerald-600/10 text-emerald-700'} flex items-center justify-center`}><IconSolar /></div>
               </div>
@@ -5709,7 +6159,16 @@ export default function Electricity() {
           <div className="relative z-10 flex flex-col h-full justify-between">
             <div className="flex items-center justify-between mb-2">
               <span className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-amber-200' : 'text-amber-800'}`}>Genset Backup</span>
-              <div className={`h-6 w-6 rounded-lg ${isDark ? 'bg-white/10 text-white' : 'bg-amber-600/10 text-amber-700'} flex items-center justify-center`}><IconGenset /></div>
+              <div className="flex items-center gap-1.5">
+                {isLiveLoading && (
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold font-mono border animate-pulse ${
+                    isDark ? 'bg-amber-400/15 text-amber-200 border-amber-400/30' : 'bg-amber-600/10 text-amber-700 border-amber-600/20'
+                  }`}>
+                    <span className="inline-flex items-center">POLLING<WaveDots /></span>
+                  </span>
+                )}
+                <div className={`h-6 w-6 rounded-lg ${isDark ? 'bg-white/10 text-white' : 'bg-amber-600/10 text-amber-700'} flex items-center justify-center`}><IconGenset /></div>
+              </div>
             </div>
             
             {/* 2 Inner Sub-Cards */}
@@ -5720,15 +6179,24 @@ export default function Electricity() {
               } flex flex-col justify-between`}>
                 <div className="flex items-center justify-between">
                   <span className="text-[8px] font-extrabold uppercase text-slate-400">Caterpillar</span>
-                  <span className={`h-1.5 w-1.5 rounded-full ${Number(getApiVal("electricity/genset_running")) > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
+                  <span className={`h-1.5 w-1.5 rounded-full ${isLiveLoading ? "bg-amber-400 animate-pulse" : Number(getApiVal("electricity/genset_running")) > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
                 </div>
                 <div className="mt-1">
-                  <div className={`text-sm font-extrabold font-mono ${isDark ? 'text-white' : 'text-amber-950'}`}>
-                    {Number(getApiVal("electricity/genset_running")) > 0 ? "850" : "0"} <span className="text-[8px] font-bold text-slate-400">kW</span>
-                  </div>
-                  <span className={`text-[8px] font-extrabold ${Number(getApiVal("electricity/genset_running")) > 0 ? "text-emerald-500" : "text-slate-400"}`}>
-                    {Number(getApiVal("electricity/genset_running")) > 0 ? "ON (Gas)" : "OFF"}
-                  </span>
+                  {isLiveLoading ? (
+                    <>
+                      <div className="h-4 w-12 bg-amber-400/25 dark:bg-amber-300/20 rounded animate-pulse mt-0.5" />
+                      <div className="h-2.5 w-8 bg-amber-400/20 dark:bg-amber-300/15 rounded animate-pulse mt-1" />
+                    </>
+                  ) : (
+                    <>
+                      <div className={`text-sm font-extrabold font-mono ${isDark ? 'text-white' : 'text-amber-950'}`}>
+                        {Number(getApiVal("electricity/genset_running")) > 0 ? "850" : "0"} <span className="text-[8px] font-bold text-slate-400">kW</span>
+                      </div>
+                      <span className={`text-[8px] font-extrabold ${Number(getApiVal("electricity/genset_running")) > 0 ? "text-emerald-500" : "text-slate-400"}`}>
+                        {Number(getApiVal("electricity/genset_running")) > 0 ? "ON (Gas)" : "OFF"}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -5738,15 +6206,24 @@ export default function Electricity() {
               } flex flex-col justify-between`}>
                 <div className="flex items-center justify-between">
                   <span className="text-[8px] font-extrabold uppercase text-slate-400">Perkins</span>
-                  <span className={`h-1.5 w-1.5 rounded-full ${Number(getApiVal("electricity/genset_running")) > 1 ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
+                  <span className={`h-1.5 w-1.5 rounded-full ${isLiveLoading ? "bg-amber-400 animate-pulse" : Number(getApiVal("electricity/genset_running")) > 1 ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
                 </div>
                 <div className="mt-1">
-                  <div className={`text-sm font-extrabold font-mono ${isDark ? 'text-white' : 'text-amber-950'}`}>
-                    {Number(getApiVal("electricity/genset_running")) > 1 ? "1000" : "0"} <span className="text-[8px] font-bold text-slate-400">kW</span>
-                  </div>
-                  <span className={`text-[8px] font-extrabold ${Number(getApiVal("electricity/genset_running")) > 1 ? "text-emerald-500" : "text-slate-400"}`}>
-                    {Number(getApiVal("electricity/genset_running")) > 1 ? "ON (Diesel)" : "OFF"}
-                  </span>
+                  {isLiveLoading ? (
+                    <>
+                      <div className="h-4 w-12 bg-amber-400/25 dark:bg-amber-300/20 rounded animate-pulse mt-0.5" />
+                      <div className="h-2.5 w-8 bg-amber-400/20 dark:bg-amber-300/15 rounded animate-pulse mt-1" />
+                    </>
+                  ) : (
+                    <>
+                      <div className={`text-sm font-extrabold font-mono ${isDark ? 'text-white' : 'text-amber-950'}`}>
+                        {Number(getApiVal("electricity/genset_running")) > 1 ? "1000" : "0"} <span className="text-[8px] font-bold text-slate-400">kW</span>
+                      </div>
+                      <span className={`text-[8px] font-extrabold ${Number(getApiVal("electricity/genset_running")) > 1 ? "text-emerald-500" : "text-slate-400"}`}>
+                        {Number(getApiVal("electricity/genset_running")) > 1 ? "ON (Diesel)" : "OFF"}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -5765,7 +6242,16 @@ export default function Electricity() {
           <div className="relative z-10">
             <div className="flex items-center justify-between mb-3">
               <span className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-cyan-200' : 'text-cyan-800'}`}>Total Plant Load</span>
-              <div className={`h-8 w-8 rounded-lg ${isDark ? 'bg-white/10 text-white' : 'bg-cyan-600/10 text-cyan-700'} flex items-center justify-center`}><IconPlant /></div>
+              <div className="flex items-center gap-1.5">
+                {isLiveLoading && (
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold font-mono border animate-pulse ${
+                    isDark ? 'bg-cyan-400/10 text-cyan-200 border-cyan-400/25' : 'bg-cyan-600/10 text-cyan-700 border-cyan-600/20'
+                  }`}>
+                    <span className="inline-flex items-center">POLLING<WaveDots /></span>
+                  </span>
+                )}
+                <div className={`h-8 w-8 rounded-lg ${isDark ? 'bg-white/10 text-white' : 'bg-cyan-600/10 text-cyan-700'} flex items-center justify-center`}><IconPlant /></div>
+              </div>
             </div>
             <div className={`text-3xl font-extrabold font-mono ${isDark ? 'text-white' : 'text-cyan-950'}`}>
               {isLiveLoading ? (
@@ -5812,7 +6298,7 @@ export default function Electricity() {
       {/* ═══════════ SECTION: TOTAL REKAPITULASI BIAYA & ENERGI (PLN + PV) ═══════════ */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="h-2 w-2 rounded-full bg-indigo-500 animate-pulse" />
             <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
               Total Rekapitulasi Biaya & Konsumsi Listrik
@@ -5821,7 +6307,12 @@ export default function Electricity() {
               PLN + Solar PV
             </span>
           </div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+            {isExecBothLoading && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold font-mono border bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20 animate-pulse">
+                <span className="inline-flex items-center">POLLING<WaveDots /></span>
+              </span>
+            )}
             <span>Periode: <strong className="text-slate-700 dark:text-slate-200">{executivePeriodLabel}</strong></span>
           </div>
         </div>
@@ -5839,30 +6330,50 @@ export default function Electricity() {
                 </div>
               </div>
               <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                {!fixedMonthlyPln && !summaryData ? "..." : formatCurrency(executiveSummary.plnCost)}
+                {isExecPlnLoading ? (
+                  <div className="h-7 w-40 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+                ) : (
+                  formatCurrency(executiveSummary.plnCost)
+                )}
               </div>
               <div className="mt-1 flex items-center gap-1.5 text-xs font-bold font-mono text-blue-600 dark:text-blue-400">
                 <span className="text-[10px] font-semibold text-slate-400 uppercase">Konsumsi:</span>
-                <span>{formatNumber(executiveSummary.plnKwh)} kWh</span>
+                {isExecPlnLoading ? (
+                  <span className="inline-block h-3.5 w-24 bg-blue-500/15 dark:bg-blue-400/20 rounded animate-pulse align-middle" />
+                ) : (
+                  <span>{formatNumber(executiveSummary.plnKwh)} kWh</span>
+                )}
               </div>
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/60">
               {/* Ratio bar */}
               <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex mb-2">
-                <div 
-                  className="bg-blue-500 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.pctKwhPln}%` }} 
-                  title={`PLN: ${executiveSummary.pctKwhPln.toFixed(1)}%`}
-                />
-                <div 
-                  className="bg-slate-300 dark:bg-slate-700 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.pctKwhPv}%` }} 
-                  title={`PV: ${executiveSummary.pctKwhPv.toFixed(1)}%`}
-                />
+                {isExecBothLoading ? (
+                  <div className="w-full bg-blue-500/25 dark:bg-blue-400/25 animate-pulse" />
+                ) : (
+                  <>
+                    <div 
+                      className="bg-blue-500 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.pctKwhPln}%` }} 
+                      title={`PLN: ${executiveSummary.pctKwhPln.toFixed(1)}%`}
+                    />
+                    <div 
+                      className="bg-slate-300 dark:bg-slate-700 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.pctKwhPv}%` }} 
+                      title={`PV: ${executiveSummary.pctKwhPv.toFixed(1)}%`}
+                    />
+                  </>
+                )}
               </div>
               <div className="text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
-                <strong className="text-blue-600 dark:text-blue-400 font-mono text-xs">{executiveSummary.pctKwhPln.toFixed(1)}%</strong> porsi energi <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px]">(vs PV {executiveSummary.pctKwhPv.toFixed(1)}%)</span>
+                {isExecBothLoading ? (
+                  <div className="h-3.5 w-40 mx-auto bg-blue-500/15 dark:bg-blue-400/15 rounded animate-pulse" />
+                ) : (
+                  <>
+                    <strong className="text-blue-600 dark:text-blue-400 font-mono text-xs">{executiveSummary.pctKwhPln.toFixed(1)}%</strong> porsi energi <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px]">(vs PV {executiveSummary.pctKwhPv.toFixed(1)}%)</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -5879,30 +6390,50 @@ export default function Electricity() {
                 </div>
               </div>
               <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                {!fixedMonthlyPln && !summaryData ? "..." : formatCurrency(executiveSummary.pvCost)}
+                {isExecPvLoading ? (
+                  <div className="h-7 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+                ) : (
+                  formatCurrency(executiveSummary.pvCost)
+                )}
               </div>
               <div className="mt-1 flex items-center gap-1.5 text-xs font-bold font-mono text-amber-600 dark:text-amber-400">
                 <span className="text-[10px] font-semibold text-slate-400 uppercase">Produksi:</span>
-                <span>{formatNumber(executiveSummary.totalPvKwh)} kWh</span>
+                {isExecPvLoading ? (
+                  <span className="inline-block h-3.5 w-24 bg-amber-500/15 dark:bg-amber-400/20 rounded animate-pulse align-middle" />
+                ) : (
+                  <span>{formatNumber(executiveSummary.totalPvKwh)} kWh</span>
+                )}
               </div>
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/60">
               {/* Ratio bar */}
               <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex mb-2">
-                <div 
-                  className="bg-amber-500 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.pctKwhPv}%` }} 
-                  title={`PV: ${executiveSummary.pctKwhPv.toFixed(1)}%`}
-                />
-                <div 
-                  className="bg-slate-300 dark:bg-slate-700 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.pctKwhPln}%` }} 
-                  title={`PLN: ${executiveSummary.pctKwhPln.toFixed(1)}%`}
-                />
+                {isExecBothLoading ? (
+                  <div className="w-full bg-amber-500/25 dark:bg-amber-400/25 animate-pulse" />
+                ) : (
+                  <>
+                    <div 
+                      className="bg-amber-500 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.pctKwhPv}%` }} 
+                      title={`PV: ${executiveSummary.pctKwhPv.toFixed(1)}%`}
+                    />
+                    <div 
+                      className="bg-slate-300 dark:bg-slate-700 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.pctKwhPln}%` }} 
+                      title={`PLN: ${executiveSummary.pctKwhPln.toFixed(1)}%`}
+                    />
+                  </>
+                )}
               </div>
               <div className="text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
-                <strong className="text-amber-600 dark:text-amber-400 font-mono text-xs">{executiveSummary.pctKwhPv.toFixed(1)}%</strong> porsi energi <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px]">(vs PLN {executiveSummary.pctKwhPln.toFixed(1)}%)</span>
+                {isExecBothLoading ? (
+                  <div className="h-3.5 w-40 mx-auto bg-amber-500/15 dark:bg-amber-400/15 rounded animate-pulse" />
+                ) : (
+                  <>
+                    <strong className="text-amber-600 dark:text-amber-400 font-mono text-xs">{executiveSummary.pctKwhPv.toFixed(1)}%</strong> porsi energi <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px]">(vs PLN {executiveSummary.pctKwhPln.toFixed(1)}%)</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -5919,38 +6450,58 @@ export default function Electricity() {
                 </div>
               </div>
               <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                {!fixedMonthlyPln && !summaryData ? "..." : formatCurrency(executiveSummary.totalCost)}
+                {isExecBothLoading ? (
+                  <div className="h-7 w-40 bg-indigo-500/20 dark:bg-indigo-400/20 rounded-lg animate-pulse" />
+                ) : (
+                  formatCurrency(executiveSummary.totalCost)
+                )}
               </div>
               <div className="mt-1 flex items-center gap-1.5 text-xs font-bold font-mono text-indigo-600 dark:text-indigo-400">
                 <span className="text-[10px] font-semibold text-slate-400 uppercase">Total Konsumsi:</span>
-                <span>{formatNumber(executiveSummary.totalKwh)} kWh</span>
+                {isExecBothLoading ? (
+                  <span className="inline-block h-3.5 w-24 bg-indigo-500/15 dark:bg-indigo-400/20 rounded animate-pulse align-middle" />
+                ) : (
+                  <span>{formatNumber(executiveSummary.totalKwh)} kWh</span>
+                )}
               </div>
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/60">
               {/* Ratio bar */}
               <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex mb-2">
-                <div 
-                  className="bg-blue-500 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.pctKwhPln}%` }} 
-                  title={`PLN: ${executiveSummary.pctKwhPln.toFixed(1)}%`}
-                />
-                <div 
-                  className="bg-amber-500 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.pctKwhPv}%` }} 
-                  title={`PV: ${executiveSummary.pctKwhPv.toFixed(1)}%`}
-                />
+                {isExecBothLoading ? (
+                  <div className="w-full bg-indigo-500/25 dark:bg-indigo-400/25 animate-pulse" />
+                ) : (
+                  <>
+                    <div 
+                      className="bg-blue-500 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.pctKwhPln}%` }} 
+                      title={`PLN: ${executiveSummary.pctKwhPln.toFixed(1)}%`}
+                    />
+                    <div 
+                      className="bg-amber-500 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.pctKwhPv}%` }} 
+                      title={`PV: ${executiveSummary.pctKwhPv.toFixed(1)}%`}
+                    />
+                  </>
+                )}
               </div>
               <div className="flex items-center justify-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                <span className="flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-                  <strong className="text-blue-600 dark:text-blue-400 font-mono">PLN {executiveSummary.pctKwhPln.toFixed(1)}%</strong>
-                </span>
-                <span className="text-slate-300 dark:text-slate-600">•</span>
-                <span className="flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  <strong className="text-amber-600 dark:text-amber-400 font-mono">PV {executiveSummary.pctKwhPv.toFixed(1)}%</strong>
-                </span>
+                {isExecBothLoading ? (
+                  <div className="h-3.5 w-36 bg-indigo-500/15 dark:bg-indigo-400/15 rounded animate-pulse" />
+                ) : (
+                  <>
+                    <span className="flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+                      <strong className="text-blue-600 dark:text-blue-400 font-mono">PLN {executiveSummary.pctKwhPln.toFixed(1)}%</strong>
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-600">•</span>
+                    <span className="flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      <strong className="text-amber-600 dark:text-amber-400 font-mono">PV {executiveSummary.pctKwhPv.toFixed(1)}%</strong>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -5967,31 +6518,51 @@ export default function Electricity() {
                 </div>
               </div>
               <div className="mt-2 text-xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono leading-tight">
-                {!fixedMonthlyPln && !summaryData ? "..." : formatCurrency(executiveSummary.savingsCost)}
+                {isExecBothLoading ? (
+                  <div className="h-7 w-36 bg-emerald-500/20 dark:bg-emerald-400/20 rounded-lg animate-pulse" />
+                ) : (
+                  formatCurrency(executiveSummary.savingsCost)
+                )}
               </div>
               <div className="mt-1 flex items-center gap-1.5 text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400">
                 <span className="text-[10px] font-semibold text-slate-400 uppercase">Total PV:</span>
-                <span>{formatNumber(executiveSummary.totalPvKwh)} kWh</span>
+                {isExecPvLoading ? (
+                  <span className="inline-block h-3.5 w-24 bg-emerald-500/15 dark:bg-emerald-400/20 rounded animate-pulse align-middle" />
+                ) : (
+                  <span>{formatNumber(executiveSummary.totalPvKwh)} kWh</span>
+                )}
               </div>
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/60">
               {/* Savings bar */}
               <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex mb-2">
-                <div 
-                  className="bg-emerald-500 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.totalCost > 0 ? ((executiveSummary.savingsCost / executiveSummary.totalCost) * 100).toFixed(1) : 0}%` }} 
-                  title={`Terhemat: ${executiveSummary.totalCost > 0 ? ((executiveSummary.savingsCost / executiveSummary.totalCost) * 100).toFixed(1) : 0}%`}
-                />
-                <div 
-                  className="bg-slate-300 dark:bg-slate-700 transition-all duration-500" 
-                  style={{ width: `${executiveSummary.totalCost > 0 ? (100 - (executiveSummary.savingsCost / executiveSummary.totalCost) * 100).toFixed(1) : 100}%` }} 
-                />
+                {isExecBothLoading ? (
+                  <div className="w-full bg-emerald-500/25 dark:bg-emerald-400/25 animate-pulse" />
+                ) : (
+                  <>
+                    <div 
+                      className="bg-emerald-500 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.totalCost > 0 ? ((executiveSummary.savingsCost / executiveSummary.totalCost) * 100).toFixed(1) : 0}%` }} 
+                      title={`Terhemat: ${executiveSummary.totalCost > 0 ? ((executiveSummary.savingsCost / executiveSummary.totalCost) * 100).toFixed(1) : 0}%`}
+                    />
+                    <div 
+                      className="bg-slate-300 dark:bg-slate-700 transition-all duration-500" 
+                      style={{ width: `${executiveSummary.totalCost > 0 ? (100 - (executiveSummary.savingsCost / executiveSummary.totalCost) * 100).toFixed(1) : 100}%` }} 
+                    />
+                  </>
+                )}
               </div>
               <div className="text-center text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                Selisih Tarif: <strong className="font-mono font-bold text-emerald-600 dark:text-emerald-300">
-                  Rp {(executiveSummary.effectiveLwbpRate - executiveSummary.effectivePvRate).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kWh
-                </strong>
+                {isExecBothLoading ? (
+                  <div className="h-3.5 w-40 mx-auto bg-emerald-500/15 dark:bg-emerald-400/15 rounded animate-pulse" />
+                ) : (
+                  <>
+                    Selisih Tarif: <strong className="font-mono font-bold text-emerald-600 dark:text-emerald-300">
+                      Rp {(executiveSummary.effectiveLwbpRate - executiveSummary.effectivePvRate).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kWh
+                    </strong>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -6000,9 +6571,16 @@ export default function Electricity() {
 
       {/* ═══════════ SECTION B: PLN DETAIL ═══════════ */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-        <div className="flex items-center gap-2 mb-4">
-          <div className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
-          <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-blue-500">PLN — Incoming Grid</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="flex items-center gap-2">
+            <div className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+            <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-blue-500">PLN — Incoming Grid</h3>
+          </div>
+          {(isPlnSummaryInitialLoading || isLiveLoading) && (
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold font-mono uppercase bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 animate-pulse">
+              <span className="inline-flex items-center">POLLING<WaveDots /></span>
+            </span>
+          )}
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 items-stretch">
           {/* Estimasi Biaya */}
@@ -6012,10 +6590,18 @@ export default function Electricity() {
               <div className="h-6 w-6 rounded bg-emerald-500/10 flex items-center justify-center text-emerald-500"><IconMoney /></div>
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-              {summaryLoading && !summaryData ? "..." : formatCurrency(cardSummary.totalCost)}
+              {isPlnSummaryInitialLoading ? (
+                <div className="h-6 w-36 bg-emerald-500/20 dark:bg-emerald-400/20 rounded-lg animate-pulse" />
+              ) : (
+                formatCurrency(cardSummary.totalCost)
+              )}
             </div>
             <div className="mt-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
-              {summaryLoading && !summaryData ? "" : `${formatNumber(cardSummary.totalKwh)} kWh`}
+              {isPlnSummaryInitialLoading ? (
+                <div className="h-3 w-24 bg-emerald-500/15 dark:bg-emerald-400/20 rounded animate-pulse" />
+              ) : (
+                `${formatNumber(cardSummary.totalKwh)} kWh`
+              )}
             </div>
           </div>
 
@@ -6025,9 +6611,19 @@ export default function Electricity() {
               <span className="text-[10px] font-bold uppercase tracking-wider text-blue-500 px-2 py-0.5 rounded bg-blue-500/10 border border-blue-500/20">Beban LWBP</span>
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono">
-              {summaryLoading && !summaryData ? "..." : `${formatNumber(cardSummary.lwbpKwh)} kWh`}
+              {isPlnSummaryInitialLoading ? (
+                <div className="h-6 w-32 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+              ) : (
+                `${formatNumber(cardSummary.lwbpKwh)} kWh`
+              )}
             </div>
-            <div className="mt-1 text-[10px] font-semibold text-blue-500 truncate">{summaryLoading && !summaryData ? "" : formatCurrency(cardSummary.lwbpCost)}</div>
+            <div className="mt-1 text-[10px] font-semibold text-blue-500 truncate">
+              {isPlnSummaryInitialLoading ? (
+                <div className="h-3 w-28 bg-blue-500/15 dark:bg-blue-400/20 rounded animate-pulse" />
+              ) : (
+                formatCurrency(cardSummary.lwbpCost)
+              )}
+            </div>
           </div>
 
           {/* Beban WBP */}
@@ -6036,9 +6632,19 @@ export default function Electricity() {
               <span className="text-[10px] font-bold uppercase tracking-wider text-rose-500 px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/20">Beban WBP</span>
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono">
-              {summaryLoading && !summaryData ? "..." : `${formatNumber(cardSummary.wbpKwh)} kWh`}
+              {isPlnSummaryInitialLoading ? (
+                <div className="h-6 w-32 bg-rose-500/20 dark:bg-rose-400/20 rounded-lg animate-pulse" />
+              ) : (
+                `${formatNumber(cardSummary.wbpKwh)} kWh`
+              )}
             </div>
-            <div className="mt-1 text-[10px] font-semibold text-rose-500 truncate">{summaryLoading && !summaryData ? "" : formatCurrency(cardSummary.wbpCost)}</div>
+            <div className="mt-1 text-[10px] font-semibold text-rose-500 truncate">
+              {isPlnSummaryInitialLoading ? (
+                <div className="h-3 w-28 bg-rose-500/15 dark:bg-rose-400/20 rounded animate-pulse" />
+              ) : (
+                formatCurrency(cardSummary.wbpCost)
+              )}
+            </div>
           </div>
 
           {/* PF / Power Factor */}
@@ -6046,12 +6652,20 @@ export default function Electricity() {
             <div className="flex items-center justify-between min-h-[24px]">
               <span className="text-[10px] font-bold uppercase tracking-wider text-purple-500 px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/20">PF</span>
               <span 
-                className={`h-2 w-2 rounded-full ${pfStatus === "connected" && livePlnStatus !== false && (livePf !== null || (apiLiveData[DEFAULT_PLN_API_URL]?.Power_Factor !== undefined && apiLiveData[DEFAULT_PLN_API_URL]?.Power_Factor !== null)) ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} 
-                title={pfStatus === "connected" && livePlnStatus !== false ? "Status: ONLINE" : "Status: OFF"} 
+                className={`h-2 w-2 rounded-full ${
+                  isLiveLoading
+                    ? "bg-purple-400 animate-pulse"
+                    : pfStatus === "connected" && livePlnStatus !== false && (livePf !== null || (apiLiveData[DEFAULT_PLN_API_URL]?.Power_Factor !== undefined && apiLiveData[DEFAULT_PLN_API_URL]?.Power_Factor !== null))
+                    ? "bg-emerald-500 animate-pulse"
+                    : "bg-rose-500"
+                }`} 
+                title={isLiveLoading ? "Status: POLLING" : pfStatus === "connected" && livePlnStatus !== false ? "Status: ONLINE" : "Status: OFF"} 
               />
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-              {(() => {
+              {isLiveLoading ? (
+                <div className="h-6 w-16 bg-purple-500/20 dark:bg-purple-400/20 rounded-lg animate-pulse" />
+              ) : (() => {
                 const isOnline = pfStatus === "connected" && livePlnStatus !== false;
                 if (!isOnline) {
                   return <span className="text-rose-500 font-extrabold">OFF</span>;
@@ -6069,7 +6683,7 @@ export default function Electricity() {
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
               <span className="truncate">Stabilitas beban listrik</span>
-              {pfStatus !== "connected" || livePlnStatus === false ? (
+              {!isLiveLoading && (pfStatus !== "connected" || livePlnStatus === false) ? (
                 <span className="text-[9px] font-bold text-rose-500 font-mono shrink-0 uppercase">OFF</span>
               ) : null}
             </div>
@@ -6088,6 +6702,9 @@ export default function Electricity() {
                 const livePeak = (rawPeak !== undefined && rawPeak !== null && !isNaN(Number(rawPeak)))
                   ? (Number(rawPeak) > 10000 ? Number(rawPeak) / 1000.0 : Number(rawPeak))
                   : (livePeakDemandKw !== null && !isNaN(Number(livePeakDemandKw)) ? Number(livePeakDemandKw) : (cardSummary?.peakDemand ? Number(cardSummary.peakDemand) : null));
+                if (livePeak === null && (isLiveLoading || isPlnSummaryInitialLoading)) {
+                  return <div className="h-6 w-24 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />;
+                }
                 return renderMetricVal(livePeak, (v) => `${v.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kW`);
               })()}
             </div>
@@ -6106,15 +6723,17 @@ export default function Electricity() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">Trend Panel Distribusi</h3>
-                {cardSummary.totalKwh > 0 && (
+                {isPlnSummaryInitialLoading ? (
+                  <div className="h-5 w-32 bg-sky-500/15 dark:bg-sky-400/15 rounded-lg animate-pulse" />
+                ) : cardSummary.totalKwh > 0 && (
                   <span className="text-xs font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2.5 py-0.5 rounded-lg">
                     Total: {formatNumber(cardSummary.totalKwh)} kWh
                   </span>
                 )}
-                {isFilterPending && (
+                {(isFilterPending || isPlnSummaryInitialLoading) && (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded-lg animate-pulse">
                     <span className="h-1.5 w-1.5 rounded-full bg-cyan-500 animate-ping" />
-                    Memuat...
+                    <span className="inline-flex items-center">Memuat<WaveDots /></span>
                   </span>
                 )}
               </div>
@@ -6213,12 +6832,18 @@ export default function Electricity() {
             <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Perbandingan konsumsi WBP vs LWBP.</p>
           </div>
           <div className="my-auto py-4 flex justify-center">
-            <DonutChart 
-              segments={donutSegments} 
-              size={150} 
-              thickness={18} 
-              centerLabel={donutSegments[0]?.value > 0 ? `WBP ${donutSegments[0].value}%` : `LWBP 100%`} 
-            />
+            {isPlnSummaryInitialLoading ? (
+              <div className="h-[150px] w-[150px] rounded-full border-[18px] border-blue-500/20 dark:border-blue-400/20 animate-pulse flex items-center justify-center">
+                <div className="h-4 w-16 bg-slate-200 dark:bg-slate-700 rounded animate-pulse" />
+              </div>
+            ) : (
+              <DonutChart 
+                segments={donutSegments} 
+                size={150} 
+                thickness={18} 
+                centerLabel={donutSegments[0]?.value > 0 ? `WBP ${donutSegments[0].value}%` : `LWBP 100%`} 
+              />
+            )}
           </div>
           <div className="space-y-2 mt-auto">
             {donutSegments.map((item) => (
@@ -6227,7 +6852,11 @@ export default function Electricity() {
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: item.color }} />
                   {item.label}
                 </span>
-                <span className="font-bold text-slate-800 dark:text-white font-mono">{item.value}%</span>
+                {isPlnSummaryInitialLoading ? (
+                  <span className="inline-block h-3.5 w-10 bg-slate-200 dark:bg-slate-700 rounded animate-pulse" />
+                ) : (
+                  <span className="font-bold text-slate-800 dark:text-white font-mono">{item.value}%</span>
+                )}
               </div>
             ))}
           </div>
@@ -6236,16 +6865,24 @@ export default function Electricity() {
 
       {/* ═══════════ SECTION D: SOLAR PANEL ═══════════ */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-2">
             <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-500">Solar Panel (PLTS)</h3>
           </div>
-          <span className={`text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full ${
-            isSolarOffline
+          <span className={`text-[10px] font-extrabold font-mono uppercase px-2.5 py-0.5 rounded-full ${
+            isLiveLoading || isSolarInitialLoading
+              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 animate-pulse"
+              : isSolarOffline
               ? "bg-amber-500/10 text-amber-500 border border-amber-500/20"
               : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
           }`}>
-            {isSolarOffline ? "GAGAL POLLING API" : "ONLINE"}
+            {isLiveLoading || isSolarInitialLoading ? (
+              <span className="inline-flex items-center">POLLING<WaveDots /></span>
+            ) : isSolarOffline ? (
+              "GAGAL POLLING API"
+            ) : (
+              "ONLINE"
+            )}
           </span>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 items-stretch">
@@ -6256,16 +6893,26 @@ export default function Electricity() {
               <div className="h-6 w-6 rounded bg-amber-500/10 flex items-center justify-center text-amber-500"><IconMoney /></div>
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-              {formatCurrency(solarFilteredMetrics.pvCost)}
+              {isSolarInitialLoading ? (
+                <div className="h-6 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+              ) : (
+                formatCurrency(solarFilteredMetrics.pvCost)
+              )}
             </div>
             <div className="mt-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400 truncate" title={`${formatNumber(solarFilteredMetrics.totalKwh)} kWh (${solarFilteredMetrics.periodLabel})`}>
-              {formatNumber(solarFilteredMetrics.totalKwh)} kWh ({solarFilteredMetrics.periodLabel})
+              {isSolarInitialLoading ? (
+                <div className="h-3 w-28 bg-amber-500/15 dark:bg-amber-400/20 rounded animate-pulse" />
+              ) : (
+                `${formatNumber(solarFilteredMetrics.totalKwh)} kWh (${solarFilteredMetrics.periodLabel})`
+              )}
             </div>
           </div>
 
           {/* POI-1 */}
           <div className={`rounded-xl border p-4 hover:border-blue-400 transition h-full flex flex-col justify-between min-h-[116px] ${
-            isPoi1Offline
+            isLiveLoading
+              ? "border-blue-500/20 bg-blue-500/5 dark:bg-blue-950/30"
+              : isPoi1Offline
               ? "border-amber-500/20 bg-amber-500/5 dark:bg-amber-950/30"
               : solarLive?.poi1?.status === false
               ? "border-rose-500/20 bg-rose-500/5 dark:bg-rose-950/30"
@@ -6273,16 +6920,20 @@ export default function Electricity() {
           }`}>
             <div className="flex items-center justify-between min-h-[24px]">
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-                isPoi1Offline
+                isLiveLoading
+                  ? "text-blue-500 bg-blue-500/10 border-blue-500/20"
+                  : isPoi1Offline
                   ? "text-amber-500 bg-amber-500/10 border-amber-500/20"
                   : solarLive?.poi1?.status === false
                   ? "text-rose-500 bg-rose-500/10 border-rose-500/20"
                   : "text-blue-500 bg-blue-500/10 border-blue-500/20"
               }`}>
-                {isPoi1Offline ? "POI-1 (GAGAL POLLING API)" : solarLive?.poi1?.status === false ? "POI-1 (TIDAK AKTIF)" : "POI-1"}
+                {isLiveLoading ? "POI-1" : isPoi1Offline ? "POI-1 (GAGAL POLLING API)" : solarLive?.poi1?.status === false ? "POI-1 (TIDAK AKTIF)" : "POI-1"}
               </span>
               <span className={`h-2 w-2 rounded-full ${
-                isPoi1Offline
+                isLiveLoading
+                  ? "bg-blue-400 animate-pulse"
+                  : isPoi1Offline
                   ? "bg-amber-500"
                   : solarLive?.poi1?.status === false
                   ? "bg-rose-500"
@@ -6290,16 +6941,24 @@ export default function Electricity() {
               }`} />
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-              {formatNumber(solarFilteredMetrics.poi1Kwh)} kWh
+              {isSolarInitialLoading ? (
+                <div className="h-6 w-32 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+              ) : (
+                `${formatNumber(solarFilteredMetrics.poi1Kwh)} kWh`
+              )}
             </div>
             <div className="mt-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate" title={
-              isPoi1Offline
+              isLiveLoading || isSolarInitialLoading
+                ? "Memuat data POI-1"
+                : isPoi1Offline
                 ? "Status: GAGAL POLLING API"
                 : solarLive?.poi1?.status === false
                 ? "Status: TIDAK AKTIF"
                 : `${solarFilteredMetrics.periodLabel}${solarLive?.poi1?.voltAb ? ` • ${solarLive.poi1.voltAb.toFixed(1)} V` : ""}`
             }>
-              {isPoi1Offline
+              {isLiveLoading || isSolarInitialLoading ? (
+                <div className="h-3 w-28 bg-blue-500/15 dark:bg-blue-400/20 rounded animate-pulse" />
+              ) : isPoi1Offline
                 ? "Status: GAGAL POLLING API"
                 : solarLive?.poi1?.status === false
                 ? "Status: TIDAK AKTIF"
@@ -6317,6 +6976,10 @@ export default function Electricity() {
               {(() => {
                 const pltsRaw = apiLiveData["electric_plts"] || apiLiveData[DEFAULT_PLTS_API_URL] || apiLiveData["http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_plts"] || apiLiveData["http://10.3.161.3:8088/system/webdev/Utility_Dashboard/electric_plts"];
                 const rawPeak = pltsRaw?.POI_1?.Peak_Demand_ScaleKw_POI_1 ?? pltsRaw?.POI_1?.Peak_Demand_ScaleKW_POI_1 ?? pltsLive?.poi1?.peak_demand;
+                const hasLiveRaw = rawPeak !== undefined && rawPeak !== null && !isNaN(Number(rawPeak)) && Number(rawPeak) > 0;
+                if (!hasLiveRaw && (isLiveLoading || isSolarInitialLoading)) {
+                  return <div className="h-6 w-24 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />;
+                }
                 const val = (rawPeak !== undefined && rawPeak !== null && !isNaN(Number(rawPeak)))
                   ? Number(rawPeak)
                   : (solarLive?.poi1?.peakDemand ?? solarFilteredMetrics.poi1PeakDemand ?? 0);
@@ -6330,7 +6993,9 @@ export default function Electricity() {
 
           {/* POI-2 */}
           <div className={`rounded-xl border p-4 hover:border-cyan-400 transition h-full flex flex-col justify-between min-h-[116px] ${
-            isPoi2Offline
+            isLiveLoading
+              ? "border-cyan-500/20 bg-cyan-500/5 dark:bg-cyan-950/30"
+              : isPoi2Offline
               ? "border-amber-500/20 bg-amber-500/5 dark:bg-amber-950/30"
               : solarLive?.poi2?.status === false
               ? "border-rose-500/20 bg-rose-500/5 dark:bg-rose-950/30"
@@ -6338,16 +7003,20 @@ export default function Electricity() {
           }`}>
             <div className="flex items-center justify-between min-h-[24px]">
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-                isPoi2Offline
+                isLiveLoading
+                  ? "text-cyan-500 bg-cyan-500/10 border-cyan-500/20"
+                  : isPoi2Offline
                   ? "text-amber-500 bg-amber-500/10 border-amber-500/20"
                   : solarLive?.poi2?.status === false
                   ? "text-rose-500 bg-rose-500/10 border-rose-500/20"
                   : "text-cyan-500 bg-cyan-500/10 border-cyan-500/20"
               }`}>
-                {isPoi2Offline ? "POI-2 (GAGAL POLLING API)" : solarLive?.poi2?.status === false ? "POI-2 (TIDAK AKTIF)" : "POI-2"}
+                {isLiveLoading ? "POI-2" : isPoi2Offline ? "POI-2 (GAGAL POLLING API)" : solarLive?.poi2?.status === false ? "POI-2 (TIDAK AKTIF)" : "POI-2"}
               </span>
               <span className={`h-2 w-2 rounded-full ${
-                isPoi2Offline
+                isLiveLoading
+                  ? "bg-cyan-400 animate-pulse"
+                  : isPoi2Offline
                   ? "bg-amber-500"
                   : solarLive?.poi2?.status === false
                   ? "bg-rose-500"
@@ -6355,16 +7024,24 @@ export default function Electricity() {
               }`} />
             </div>
             <div className="mt-2 text-lg font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-              {formatNumber(solarFilteredMetrics.poi2Kwh)} kWh
+              {isSolarInitialLoading ? (
+                <div className="h-6 w-32 bg-cyan-500/20 dark:bg-cyan-400/20 rounded-lg animate-pulse" />
+              ) : (
+                `${formatNumber(solarFilteredMetrics.poi2Kwh)} kWh`
+              )}
             </div>
             <div className="mt-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate" title={
-              isPoi2Offline
+              isLiveLoading || isSolarInitialLoading
+                ? "Memuat data POI-2"
+                : isPoi2Offline
                 ? "Status: GAGAL POLLING API"
                 : solarLive?.poi2?.status === false
                 ? "Status: TIDAK AKTIF"
                 : `${solarFilteredMetrics.periodLabel}${solarLive?.poi2?.voltAb ? ` • ${solarLive.poi2.voltAb.toFixed(1)} V` : ""}`
             }>
-              {isPoi2Offline
+              {isLiveLoading || isSolarInitialLoading ? (
+                <div className="h-3 w-28 bg-cyan-500/15 dark:bg-cyan-400/20 rounded animate-pulse" />
+              ) : isPoi2Offline
                 ? "Status: GAGAL POLLING API"
                 : solarLive?.poi2?.status === false
                 ? "Status: TIDAK AKTIF"
@@ -6382,6 +7059,10 @@ export default function Electricity() {
               {(() => {
                 const pltsRaw = apiLiveData["electric_plts"] || apiLiveData[DEFAULT_PLTS_API_URL] || apiLiveData["http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_plts"] || apiLiveData["http://10.3.161.3:8088/system/webdev/Utility_Dashboard/electric_plts"];
                 const rawPeak = pltsRaw?.POI_2?.Peak_Demand_ScaleKw_POI_2 ?? pltsRaw?.POI_2?.Peak_Demand_ScaleKW_POI_2 ?? pltsLive?.poi2?.peak_demand;
+                const hasLiveRaw = rawPeak !== undefined && rawPeak !== null && !isNaN(Number(rawPeak)) && Number(rawPeak) > 0;
+                if (!hasLiveRaw && (isLiveLoading || isSolarInitialLoading)) {
+                  return <div className="h-6 w-24 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />;
+                }
                 const val = (rawPeak !== undefined && rawPeak !== null && !isNaN(Number(rawPeak)))
                   ? Number(rawPeak)
                   : (solarLive?.poi2?.peakDemand ?? solarFilteredMetrics.poi2PeakDemand ?? 0);
@@ -6401,16 +7082,34 @@ export default function Electricity() {
           <div className="flex flex-col gap-3 mb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#1f6fb5] dark:text-sky-400">Trend Produksi Solar Panel (PLTS)</h3>
-                  {isSolarFilterPending && (
+                  {(isSolarFilterPending || isSolarInitialLoading) && (
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded-lg animate-pulse">
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-500 animate-ping" />
-                      Memuat...
+                      <span className="inline-flex items-center">Memuat<WaveDots /></span>
                     </span>
                   )}
+                  {solarHeaderWeatherBadge && (() => {
+                    const meta = getPltsWeatherMeta(solarHeaderWeatherBadge.weatherKey);
+                    return (
+                      <span
+                        title={solarHeaderWeatherBadge.tooltip}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${meta.pillClass}`}
+                      >
+                        <PltsWeatherSvgIcon weatherKey={solarHeaderWeatherBadge.weatherKey} className="w-3.5 h-3.5 shrink-0" />
+                        <span className="opacity-75">{solarHeaderWeatherBadge.prefix}:</span>
+                        <span>{solarHeaderWeatherBadge.label}</span>
+                        {solarHeaderWeatherBadge.temperatureC !== null && (
+                          <span className="font-mono">{solarHeaderWeatherBadge.temperatureC.toLocaleString("id-ID", { maximumFractionDigits: 1 })}°C</span>
+                        )}
+                        {solarHeaderWeatherBadge.radiationWm2 !== null && solarHeaderWeatherBadge.radiationWm2 > 0 && (
+                          <span className="hidden sm:inline font-mono opacity-80">• {Math.round(solarHeaderWeatherBadge.radiationWm2)} W/m²</span>
+                        )}
+                      </span>
+                    );
+                  })()}
                 </div>
-                <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Produksi energi POI-1 & POI-2 — data historis per jam.</p>
               </div>
               {/* Checklist options: POI-1, POI-2 */}
               <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/60 p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
@@ -6534,9 +7233,29 @@ export default function Electricity() {
               </div>
             </div>
           </div>
-          <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[260px] flex flex-col justify-center">
-            <div className="h-[260px] w-full">
-              <Bar data={solarBarData} options={solarBarOptions} />
+          <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[290px] flex flex-col justify-between gap-2">
+            <div className="h-[290px] w-full">
+              <Bar data={solarBarData} options={solarBarOptions} plugins={[pltsDistributedBarsPlugin, pltsWeatherIconsPlugin]} />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-slate-500 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+              <span>
+                Lokasi Cuaca: <strong className="text-slate-600 dark:text-slate-300">Sidomukti, Kec. Pandaan, Pasuruan</strong> (Jl. Stadion / Jl. Sidomukti No. 1)
+              </span>
+              {hasSolarDistributedDays && (
+                <span
+                  title="Bar berpola garis diagonal menandakan hasil bagi rata dari akumulasi lonjakan setelah koneksi pembacaan sempat terputus"
+                  className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300 font-semibold"
+                >
+                  <span
+                    className="inline-block w-3.5 h-2.5 rounded-[3px] border border-sky-500/60 shrink-0"
+                    style={{
+                      background:
+                        "repeating-linear-gradient(-45deg, rgba(6,182,212,0.85) 0 2px, rgba(255,255,255,0.85) 2px 4px)"
+                    }}
+                  />
+                  <span><strong>≈ Rata</strong> = dibagi rata dari lonjakan pasca-disconnect</span>
+                </span>
+              )}
             </div>
           </div>
         </section>
@@ -6573,13 +7292,19 @@ export default function Electricity() {
             return (
               <>
                 <div className="my-auto py-4 flex justify-center">
-                  <DonutChart 
-                    segments={segments} 
-                    size={150} 
-                    thickness={18} 
-                    centerLabel={centerLabel} 
-                    centerLabelSize="text-[11px]" 
-                  />
+                  {isSolarInitialLoading ? (
+                    <div className="h-[150px] w-[150px] rounded-full border-[18px] border-cyan-500/20 dark:border-cyan-400/20 animate-pulse flex items-center justify-center">
+                      <div className="h-4 w-16 bg-slate-200 dark:bg-slate-700 rounded animate-pulse" />
+                    </div>
+                  ) : (
+                    <DonutChart 
+                      segments={segments} 
+                      size={150} 
+                      thickness={18} 
+                      centerLabel={centerLabel} 
+                      centerLabelSize="text-[11px]" 
+                    />
+                  )}
                 </div>
                 <div className="space-y-2 mt-auto">
                   {solarShowPoi1 && (
@@ -6588,7 +7313,9 @@ export default function Electricity() {
                         <span className="h-2 w-2 rounded-full bg-blue-500" />POI-1
                       </span>
                       <span className="font-bold text-slate-800 dark:text-white font-mono text-[11px]">
-                        {isPoi1Offline ? (
+                        {isLiveLoading || isSolarInitialLoading ? (
+                          <span className="inline-block h-3.5 w-24 bg-blue-500/20 dark:bg-blue-400/20 rounded animate-pulse align-middle" />
+                        ) : isPoi1Offline ? (
                           <span className="text-amber-500">Gagal Polling API</span>
                         ) : solarLive?.poi1?.status === false ? (
                           <span className="text-rose-500">TIDAK AKTIF</span>
@@ -6604,7 +7331,9 @@ export default function Electricity() {
                         <span className="h-2 w-2 rounded-full bg-cyan-500" />POI-2
                       </span>
                       <span className="font-bold text-slate-800 dark:text-white font-mono text-[11px]">
-                        {isPoi2Offline ? (
+                        {isLiveLoading || isSolarInitialLoading ? (
+                          <span className="inline-block h-3.5 w-24 bg-cyan-500/20 dark:bg-cyan-400/20 rounded animate-pulse align-middle" />
+                        ) : isPoi2Offline ? (
                           <span className="text-amber-500">Gagal Polling API</span>
                         ) : solarLive?.poi2?.status === false ? (
                           <span className="text-rose-500">TIDAK AKTIF</span>
@@ -6629,8 +7358,21 @@ export default function Electricity() {
               Dashboard <span className="text-slate-400 dark:text-slate-500">|</span> <span className="text-blue-500">Home</span> <span className="text-slate-400 dark:text-slate-500">›</span> Monthly Consumption
             </h3>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {cubicleLoading && !isLiveLoading && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 animate-pulse">
+                <span className="h-1.5 w-1.5 rounded-full bg-sky-500 animate-ping" />
+                <span className="inline-flex items-center">Memuat<WaveDots /></span>
+              </span>
+            )}
             {(() => {
+              if (isLiveLoading) {
+                return (
+                  <span className="px-2.5 py-1 rounded-md text-[11px] font-extrabold font-mono uppercase border bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20 animate-pulse">
+                    <span className="inline-flex items-center">POLLING<WaveDots /></span>
+                  </span>
+                );
+              }
               let isOnline = true;
               let isGagalPolling = false;
               if (cubicleSelector === "pln") {
@@ -6803,12 +7545,22 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatNumber(monthlySelectedMetrics.totalKwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-indigo-500/20 dark:bg-indigo-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          <>
+                            {formatNumber(monthlySelectedMetrics.totalKwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
-                      <span>PLN: <strong className="text-slate-700 dark:text-slate-200 font-mono font-bold">{formatNumber(monthlySelectedMetrics.plnKwh)}</strong></span>
-                      <span>PV: <strong className="text-emerald-600 dark:text-emerald-400 font-mono font-bold">{formatNumber(monthlySelectedMetrics.totalPvKwh)}</strong></span>
+                      <span>PLN: <strong className="text-slate-700 dark:text-slate-200 font-mono font-bold">
+                        {isMonthlyCardLoading ? <span className="inline-block h-3 w-14 bg-indigo-500/15 dark:bg-indigo-400/20 rounded animate-pulse align-middle" /> : formatNumber(monthlySelectedMetrics.plnKwh)}
+                      </strong></span>
+                      <span>PV: <strong className="text-emerald-600 dark:text-emerald-400 font-mono font-bold">
+                        {isMonthlyCardLoading ? <span className="inline-block h-3 w-14 bg-emerald-500/15 dark:bg-emerald-400/20 rounded animate-pulse align-middle" /> : formatNumber(monthlySelectedMetrics.totalPvKwh)}
+                      </strong></span>
                     </div>
                   </div>
 
@@ -6823,7 +7575,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(monthlySelectedMetrics.plnCost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-40 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(monthlySelectedMetrics.plnCost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6842,7 +7598,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(monthlySelectedMetrics.pvCost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(monthlySelectedMetrics.pvCost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6861,7 +7621,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono leading-tight">
-                        {formatCurrency(monthlySelectedMetrics.savingsCost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-emerald-500/20 dark:bg-emerald-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(monthlySelectedMetrics.savingsCost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6885,7 +7649,13 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatNumber(monthlySelectedMetrics.totalKwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-indigo-500/20 dark:bg-indigo-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          <>
+                            {formatNumber(monthlySelectedMetrics.totalKwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6904,7 +7674,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(monthlySelectedMetrics.plnCost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-40 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(monthlySelectedMetrics.plnCost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6928,7 +7702,13 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatNumber(wf1Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-indigo-500/20 dark:bg-indigo-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          <>
+                            {formatNumber(wf1Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6947,7 +7727,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(wf1Cost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-40 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(wf1Cost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6971,7 +7755,13 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatNumber(wf2Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-indigo-500/20 dark:bg-indigo-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          <>
+                            {formatNumber(wf2Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -6990,7 +7780,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(wf2Cost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-40 bg-blue-500/20 dark:bg-blue-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(wf2Cost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7014,7 +7808,13 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatNumber(poi1Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          <>
+                            {formatNumber(poi1Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7033,7 +7833,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(poi1Cost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(poi1Cost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7052,7 +7856,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono leading-tight">
-                        {formatCurrency(poi1Savings)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-emerald-500/20 dark:bg-emerald-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(poi1Savings)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7076,7 +7884,13 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatNumber(poi2Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          <>
+                            {formatNumber(poi2Kwh)} <span className="text-xs text-slate-400 font-sans font-semibold">kWh</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7095,7 +7909,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-slate-800 dark:text-white font-mono leading-tight">
-                        {formatCurrency(poi2Cost)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-amber-500/20 dark:bg-amber-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(poi2Cost)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7114,7 +7932,11 @@ export default function Electricity() {
                         </div>
                       </div>
                       <div className="mt-2 text-xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono leading-tight">
-                        {formatCurrency(poi2Savings)}
+                        {isMonthlyCardLoading ? (
+                          <div className="h-7 w-36 bg-emerald-500/20 dark:bg-emerald-400/20 rounded-lg animate-pulse" />
+                        ) : (
+                          formatCurrency(poi2Savings)
+                        )}
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
@@ -7150,276 +7972,11 @@ export default function Electricity() {
           pvRate={pvRate}
           showPreviousControlled={monthlyCompareEnabled}
           onToggleShowPrevious={setMonthlyCompareEnabled}
+          isLoading={isMonthlyCardLoading}
         />
       </div>
 
-      {/* ═══════════ ROW 1: BIGGEST CONSUMPTION ═══════════ */}
-      <div className="grid gap-6 md:grid-cols-2">
-        {/* Biggest Consumption - Fact 1 */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#1f6fb5] dark:text-sky-400">Biggest Consumption - Fact 1</h3>
-                {fact1Total > 0 && (
-                  <span className="text-xs font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 rounded-md">
-                    Total: {formatNumber(fact1Total)} kWh
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Fact-1 categories sorted by highest consumption.</p>
-            </div>
-            {isSeniorUnitHead && (
-              <button
-                type="button"
-                onClick={() => openSeniorConfigModal("consumption_fact_1", "all")}
-                className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition cursor-pointer"
-                title="Kelola Item Fact 1 (Senior Unit Head Only)"
-              >
-                <IconSettings />
-                <span>⚙️ Kelola Item</span>
-              </button>
-            )}
-          </div>
-          <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[250px]">
-            {factCategories1.filter(c => c.enabled).length > 0 ? (
-              <div className="overflow-y-auto max-h-[380px] pr-1.5">
-                <div style={{ height: Math.max(250, factCategories1.filter(c => c.enabled).length * 28) }}>
-                  <Bar data={makeHorizontalBarData(factCategories1, 1)} options={horizontalBarOptions} />
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-[250px] text-center">
-                <span className="text-2xl mb-1 opacity-40">📊</span>
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Data Belum Tersedia</span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">Sub-metering Fact-1 belum terhubung</span>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Biggest Consumption - Fact 2 */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#1f6fb5] dark:text-sky-400">Biggest Consumption - Fact 2</h3>
-                {fact2Total > 0 && (
-                  <span className="text-xs font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 rounded-md">
-                    Total: {formatNumber(fact2Total)} kWh
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Fact-2 categories sorted by highest consumption.</p>
-            </div>
-            {isSeniorUnitHead && (
-              <button
-                type="button"
-                onClick={() => openSeniorConfigModal("consumption_fact_2", "all")}
-                className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20 transition cursor-pointer"
-                title="Kelola Item Fact 2 (Senior Unit Head Only)"
-              >
-                <IconSettings />
-                <span>⚙️ Kelola Item</span>
-              </button>
-            )}
-          </div>
-          <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[250px]">
-            {factCategories2.filter(c => c.enabled).length > 0 ? (
-              <div className="overflow-y-auto max-h-[380px] pr-1.5">
-                <div style={{ height: Math.max(250, factCategories2.filter(c => c.enabled).length * 28) }}>
-                  <Bar data={makeHorizontalBarData(factCategories2, 2)} options={horizontalBarOptions} />
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-[250px] text-center">
-                <span className="text-2xl mb-1 opacity-40">📊</span>
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Data Belum Tersedia</span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">Sub-metering Fact-2 belum terhubung</span>
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* ═══════════ ROW 2: UTILITY DEPARTMENT ANALYSIS ═══════════ */}
-      <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
-        {/* Utility Consumption - Horizontal Bar Chart Card */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#1f6fb5] dark:text-sky-400">Utility Consumption</h3>
-                {utilityData.totalKwh > 0 && (
-                  <span className="text-xs font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 rounded-md">
-                    Total: {formatNumber(utilityData.totalKwh)} kWh
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Utility electricity consumption sorted by highest consumer.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={utilityFilter}
-                onChange={(e) => setUtilityFilter(e.target.value as any)}
-                className="px-2.5 py-1 text-xs rounded border border-slate-350 bg-slate-50 text-slate-800 dark:bg-slate-850 dark:text-slate-200 dark:border-slate-700 font-bold focus:outline-none cursor-pointer"
-              >
-                <option value="Fact 1">Fact 1 Only</option>
-                <option value="Fact 2">Fact 2 Only</option>
-              </select>
-              {isSeniorUnitHead && (
-                <button
-                  type="button"
-                  onClick={() => openSeniorConfigModal(utilityFilter === "Fact 1" ? "consumption_fact_1" : "consumption_fact_2", "Utility")}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 transition cursor-pointer"
-                  title="Kelola Item Utility (Senior Unit Head Only)"
-                >
-                  <IconSettings />
-                  <span>⚙️ Kelola Item</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[250px]">
-            {utilityData.items.length > 0 ? (
-              <div className="overflow-y-auto max-h-[380px] pr-1.5">
-                <div style={{ height: Math.max(250, utilityData.items.length * 28) }}>
-                  <Bar data={makeDeptHorizontalBarData(utilityData.items, "Utility")} options={horizontalBarOptions} />
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-[250px] text-center">
-                <span className="text-2xl mb-1 opacity-40">📊</span>
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Data Belum Tersedia</span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">Sub-metering sistem utility belum terhubung</span>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Utility Distribution Share Card */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col justify-between">
-          <div>
-            <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#1f6fb5] dark:text-sky-400">Utility Distribution Share</h3>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Distribution breakdown of utility systems.</p>
-          </div>
-          <div className="my-4 flex justify-center flex-shrink-0">
-            <DonutChart 
-              segments={utilityDonutSegments.length > 0 ? utilityDonutSegments : [{ label: "Belum Ada Data", value: 100, color: "#cbd5e1" }]} 
-              size={140} 
-              thickness={16} 
-              centerLabel={utilityData.totalKwh > 0 ? `${formatNumber(utilityData.totalKwh)} kWh` : "0 kWh"} 
-              centerLabelSize="text-[10px]"
-            />
-          </div>
-          <div className="space-y-1.5 flex-1 overflow-y-auto max-h-[140px] scrollbar-hide">
-            {utilityDonutSegments.length > 0 ? (
-              utilityDonutSegments.map((item) => (
-                <div key={item.label} className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-slate-800/60 pb-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                    <span className="font-semibold text-slate-600 dark:text-slate-300">{item.label}</span>
-                  </div>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">{item.value}%</span>
-                </div>
-              ))
-            ) : (
-              <div className="text-xs text-slate-400 py-4 text-center">Belum ada data sub-metering utility.</div>
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* ═══════════ ROW 3: HVAC DEPARTMENT ANALYSIS ═══════════ */}
-      <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
-        {/* HVAC Consumption - Horizontal Bar Chart Card */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#06b6d4] dark:text-cyan-400">HVAC Consumption</h3>
-                {hvacData.totalKwh > 0 && (
-                  <span className="text-xs font-extrabold font-mono text-[#06b6d4] dark:text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded-md">
-                    Total: {formatNumber(hvacData.totalKwh)} kWh
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">HVAC electricity consumption sorted by highest consumer.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={hvacFilter}
-                onChange={(e) => setHvacFilter(e.target.value as any)}
-                className="px-2.5 py-1 text-xs rounded border border-slate-350 bg-slate-50 text-slate-800 dark:bg-slate-850 dark:text-slate-200 dark:border-slate-700 font-bold focus:outline-none cursor-pointer"
-              >
-                <option value="Fact 1">Fact 1 Only</option>
-                <option value="Fact 2">Fact 2 Only</option>
-              </select>
-              {isSeniorUnitHead && (
-                <button
-                  type="button"
-                  onClick={() => openSeniorConfigModal(hvacFilter === "Fact 1" ? "consumption_fact_1" : "consumption_fact_2", "HVAC")}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20 transition cursor-pointer"
-                  title="Kelola Item HVAC (Senior Unit Head Only)"
-                >
-                  <IconSettings />
-                  <span>⚙️ Kelola Item</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[250px]">
-            {hvacData.items.length > 0 ? (
-              <div className="overflow-y-auto max-h-[380px] pr-1.5">
-                <div style={{ height: Math.max(250, hvacData.items.length * 28) }}>
-                  <Bar data={makeDeptHorizontalBarData(hvacData.items, "HVAC")} options={horizontalBarOptions} />
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-[250px] text-center">
-                <span className="text-2xl mb-1 opacity-40">📊</span>
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Data Belum Tersedia</span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">Sub-metering sistem HVAC belum terhubung</span>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* HVAC Distribution Share Card */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col justify-between">
-          <div>
-            <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-[#06b6d4] dark:text-cyan-400">HVAC Distribution Share</h3>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Distribution breakdown of HVAC systems.</p>
-          </div>
-          <div className="my-4 flex justify-center flex-shrink-0">
-            <DonutChart 
-              segments={hvacDonutSegments.length > 0 ? hvacDonutSegments : [{ label: "Belum Ada Data", value: 100, color: "#cbd5e1" }]} 
-              size={140} 
-              thickness={16} 
-              centerLabel={hvacData.totalKwh > 0 ? `${formatNumber(hvacData.totalKwh)} kWh` : "0 kWh"} 
-              centerLabelSize="text-[10px]"
-            />
-          </div>
-          <div className="space-y-1.5 flex-1 overflow-y-auto max-h-[140px] scrollbar-hide">
-            {hvacDonutSegments.length > 0 ? (
-              hvacDonutSegments.map((item) => (
-                <div key={item.label} className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-slate-800/60 pb-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                    <span className="font-semibold text-slate-600 dark:text-slate-300">{item.label}</span>
-                  </div>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">{item.value}%</span>
-                </div>
-              ))
-            ) : (
-              <div className="text-xs text-slate-400 py-4 text-center">Belum ada data sub-metering HVAC.</div>
-            )}
-          </div>
-        </section>
-      </div>
-
+      {/* Biggest Consumption, Utility Consumption & HVAC Consumption horizontal charts removed from Overview (covered by Realtime Consumption) */}
 
       {/* ═══════════ SECTION H: EQUIPMENT MONTHLY CHARTS ═══════════ */}
       {(() => {

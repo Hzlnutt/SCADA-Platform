@@ -8,12 +8,14 @@ import type {
   AnomalyEvent,
   AnomalyType,
   ChecklistResponse,
+  CrosscheckSummariesResponse,
   HealthResponse,
   HealthStatus,
   OverviewResponse,
   PmCatalogMeta,
   PmChecklistItem,
   PmChecklistPatch,
+  PmCrosscheckSummaryItem,
   SourceTable
 } from "../../components/pm-health/pmHealth.types";
 import {
@@ -32,16 +34,58 @@ import { PmMiniSparkline } from "../../components/pm-health/PmMiniSparkline";
 import { PmHealthDetailModal } from "../../components/pm-health/PmHealthDetailModal";
 import { PmAnomalyToastStack } from "../../components/pm-health/PmAnomalyToastStack";
 import { PmChecklistPanel } from "../../components/pm-health/PmChecklistPanel";
+import { PmChecklistUnlockModal } from "../../components/pm-health/PmChecklistUnlockModal";
+import { PmCrosscheckPanel } from "../../components/pm-health/PmCrosscheckPanel";
 
-type MainTab = "overview" | "checklist" | "logs" | "audit";
+type MainTab = "overview" | "checklist" | "crosscheck" | "logs" | "audit";
 
 const AUTO_REFRESH_MS = 15_000;
 
+function formatUnlockCountdown(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = String(Math.floor(safe / 60)).padStart(2, "0");
+  const s = String(safe % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function parseChecklistApiError(err: unknown): { message: string; isLocked: boolean } {
+  const raw = err instanceof Error ? err.message : String(err || "");
+  try {
+    const parsed = JSON.parse(raw);
+    const isLocked = parsed?.code === "CHECKLIST_LOCKED";
+    const message =
+      (typeof parsed?.error === "string" && parsed.error.trim()) ||
+      (typeof parsed?.message === "string" && parsed.message.trim()) ||
+      raw;
+    return { message, isLocked };
+  } catch {
+    return {
+      message: raw || "Permintaan gagal.",
+      isLocked: raw.includes("CHECKLIST_LOCKED") || raw.toLowerCase().includes("terkunci")
+    };
+  }
+}
+
 export default function PmHealthMonitor() {
-  const role = useAuthStore((s) => s.user?.role ?? "user");
+  const currentUser = useAuthStore((s) => s.user);
+  const role = currentUser?.role ?? "user";
   const isAdmin = isSeniorUnitHeadOrAdmin(role);
   const theme = useSystemStore((s) => s.theme);
   const isDark = theme === "dark";
+
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return localStorage.getItem("scada_pm_health_popups") !== "off";
+  });
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
+
+  useEffect(() => {
+    localStorage.setItem("scada_pm_health_popups", notificationsEnabled ? "on" : "off");
+    if (!notificationsEnabled) {
+      setToasts([]);
+    }
+  }, [notificationsEnabled]);
 
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
@@ -119,6 +163,77 @@ export default function PmHealthMonitor() {
   const [savingChecklistPmIds, setSavingChecklistPmIds] = useState<Record<string, boolean>>({});
   const [checklistError, setChecklistError] = useState<string | null>(null);
 
+  // Multi-Image AI Crosscheck state (per PM)
+  const [crosscheckSummaries, setCrosscheckSummaries] = useState<Record<string, PmCrosscheckSummaryItem>>({});
+  const [crosscheckPmId, setCrosscheckPmId] = useState<string>("PM132");
+
+  const handleOpenCrosscheckForPm = useCallback((pmId: string) => {
+    const norm = pmId.trim().toUpperCase();
+    if (norm) setCrosscheckPmId(norm);
+    setActiveTab("crosscheck");
+  }, []);
+
+  const handleCrosscheckSummaryUpdated = useCallback(
+    (pmId: string, summary: PmCrosscheckSummaryItem | null) => {
+      const key = pmId.trim().toUpperCase();
+      setCrosscheckSummaries((prev) => {
+        const next = { ...prev };
+        if (summary && (summary.imageCount > 0 || summary.hasLiveEndpoint || summary.comparedParams > 0)) {
+          next[key] = summary;
+        } else {
+          delete next[key];
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  // Lock protection state for editing PM verification checklist (requires account password to unlock)
+  const [checklistUnlockToken, setChecklistUnlockToken] = useState<string | null>(null);
+  const [checklistUnlockExpiresAt, setChecklistUnlockExpiresAt] = useState<number | null>(null);
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [unlockRemainingSec, setUnlockRemainingSec] = useState(0);
+
+  const isChecklistUnlocked = Boolean(
+    checklistUnlockToken && checklistUnlockExpiresAt && unlockRemainingSec > 0
+  );
+  const checklistUnlockTokenRef = useRef<string | null>(checklistUnlockToken);
+  checklistUnlockTokenRef.current = isChecklistUnlocked ? checklistUnlockToken : null;
+
+  useEffect(() => {
+    if (!checklistUnlockToken || !checklistUnlockExpiresAt) {
+      setUnlockRemainingSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const diff = Math.ceil((checklistUnlockExpiresAt - Date.now()) / 1000);
+      if (diff <= 0) {
+        setChecklistUnlockToken(null);
+        setChecklistUnlockExpiresAt(null);
+        setUnlockRemainingSec(0);
+      } else {
+        setUnlockRemainingSec(diff);
+      }
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [checklistUnlockToken, checklistUnlockExpiresAt]);
+
+  const handleLockChecklist = useCallback(() => {
+    setChecklistUnlockToken(null);
+    setChecklistUnlockExpiresAt(null);
+    setUnlockRemainingSec(0);
+  }, []);
+
+  const handleOpenUnlockModal = useCallback(() => {
+    setChecklistError(null);
+    setUnlockModalOpen(true);
+  }, []);
+
+  const checklistRemainingLabel = isChecklistUnlocked ? formatUnlockCountdown(unlockRemainingSec) : null;
+
   // Live notifications & UI popovers
   const [toasts, setToasts] = useState<AnomalyEvent[]>([]);
   const [bellOpen, setBellOpen] = useState(false);
@@ -192,7 +307,7 @@ export default function PmHealthMonitor() {
         setResetAt(json.logStats.resetAt ?? null);
 
         // Surface live anomaly notifications even if reverse proxy buffers/drops SSE
-        if (silent && Array.isArray(json.newlyLogged) && json.newlyLogged.length > 0) {
+        if (silent && notificationsEnabledRef.current && Array.isArray(json.newlyLogged) && json.newlyLogged.length > 0) {
           const incoming = json.newlyLogged;
           setToasts((prev) => {
             const seen = new Set(prev.map((p) => p.id));
@@ -279,10 +394,23 @@ export default function PmHealthMonitor() {
     void fetchLogs();
   }, [isAdmin, fetchLogs]);
 
+  const fetchCrosscheckSummaries = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const json = await getJson<CrosscheckSummariesResponse>("/pm-health/crosscheck");
+      if (json?.summaries) {
+        setCrosscheckSummaries(json.summaries);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     if (!isAdmin) return;
     void fetchChecklist();
-  }, [isAdmin, fetchChecklist]);
+    void fetchCrosscheckSummaries();
+  }, [isAdmin, fetchChecklist, fetchCrosscheckSummaries]);
 
   // Guaranteed real-time auto-refresh every 15s (works even behind buffering reverse proxies / Nginx)
   useEffect(() => {
@@ -337,7 +465,7 @@ export default function PmHealthMonitor() {
       try {
         const data = JSON.parse(event.data);
         const incoming: AnomalyEvent[] = Array.isArray(data.anomalies) ? data.anomalies : [];
-        if (incoming.length > 0) {
+        if (incoming.length > 0 && notificationsEnabledRef.current) {
           setToasts((prev) => {
             const seen = new Set(prev.map((p) => p.id));
             const unique = incoming.filter((i) => !seen.has(i.id));
@@ -406,17 +534,38 @@ export default function PmHealthMonitor() {
       setChecklistMap({});
     };
 
+    const onCrosscheckUpdated = (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(event.data);
+        const pmId = typeof data?.pmId === "string" ? data.pmId.toUpperCase() : "";
+        if (!pmId) return;
+        if (data?.cleared) {
+          setCrosscheckSummaries((prev) => {
+            const next = { ...prev };
+            delete next[pmId];
+            return next;
+          });
+        } else if (data?.summary) {
+          setCrosscheckSummaries((prev) => ({ ...prev, [pmId]: data.summary }));
+        }
+      } catch {
+        // ignore
+      }
+    };
+
     es.addEventListener("anomaly", onAnomaly);
     es.addEventListener("heartbeat_scan", onHeartbeat);
     es.addEventListener("baseline_reset", onBaselineReset);
     es.addEventListener("checklist_updated", onChecklistUpdated);
     es.addEventListener("checklist_reset", onChecklistReset);
+    es.addEventListener("crosscheck_updated", onCrosscheckUpdated);
     return () => {
       es.removeEventListener("anomaly", onAnomaly);
       es.removeEventListener("heartbeat_scan", onHeartbeat);
       es.removeEventListener("baseline_reset", onBaselineReset);
       es.removeEventListener("checklist_updated", onChecklistUpdated);
       es.removeEventListener("checklist_reset", onChecklistReset);
+      es.removeEventListener("crosscheck_updated", onCrosscheckUpdated);
       es.close();
     };
   }, [isAdmin]);
@@ -524,6 +673,11 @@ export default function PmHealthMonitor() {
   checklistMapRef.current = checklistMap;
 
   const handleUpdateChecklist = useCallback(async (pmId: string, patch: PmChecklistPatch) => {
+    const token = checklistUnlockTokenRef.current;
+    if (!token) {
+      setUnlockModalOpen(true);
+      return;
+    }
     const key = pmId.trim().toUpperCase();
     const previous = checklistMapRef.current[key];
     const base = previous ?? getEmptyChecklistItem(key);
@@ -541,7 +695,8 @@ export default function PmHealthMonitor() {
     try {
       const json = await patchJson<{ ok: boolean; item: PmChecklistItem }>(
         `/pm-health/checklist/${encodeURIComponent(key)}`,
-        patch
+        patch,
+        { "X-Checklist-Unlock-Token": token }
       );
       if (json?.item) {
         setChecklistMap((prev) => ({ ...prev, [key]: json.item }));
@@ -554,7 +709,12 @@ export default function PmHealthMonitor() {
         else delete next[key];
         return next;
       });
-      setChecklistError(err?.message || `Gagal menyimpan checklist untuk ${key}`);
+      const parsed = parseChecklistApiError(err);
+      if (parsed.isLocked) {
+        handleLockChecklist();
+        setUnlockModalOpen(true);
+      }
+      setChecklistError(parsed.message || `Gagal menyimpan checklist untuk ${key}`);
     } finally {
       setSavingChecklistPmIds((prev) => {
         const next = { ...prev };
@@ -562,9 +722,14 @@ export default function PmHealthMonitor() {
         return next;
       });
     }
-  }, []);
+  }, [handleLockChecklist]);
 
   const handleResetChecklistSingle = useCallback(async (pmId: string) => {
+    const token = checklistUnlockTokenRef.current;
+    if (!token) {
+      setUnlockModalOpen(true);
+      return;
+    }
     const key = pmId.trim().toUpperCase();
     const previous = checklistMapRef.current[key];
     setChecklistError(null);
@@ -572,14 +737,20 @@ export default function PmHealthMonitor() {
     setSavingChecklistPmIds((prev) => ({ ...prev, [key]: true }));
     try {
       const json = await deleteJson<{ ok: boolean; item?: PmChecklistItem }>(
-        `/pm-health/checklist/${encodeURIComponent(key)}`
+        `/pm-health/checklist/${encodeURIComponent(key)}`,
+        { "X-Checklist-Unlock-Token": token }
       );
       setChecklistMap((prev) => ({ ...prev, [key]: json?.item ?? getEmptyChecklistItem(key) }));
     } catch (err: any) {
       if (previous) {
         setChecklistMap((prev) => ({ ...prev, [key]: previous }));
       }
-      setChecklistError(err?.message || `Gagal mereset checklist ${key}`);
+      const parsed = parseChecklistApiError(err);
+      if (parsed.isLocked) {
+        handleLockChecklist();
+        setUnlockModalOpen(true);
+      }
+      setChecklistError(parsed.message || `Gagal mereset checklist ${key}`);
     } finally {
       setSavingChecklistPmIds((prev) => {
         const next = { ...prev };
@@ -587,19 +758,29 @@ export default function PmHealthMonitor() {
         return next;
       });
     }
-  }, []);
+  }, [handleLockChecklist]);
 
   const handleResetChecklistAll = useCallback(async () => {
+    const token = checklistUnlockTokenRef.current;
+    if (!token) {
+      setUnlockModalOpen(true);
+      return;
+    }
     const previous = checklistMapRef.current;
     setChecklistError(null);
     setChecklistMap({});
     try {
-      await deleteJson("/pm-health/checklist");
+      await deleteJson("/pm-health/checklist", { "X-Checklist-Unlock-Token": token });
     } catch (err: any) {
       setChecklistMap(previous);
-      setChecklistError(err?.message || "Gagal mereset seluruh checklist");
+      const parsed = parseChecklistApiError(err);
+      if (parsed.isLocked) {
+        handleLockChecklist();
+        setUnlockModalOpen(true);
+      }
+      setChecklistError(parsed.message || "Gagal mereset seluruh checklist");
     }
-  }, []);
+  }, [handleLockChecklist]);
 
   const checklistSummary = useMemo(() => {
     const ids = new Set<string>();
@@ -784,6 +965,71 @@ export default function PmHealthMonitor() {
             <span>Scan</span>
           </button>
 
+          {/* Toggle Lock / Unlock Checklist Editing (Requires Account Password) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (isChecklistUnlocked) {
+                handleLockChecklist();
+              } else {
+                handleOpenUnlockModal();
+              }
+            }}
+            title={
+              isChecklistUnlocked
+                ? "Mode edit checklist (eWON, Endpoint, Panel LCD) terbuka — klik untuk mengunci kembali"
+                : "Edit checklist (eWON, Endpoint, Panel LCD) terkunci — klik dan masukkan password akun untuk membuka"
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+              isChecklistUnlocked
+                ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+            }`}
+          >
+            {isChecklistUnlocked ? (
+              <>
+                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3.75M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                </svg>
+                <span className="font-mono">Edit: {checklistRemainingLabel}</span>
+              </>
+            ) : (
+              <>
+                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                </svg>
+                <span>Kunci Edit</span>
+              </>
+            )}
+          </button>
+
+          {/* Toggle Enable/Disable Live Popup Notifications */}
+          <button
+            type="button"
+            onClick={() => setNotificationsEnabled((prev) => !prev)}
+            title={
+              notificationsEnabled
+                ? "Notifikasi pop-up aktif — klik untuk menonaktifkan agar tidak mengganggu"
+                : "Notifikasi pop-up dinonaktifkan — klik untuk mengaktifkan kembali"
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+              notificationsEnabled
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-400 hover:border-slate-300 dark:hover:border-slate-600"
+            }`}
+          >
+            {notificationsEnabled ? (
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
+              </svg>
+            ) : (
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9.143 17.082a24.248 24.248 0 003.844.148m-3.844-.148a23.856 23.856 0 01-5.455-1.31 8.964 8.964 0 002.3-5.542m3.155 6.852a3 3 0 005.667 1.97m1.965-2.277L21 21m-4.225-4.225a23.81 23.81 0 003.536-1.003A8.967 8.967 0 0118 9.75V9A6 6 0 006.53 6.53m10.245 10.245L6.53 6.53M3 3l3.53 3.53" />
+              </svg>
+            )}
+            <span>{notificationsEnabled ? "Notif: On" : "Notif: Off"}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setSoundEnabled((prev) => !prev)}
@@ -844,6 +1090,26 @@ export default function PmHealthMonitor() {
                     className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                   >
                     Lihat Semua Log
+                  </button>
+                </div>
+                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Pop-up Notifikasi Live
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={notificationsEnabled}
+                    onClick={() => setNotificationsEnabled((prev) => !prev)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      notificationsEnabled ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        notificationsEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
+                      }`}
+                    />
                   </button>
                 </div>
                 <div className="max-h-80 overflow-y-auto scrollbar-thin divide-y divide-slate-100 dark:divide-slate-800">
@@ -1130,6 +1396,29 @@ export default function PmHealthMonitor() {
 
         <button
           type="button"
+          onClick={() => setActiveTab("crosscheck")}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+            activeTab === "crosscheck"
+              ? "bg-indigo-600 dark:bg-indigo-500 text-white shadow-sm shadow-indigo-500/20"
+              : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-indigo-400"
+          }`}
+        >
+          <span>📷 Crosscheck Gambar (AI)</span>
+          {Object.keys(crosscheckSummaries).length > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
+                activeTab === "crosscheck"
+                  ? "bg-white/20 text-white"
+                  : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+              }`}
+            >
+              {Object.keys(crosscheckSummaries).length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("logs")}
           className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
             activeTab === "logs"
@@ -1255,7 +1544,24 @@ export default function PmHealthMonitor() {
                   <th className="px-4 py-3 text-right">Active Energy (kWh)</th>
                   <th className="px-4 py-3 text-right">Daya (kW)</th>
                   <th className="px-4 py-3">Deteksi Anomali</th>
-                  <th className="px-4 py-3">Verifikasi PM</th>
+                  <th className="px-4 py-3">
+                    <span className="inline-flex items-center gap-1">
+                      <span>Verifikasi PM</span>
+                      {!isChecklistUnlocked && (
+                        <button
+                          type="button"
+                          onClick={handleOpenUnlockModal}
+                          title="Terkunci — klik untuk membuka kunci edit status eWON, Endpoint, dan Panel LCD"
+                          className="text-amber-500 hover:text-amber-600 cursor-pointer"
+                          aria-label="Buka kunci verifikasi PM"
+                        >
+                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.4">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                          </svg>
+                        </button>
+                      )}
+                    </span>
+                  </th>
                   <th className="px-4 py-3">Update Terakhir</th>
                   <th className="px-4 py-3 text-right">Aksi</th>
                 </tr>
@@ -1373,10 +1679,24 @@ export default function PmHealthMonitor() {
                                 key={chip.key}
                                 type="button"
                                 disabled={chkSaving}
-                                title={`${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (klik untuk toggle)`}
-                                onClick={() => void handleUpdateChecklist(pm.pmId, { [chip.key]: !chip.val })}
+                                title={
+                                  !isChecklistUnlocked
+                                    ? `${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (Terkunci — klik untuk buka kunci dengan password akun)`
+                                    : `${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (klik untuk toggle)`
+                                }
+                                onClick={() => {
+                                  if (!isChecklistUnlocked) {
+                                    handleOpenUnlockModal();
+                                    return;
+                                  }
+                                  void handleUpdateChecklist(pm.pmId, { [chip.key]: !chip.val });
+                                }}
                                 className={`px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-bold transition cursor-pointer disabled:opacity-50 ${
-                                  chip.val
+                                  !isChecklistUnlocked
+                                    ? chip.val
+                                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700/80 dark:text-emerald-300/80 hover:border-amber-400"
+                                      : "bg-slate-100/70 dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-700/80 text-slate-400 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400"
+                                    : chip.val
                                     ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
                                     : "bg-slate-100/80 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-400 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-300"
                                 }`}
@@ -1393,7 +1713,18 @@ export default function PmHealthMonitor() {
                           <div className="text-[10px] text-slate-400">{sourceTableShort(pm.latestSource)}</div>
                         </td>
 
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenCrosscheckForPm(pm.pmId);
+                            }}
+                            title={`Crosscheck parameter ${pm.pmId} dengan foto LCD / eWON / Endpoint`}
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold transition cursor-pointer"
+                          >
+                            📷{crosscheckSummaries[pm.pmId.toUpperCase()]?.imageCount ? ` ${crosscheckSummaries[pm.pmId.toUpperCase()].imageCount}` : ""}
+                          </button>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1421,11 +1752,35 @@ export default function PmHealthMonitor() {
           pms={overview?.pms || []}
           catalog={checklistCatalog}
           checklistMap={checklistMap}
+          crosscheckSummaries={crosscheckSummaries}
           savingPmIds={savingChecklistPmIds}
           loading={checklistLoading}
+          isUnlocked={isChecklistUnlocked}
+          remainingLabel={checklistRemainingLabel}
+          onRequestUnlock={handleOpenUnlockModal}
+          onLock={handleLockChecklist}
           onUpdateChecklist={handleUpdateChecklist}
           onResetSingle={handleResetChecklistSingle}
           onResetAll={handleResetChecklistAll}
+          onInspectPm={(pmId) => setSelectedPmId(pmId)}
+          onOpenCrosscheck={handleOpenCrosscheckForPm}
+        />
+      )}
+
+      {/* ══════════════════ TAB 3: MULTI-IMAGE AI CROSSCHECK ══════════════════ */}
+      {activeTab === "crosscheck" && (
+        <PmCrosscheckPanel
+          pms={overview?.pms || []}
+          catalog={checklistCatalog}
+          selectedPmId={crosscheckPmId}
+          onSelectPmId={(pmId) => setCrosscheckPmId(pmId)}
+          summaries={crosscheckSummaries}
+          onSummaryUpdated={handleCrosscheckSummaryUpdated}
+          checklistMap={checklistMap}
+          isChecklistUnlocked={isChecklistUnlocked}
+          checklistRemainingLabel={checklistRemainingLabel}
+          onRequestUnlock={handleOpenUnlockModal}
+          onUpdateChecklist={handleUpdateChecklist}
           onInspectPm={(pmId) => setSelectedPmId(pmId)}
         />
       )}
@@ -1826,14 +2181,35 @@ export default function PmHealthMonitor() {
             : undefined
         }
         checklistSaving={selectedPmId ? Boolean(savingChecklistPmIds[selectedPmId.toUpperCase()]) : false}
+        checklistUnlocked={isChecklistUnlocked}
+        checklistRemainingLabel={checklistRemainingLabel}
+        onRequestChecklistUnlock={handleOpenUnlockModal}
+        onLockChecklist={handleLockChecklist}
         onUpdateChecklist={handleUpdateChecklist}
+        onOpenCrosscheck={handleOpenCrosscheckForPm}
         onClose={() => setSelectedPmId(null)}
+      />
+
+      {/* Password Unlock Modal for PM Verification Checklist */}
+      <PmChecklistUnlockModal
+        open={unlockModalOpen}
+        userName={currentUser?.name || "Admin"}
+        userIdentifier={currentUser?.username || currentUser?.email || ""}
+        onUnlocked={({ unlockToken, expiresAt }) => {
+          setChecklistUnlockToken(unlockToken);
+          setChecklistUnlockExpiresAt(expiresAt);
+          setUnlockModalOpen(false);
+          setChecklistError(null);
+        }}
+        onClose={() => setUnlockModalOpen(false)}
       />
 
       {/* Live Anomaly Toasts */}
       <PmAnomalyToastStack
-        toasts={toasts}
+        toasts={notificationsEnabled ? toasts : []}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        onDismissAll={() => setToasts([])}
+        onDisableNotifications={() => setNotificationsEnabled(false)}
         onInspectPm={(pmId) => setSelectedPmId(pmId)}
       />
     </div>
