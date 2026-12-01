@@ -32,12 +32,8 @@ export const PmMiniSparkline = memo(function PmMiniSparkline({
     .join(" ");
 
   const strokeColor =
-    status === "critical"
+    status === "critical" || status === "offline"
       ? "#f43f5e"
-      : status === "warning"
-      ? "#f59e0b"
-      : status === "offline"
-      ? "#94a3b8"
       : "#10b981";
 
   return (

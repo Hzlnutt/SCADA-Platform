@@ -5,12 +5,19 @@ import { authenticate, authorize } from "../auth/auth.middleware";
 import { env } from "../../config/env.config";
 import { logger } from "../../config/logger.config";
 import { getPostgresPool } from "../../database/postgres";
-import { fetchLivePmEndpointSnapshot, type ElectricPmRecord } from "../../core/scheduler";
 import {
+  fetchLivePmEndpointSnapshot,
+  getLatestEwLiveRecords,
+  type ElectricPmRecord
+} from "../../core/scheduler";
+import {
+  fetchCompactPmReadings,
+  fetchLatestFullAllPms,
   fetchLatestFullPmParams,
   fetchLatestReadingPerPm,
   fetchRawPmReadings,
-  testPmHealthDbConnection
+  testPmHealthDbConnection,
+  type FullPmTelemetryRow
 } from "./pm-health.db";
 import {
   analyzeSinglePmSeries,
@@ -109,15 +116,17 @@ async function runPmHealthBackgroundPoll(isInitial = false) {
     }
 
     const [minuteReadings, hourlyReadings] = await Promise.all([
-      fetchRawPmReadings({
+      fetchCompactPmReadings({
         table: "electric_pm_telemetry_minute",
         startTimestamp: minStart,
-        endTimestamp
+        endTimestamp,
+        sparklineSamples: 12
       }),
-      fetchRawPmReadings({
+      fetchCompactPmReadings({
         table: "electric_pm_telemetry",
         startTimestamp: hrStart,
-        endTimestamp
+        endTimestamp,
+        sparklineSamples: 12
       })
     ]);
 
@@ -221,6 +230,148 @@ pmHealthRouter.get("/pm-health/health", ...adminOnly, async (_req: Request, res:
   });
 });
 
+const LIVE_DB_FALLBACK_TTL_MS = 10_000;
+let liveDbFallbackCache: { data: Record<string, FullPmTelemetryRow>; cachedAt: number } | null = null;
+let liveDbFallbackInFlight: Promise<Record<string, FullPmTelemetryRow>> | null = null;
+
+function formatRecordStampWib(stamp: Date | string | null | undefined): string {
+  if (stamp instanceof Date && !Number.isNaN(stamp.getTime())) {
+    const wib = new Date(stamp.getTime() + 7 * 3600_000);
+    return wib.toISOString().slice(0, 19).replace("T", " ");
+  }
+  if (typeof stamp === "string" && stamp.trim()) {
+    return stamp.trim().slice(0, 19).replace("T", " ");
+  }
+  return formatWibNow();
+}
+
+function hasAnyNumericLiveValue(r: ElectricPmRecord): boolean {
+  const vals: Array<number | null | undefined> = [
+    r.active_energy,
+    r.active_power_total,
+    r.reactive_power_total,
+    r.apparent_power_total,
+    r.volt_ll,
+    r.volt_ab,
+    r.volt_bc,
+    r.volt_ca,
+    r.volt_ln,
+    r.volt_an,
+    r.current_a,
+    r.current_b,
+    r.current_c,
+    r.frequency,
+    r.power_factor
+  ];
+  return vals.some((v) => typeof v === "number" && Number.isFinite(v));
+}
+
+function mapLiveRecordToFullRow(r: ElectricPmRecord): FullPmTelemetryRow {
+  const toOptNum = (v: number | null | undefined): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+  return {
+    pm_id: String(r.pm_id || "").trim().toUpperCase(),
+    group_id: String(r.group_id || ""),
+    status: r.status === null || r.status === undefined ? null : Boolean(r.status),
+    t_stamp: formatRecordStampWib(r.t_stamp),
+    volt_ab: toOptNum(r.volt_ab),
+    volt_bc: toOptNum(r.volt_bc),
+    volt_ca: toOptNum(r.volt_ca),
+    volt_ll: toOptNum(r.volt_ll),
+    volt_an: toOptNum(r.volt_an),
+    volt_bn: toOptNum(r.volt_bn),
+    volt_cn: toOptNum(r.volt_cn),
+    volt_ln: toOptNum(r.volt_ln),
+    current_a: toOptNum(r.current_a),
+    current_b: toOptNum(r.current_b),
+    current_c: toOptNum(r.current_c),
+    frequency: toOptNum(r.frequency),
+    active_power_total: toOptNum(r.active_power_total),
+    reactive_power_total: toOptNum(r.reactive_power_total),
+    apparent_power_total: toOptNum(r.apparent_power_total),
+    power_factor: toOptNum(r.power_factor),
+    voltage_unbalance: toOptNum(r.voltage_unbalance),
+    current_unbalance: toOptNum(r.current_unbalance),
+    thd_volt_a: toOptNum(r.thd_volt_a),
+    thd_volt_b: toOptNum(r.thd_volt_b),
+    thd_volt_c: toOptNum(r.thd_volt_c),
+    thd_current_a: toOptNum(r.thd_current_a),
+    thd_current_b: toOptNum(r.thd_current_b),
+    thd_current_c: toOptNum(r.thd_current_c),
+    active_energy: toOptNum(r.active_energy)
+  };
+}
+
+async function getCachedDbFallbackAllPms(): Promise<Record<string, FullPmTelemetryRow>> {
+  const now = Date.now();
+  if (liveDbFallbackCache && now - liveDbFallbackCache.cachedAt < LIVE_DB_FALLBACK_TTL_MS) {
+    return liveDbFallbackCache.data;
+  }
+  if (!liveDbFallbackInFlight) {
+    liveDbFallbackInFlight = fetchLatestFullAllPms()
+      .then((data) => {
+        liveDbFallbackCache = { data, cachedAt: Date.now() };
+        return data;
+      })
+      .finally(() => {
+        liveDbFallbackInFlight = null;
+      });
+  }
+  return liveDbFallbackInFlight;
+}
+
+/**
+ * High-frequency (1-second) zero-conflict live endpoint telemetry for all Power Meters.
+ * Reads directly from the scheduler's in-memory 1-second Ignition endpoint snapshot (0 DB queries, 0 upstream HTTP conflicts).
+ * Falls back to a 10-second cached read-only PostgreSQL query only when live Ignition endpoints are unreachable.
+ */
+pmHealthRouter.get("/pm-health/live-telemetry", ...adminOnly, async (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  try {
+    const liveRecords = getLatestEwLiveRecords("all") || [];
+    const hasLiveNumeric = liveRecords.some(hasAnyNumericLiveValue);
+
+    if (hasLiveNumeric) {
+      const items: Record<string, FullPmTelemetryRow> = {};
+      for (const rec of liveRecords) {
+        const mapped = mapLiveRecordToFullRow(rec);
+        if (mapped.pm_id) {
+          items[mapped.pm_id] = mapped;
+        }
+      }
+      res.json({
+        ok: true,
+        source: "live_endpoint",
+        serverTimeWib: formatWibNow(),
+        timestampMs: Date.now(),
+        count: Object.keys(items).length,
+        items
+      });
+      return;
+    }
+
+    const fallbackItems = await getCachedDbFallbackAllPms();
+    res.json({
+      ok: true,
+      source: "db_fallback",
+      serverTimeWib: formatWibNow(),
+      timestampMs: Date.now(),
+      count: Object.keys(fallbackItems).length,
+      items: fallbackItems
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Gagal mengambil live telemetry power meter" });
+  }
+});
+
+const OVERVIEW_CACHE_TTL_MS = 12_000;
+const overviewCache = new Map<string, { payload: any; cachedAt: number }>();
+const overviewInFlight = new Map<string, Promise<any>>();
+
+function clearOverviewCache() {
+  overviewCache.clear();
+}
+
 pmHealthRouter.get("/pm-health/overview", ...adminOnly, async (req: Request, res: Response) => {
   ensurePollerStarted();
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -232,80 +383,115 @@ pmHealthRouter.get("/pm-health/overview", ...adminOnly, async (req: Request, res
     const startDate = typeof req.query.startDate === "string" ? req.query.startDate : undefined;
     const endDate = typeof req.query.endDate === "string" ? req.query.endDate : undefined;
 
-    let minStart: string;
-    let hrStart: string;
-    let endTimestamp: string;
-    let displayStart: string;
-
-    if (sinceReset && resetAt) {
-      endTimestamp = formatWibNow(60_000);
-      displayStart = resetAt;
-      minStart = shiftWibTimestamp(resetAt, -5 * 60_000);
-      hrStart = shiftWibTimestamp(resetAt, -2 * 3600_000);
-    } else {
-      const range = buildRangeTimestamps({ hours, startDate, endDate });
-      minStart = range.startTimestamp;
-      hrStart = range.startTimestamp;
-      displayStart = range.startTimestamp;
-      endTimestamp = range.endTimestamp;
+    const cacheKey = `${source}|${sinceReset}|${hours}|${startDate || ""}|${endDate || ""}|${resetAt || ""}`;
+    const cached = overviewCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < OVERVIEW_CACHE_TTL_MS) {
+      res.json(cached.payload);
+      return;
     }
 
-    const [minuteReadings, hourlyReadings, latestMinutePerPm, latestHourlyPerPm] = await Promise.all([
-      source === "electric_pm_telemetry"
-        ? Promise.resolve([])
-        : fetchRawPmReadings({ table: "electric_pm_telemetry_minute", startTimestamp: minStart, endTimestamp }),
-      source === "electric_pm_telemetry_minute"
-        ? Promise.resolve([])
-        : fetchRawPmReadings({ table: "electric_pm_telemetry", startTimestamp: hrStart, endTimestamp }),
-      source === "electric_pm_telemetry"
-        ? Promise.resolve([])
-        : fetchLatestReadingPerPm("electric_pm_telemetry_minute"),
-      source === "electric_pm_telemetry_minute"
-        ? Promise.resolve([])
-        : fetchLatestReadingPerPm("electric_pm_telemetry")
-    ]);
+    let pending = overviewInFlight.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        let minStart: string;
+        let hrStart: string;
+        let endTimestamp: string;
+        let displayStart: string;
 
-    const { pms, anomalies } = buildPmHealthOverview({
-      minuteReadings,
-      hourlyReadings,
-      latestMinutePerPm,
-      latestHourlyPerPm,
-      source,
-      minAnomalyTimestamp: sinceReset ? resetAt : null
-    });
+        if (sinceReset && resetAt) {
+          endTimestamp = formatWibNow(60_000);
+          displayStart = resetAt;
+          minStart = shiftWibTimestamp(resetAt, -5 * 60_000);
+          hrStart = shiftWibTimestamp(resetAt, -2 * 3600_000);
+        } else {
+          const range = buildRangeTimestamps({ hours, startDate, endDate });
+          minStart = range.startTimestamp;
+          hrStart = range.startTimestamp;
+          displayStart = range.startTimestamp;
+          endTimestamp = range.endTimestamp;
+        }
 
-    const newlyLogged = pmHealthStore.upsertAnomalies(anomalies, { respectResetAt: true });
-    const scannedAt = formatWibNow();
-    lastPollAt = scannedAt;
+        const [minuteReadings, hourlyReadings, latestMinutePerPm, latestHourlyPerPm] = await Promise.all([
+          source === "electric_pm_telemetry"
+            ? Promise.resolve([])
+            : fetchCompactPmReadings({
+                table: "electric_pm_telemetry_minute",
+                startTimestamp: minStart,
+                endTimestamp,
+                sparklineSamples: 36
+              }),
+          source === "electric_pm_telemetry_minute"
+            ? Promise.resolve([])
+            : fetchCompactPmReadings({
+                table: "electric_pm_telemetry",
+                startTimestamp: hrStart,
+                endTimestamp,
+                sparklineSamples: 36
+              }),
+          source === "electric_pm_telemetry"
+            ? Promise.resolve([])
+            : fetchLatestReadingPerPm("electric_pm_telemetry_minute"),
+          source === "electric_pm_telemetry_minute"
+            ? Promise.resolve([])
+            : fetchLatestReadingPerPm("electric_pm_telemetry")
+        ]);
 
-    const summary = {
-      totalPms: pms.length,
-      healthyCount: pms.filter((p) => p.healthStatus === "healthy").length,
-      criticalCount: pms.filter((p) => p.healthStatus === "critical").length,
-      warningCount: pms.filter((p) => p.healthStatus === "warning").length,
-      offlineCount: pms.filter((p) => p.healthStatus === "offline").length,
-      totalDropsInWindow: pms.reduce((acc, p) => acc + p.dropCount, 0),
-      totalAnomaliesInWindow: anomalies.length,
-      newlyLoggedCount: newlyLogged.length,
-      minuteRowsScanned: minuteReadings.length,
-      hourlyRowsScanned: hourlyReadings.length
-    };
+        const { pms, anomalies } = buildPmHealthOverview({
+          minuteReadings,
+          hourlyReadings,
+          latestMinutePerPm,
+          latestHourlyPerPm,
+          source,
+          minAnomalyTimestamp: sinceReset ? resetAt : null
+        });
 
-    res.json({
-      range: {
-        startTimestamp: displayStart,
-        endTimestamp,
-        hours,
-        source,
-        sinceReset,
-        resetAt
-      },
-      scannedAt,
-      summary,
-      pms,
-      newlyLogged: newlyLogged.slice(0, 10),
-      logStats: pmHealthStore.getStats()
-    });
+        const newlyLogged = pmHealthStore.upsertAnomalies(anomalies, { respectResetAt: true });
+        const scannedAt = formatWibNow();
+        lastPollAt = scannedAt;
+
+        const summary = {
+          totalPms: pms.length,
+          healthyCount: pms.filter((p) => p.healthStatus === "healthy").length,
+          criticalCount: pms.filter((p) => p.healthStatus === "critical").length,
+          warningCount: pms.filter((p) => p.healthStatus === "warning").length,
+          offlineCount: pms.filter((p) => p.healthStatus === "offline").length,
+          totalDropsInWindow: pms.reduce((acc, p) => acc + p.dropCount, 0),
+          totalAnomaliesInWindow: anomalies.length,
+          newlyLoggedCount: newlyLogged.length,
+          minuteRowsScanned: minuteReadings.length,
+          hourlyRowsScanned: hourlyReadings.length
+        };
+
+        const payload = {
+          range: {
+            startTimestamp: displayStart,
+            endTimestamp,
+            hours,
+            source,
+            sinceReset,
+            resetAt
+          },
+          scannedAt,
+          summary,
+          pms,
+          newlyLogged: newlyLogged.slice(0, 10),
+          logStats: pmHealthStore.getStats()
+        };
+
+        overviewCache.set(cacheKey, { payload, cachedAt: Date.now() });
+        if (overviewCache.size > 16) {
+          const oldestKey = overviewCache.keys().next().value;
+          if (oldestKey) overviewCache.delete(oldestKey);
+        }
+        return payload;
+      })().finally(() => {
+        overviewInFlight.delete(cacheKey);
+      });
+      overviewInFlight.set(cacheKey, pending);
+    }
+
+    const resultPayload = await pending;
+    res.json(resultPayload);
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Gagal memuat data kesehatan power meter" });
   }
@@ -461,13 +647,18 @@ pmHealthRouter.post("/pm-health/scan", ...adminOnly, async (req: Request, res: R
     }
     const pmId = typeof body.pmId === "string" && body.pmId && body.pmId !== "all" ? body.pmId : undefined;
 
+    const fetchScanRows = (table: SourceTable, startTimestamp: string) =>
+      pmId
+        ? fetchRawPmReadings({ table, startTimestamp, endTimestamp, pmId })
+        : fetchCompactPmReadings({ table, startTimestamp, endTimestamp, sparklineSamples: 16 });
+
     const [minuteRows, hourlyRows] = await Promise.all([
       source === "electric_pm_telemetry"
         ? Promise.resolve([])
-        : fetchRawPmReadings({ table: "electric_pm_telemetry_minute", startTimestamp: minStart, endTimestamp, pmId }),
+        : fetchScanRows("electric_pm_telemetry_minute", minStart),
       source === "electric_pm_telemetry_minute"
         ? Promise.resolve([])
-        : fetchRawPmReadings({ table: "electric_pm_telemetry", startTimestamp: hrStart, endTimestamp, pmId })
+        : fetchScanRows("electric_pm_telemetry", hrStart)
     ]);
 
     const detectedAtIso = new Date().toISOString();
@@ -506,6 +697,7 @@ pmHealthRouter.post("/pm-health/scan", ...adminOnly, async (req: Request, res: R
       });
     }
 
+    clearOverviewCache();
     res.json({
       ok: true,
       scannedAt: lastPollAt,
@@ -525,6 +717,7 @@ pmHealthRouter.post("/pm-health/scan", ...adminOnly, async (req: Request, res: R
 pmHealthRouter.post("/pm-health/monitor/reset-baseline", ...adminOnly, (_req: Request, res: Response) => {
   const nowWib = formatWibNow();
   const { clearedCount, resetAt } = pmHealthStore.resetBaseline(nowWib);
+  clearOverviewCache();
   const stats = pmHealthStore.getStats();
   broadcastSse("baseline_reset", { resetAt, clearedCount, stats });
   res.json({ ok: true, resetAt, clearedCount, stats });
@@ -532,6 +725,7 @@ pmHealthRouter.post("/pm-health/monitor/reset-baseline", ...adminOnly, (_req: Re
 
 pmHealthRouter.delete("/pm-health/monitor/reset-baseline", ...adminOnly, (_req: Request, res: Response) => {
   pmHealthStore.clearResetBaseline();
+  clearOverviewCache();
   const stats = pmHealthStore.getStats();
   broadcastSse("baseline_reset", { resetAt: null, clearedCount: 0, stats });
   res.json({ ok: true, resetAt: null, stats });

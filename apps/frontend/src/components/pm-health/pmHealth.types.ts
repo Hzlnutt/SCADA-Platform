@@ -11,6 +11,48 @@ export type AnomalyType =
 
 export type AnomalySeverity = "critical" | "warning";
 export type HealthStatus = "healthy" | "warning" | "critical" | "offline";
+export type SimplePmStatus = "normal" | "bermasalah";
+
+export interface LivePmTelemetryItem {
+  pm_id: string;
+  group_id: string;
+  status: boolean | null;
+  t_stamp: string;
+  volt_ab: number | null;
+  volt_bc: number | null;
+  volt_ca: number | null;
+  volt_ll: number | null;
+  volt_an: number | null;
+  volt_bn: number | null;
+  volt_cn: number | null;
+  volt_ln: number | null;
+  current_a: number | null;
+  current_b: number | null;
+  current_c: number | null;
+  frequency: number | null;
+  active_power_total: number | null;
+  reactive_power_total: number | null;
+  apparent_power_total: number | null;
+  power_factor: number | null;
+  voltage_unbalance: number | null;
+  current_unbalance: number | null;
+  thd_volt_a: number | null;
+  thd_volt_b: number | null;
+  thd_volt_c: number | null;
+  thd_current_a: number | null;
+  thd_current_b: number | null;
+  thd_current_c: number | null;
+  active_energy: number | null;
+}
+
+export interface LiveTelemetryResponse {
+  ok: boolean;
+  source: "live_endpoint" | "db_fallback";
+  serverTimeWib: string;
+  timestampMs: number;
+  count: number;
+  items: Record<string, LivePmTelemetryItem>;
+}
 
 export interface AnomalyEvent {
   id: string;

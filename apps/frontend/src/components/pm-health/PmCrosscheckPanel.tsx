@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { buildApiUrl, deleteJson, getJson, patchJson, postJson, putJson } from "../../services/api.client";
 import { getAccessToken } from "../../store/auth.store";
 import type {
@@ -2051,13 +2052,14 @@ export function PmCrosscheckPanel({
       </div>
 
       {/* IMAGE LIGHTBOX & EXTRACTED PARAMS MODAL */}
-      {lightboxImage && (
+      {lightboxImage && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6"
+          className="fixed inset-0 z-[95] m-0 flex items-center justify-center p-3 sm:p-6 bg-slate-900/20 dark:bg-slate-950/55 backdrop-blur-md"
+          style={{ margin: 0, WebkitBackdropFilter: "blur(10px)", backdropFilter: "blur(10px)" }}
           onClick={() => setLightboxImage(null)}
         >
           <div
-            className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl"
+            className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="sticky top-0 z-10 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur flex flex-wrap items-center justify-between gap-2">
@@ -2135,17 +2137,19 @@ export function PmCrosscheckPanel({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* GEMINI AI API KEY SETTINGS MODAL */}
-      {aiModalOpen && (
+      {aiModalOpen && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-3 sm:p-6"
+          className="fixed inset-0 z-[95] m-0 flex items-center justify-center p-3 sm:p-6 bg-slate-900/20 dark:bg-slate-950/55 backdrop-blur-md"
+          style={{ margin: 0, WebkitBackdropFilter: "blur(10px)", backdropFilter: "blur(10px)" }}
           onClick={() => setAiModalOpen(false)}
         >
           <div
-            className="relative w-[480px] max-w-full max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4"
+            className="relative w-[480px] max-w-full max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -2274,7 +2278,8 @@ export function PmCrosscheckPanel({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </section>
   );

@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../charts/chartjs";
 import { getJson } from "../../services/api.client";
 import type {
   AnnotatedReading,
+  LivePmTelemetryItem,
   PmChecklistItem,
   PmChecklistPatch,
   PmSeriesResponse,
+  SimplePmStatus,
   SourceTable
 } from "./pmHealth.types";
 import {
@@ -18,6 +21,7 @@ import {
   getLocalTodayIso,
   sourceTableShort
 } from "./pmHealth.utils";
+import { PmLiveParametersPanel } from "./PmLiveParametersPanel";
 
 interface PmHealthDetailModalProps {
   pmId: string | null;
@@ -25,6 +29,9 @@ interface PmHealthDetailModalProps {
   initialSinceReset?: boolean;
   resetAt?: string | null;
   isDark: boolean;
+  liveItem?: LivePmTelemetryItem | null;
+  liveSource?: "live_endpoint" | "db_fallback" | null;
+  pmSimpleStatus?: SimplePmStatus;
   checklist?: PmChecklistItem;
   checklistSaving?: boolean;
   checklistUnlocked?: boolean;
@@ -42,6 +49,9 @@ export function PmHealthDetailModal({
   initialSinceReset = false,
   resetAt = null,
   isDark,
+  liveItem = null,
+  liveSource = "live_endpoint",
+  pmSimpleStatus = "normal",
   checklist,
   checklistSaving = false,
   checklistUnlocked = false,
@@ -75,14 +85,17 @@ export function PmHealthDetailModal({
     setRangeMode(initialSinceReset && resetAt ? "since_reset" : "preset");
   }, [initialHours, initialSinceReset, resetAt, pmId]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!pmId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pmId, onClose]);
+  }, [pmId]);
 
   const fetchSeries = async (silent = false) => {
     if (!pmId) return;
@@ -168,11 +181,7 @@ export function PmHealthDetailModal({
     const values = chartPoints.map((p) => p.active_energy);
     const pointRadii = chartPoints.map((p) => (p.anomaly_type ? 6 : chartPoints.length <= 90 ? 2.5 : 0));
     const pointColors = chartPoints.map((p) =>
-      p.anomaly_severity === "critical"
-        ? "#e11d48"
-        : p.anomaly_severity === "warning"
-        ? "#f59e0b"
-        : "#0ea5e9"
+      p.anomaly_severity === "critical" ? "#e11d48" : "#0ea5e9"
     );
 
     return {
@@ -266,18 +275,19 @@ export function PmHealthDetailModal({
     [chartPoints, isDark]
   );
 
-  if (!pmId) return null;
+  if (!pmId || typeof document === "undefined") return null;
 
   const tableAnomalies = (payload?.anomalies || []).filter((a) => a.sourceTable === activeTable);
   const recentRows = [...activeSeries].reverse().slice(0, 120);
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-6"
+      className="fixed inset-0 z-[90] m-0 flex items-center justify-center p-3 sm:p-6 bg-slate-900/20 dark:bg-slate-950/50 backdrop-blur-md"
+      style={{ margin: 0, WebkitBackdropFilter: "blur(10px)", backdropFilter: "blur(10px)" }}
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-5xl max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col"
+        className="relative w-full max-w-5xl max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -429,6 +439,15 @@ export function PmHealthDetailModal({
               {error}
             </div>
           )}
+
+          {/* Live 1-Second All-25-Parameter Endpoint Monitor */}
+          <PmLiveParametersPanel
+            pmId={payload?.pm.pmId || pmId}
+            pmName={payload?.pm.name}
+            liveItem={liveItem}
+            status={pmSimpleStatus}
+            liveSource={liveSource}
+          />
 
           {/* Quick Verification Checklist Strip */}
           {onUpdateChecklist && checklist && (
@@ -617,11 +636,7 @@ export function PmHealthDetailModal({
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-600" />
-                  Titik Turun / Naik-Turun
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                  Lonjakan / Stuck
+                  Bermasalah (Naik-Turun)
                 </span>
               </div>
             </div>
@@ -779,6 +794,7 @@ export function PmHealthDetailModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

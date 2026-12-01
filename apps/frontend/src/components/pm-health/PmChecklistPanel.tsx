@@ -12,7 +12,8 @@ import {
   getChecklistProgress,
   getEmptyChecklistItem,
   getLocalTodayIso,
-  healthStatusMeta
+  healthStatusMeta,
+  resolveSimplePmStatus
 } from "./pmHealth.utils";
 
 type ChecklistFilter =
@@ -302,11 +303,11 @@ export function PmChecklistPanel({
       if (checklistFilter === "missing_lcd" && row.checklist.panelLcdChecked) return false;
 
       if (healthFilter === "problem") {
-        if (row.healthStatus !== "critical" && row.healthStatus !== "warning" && row.healthStatus !== "offline") {
+        if (resolveSimplePmStatus(row.healthStatus) !== "bermasalah") {
           return false;
         }
       } else if (healthFilter === "healthy") {
-        if (row.healthStatus !== "healthy") return false;
+        if (resolveSimplePmStatus(row.healthStatus) !== "normal") return false;
       }
 
       if (tokens.length > 0) {
@@ -318,11 +319,8 @@ export function PmChecklistPanel({
     });
 
     const healthRank = (status: HealthStatus | null) => {
-      if (status === "critical") return 0;
-      if (status === "warning") return 1;
-      if (status === "offline") return 2;
-      if (status === "healthy") return 3;
-      return 4;
+      if (status === null) return 2;
+      return resolveSimplePmStatus(status) === "bermasalah" ? 0 : 1;
     };
 
     return [...list].sort((a, b) => {
@@ -648,8 +646,8 @@ export function PmChecklistPanel({
               className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200"
             >
               <option value="all">Semua Kondisi PM</option>
-              <option value="problem">Bermasalah / Offline</option>
-              <option value="healthy">Sehat Saja</option>
+              <option value="problem">Bermasalah Saja</option>
+              <option value="healthy">Normal Saja</option>
             </select>
 
             <select

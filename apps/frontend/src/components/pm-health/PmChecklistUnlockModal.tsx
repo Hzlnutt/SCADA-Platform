@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { postJson } from "../../services/api.client";
 
 interface PmChecklistUnlockModalProps {
@@ -37,24 +38,38 @@ export function PmChecklistUnlockModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+
+  // Reset form fields ONLY when the modal transitions from closed -> open.
+  // Never depend on `onClose` or `submitting` so parent polling/re-renders never wipe typed password.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setPassword("");
+      setShowPassword(false);
+      setError(null);
+      setSubmitting(false);
+    }
+    wasOpenRef.current = open;
+  }, [open]);
+
+  // Escape key closes modal safely without re-subscribing or resetting inputs
   useEffect(() => {
     if (!open) return;
-    setPassword("");
-    setShowPassword(false);
-    setError(null);
-    setSubmitting(false);
-
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) {
+      if (e.key === "Escape" && !submittingRef.current) {
         e.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose, submitting]);
+  }, [open]);
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,15 +102,16 @@ export function PmChecklistUnlockModal({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-6"
+      className="fixed inset-0 z-[100] m-0 flex items-center justify-center p-3 sm:p-6 bg-slate-900/20 dark:bg-slate-950/50 backdrop-blur-md"
+      style={{ margin: 0, WebkitBackdropFilter: "blur(10px)", backdropFilter: "blur(10px)" }}
       onClick={() => {
         if (!submitting) onClose();
       }}
     >
       <div
-        className="relative w-[430px] max-w-full max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xl space-y-4"
+        className="relative w-[430px] max-w-full max-h-[90vh] overflow-y-auto scrollbar-thin rounded-2xl border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 p-5 sm:p-6 shadow-2xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -247,6 +263,7 @@ export function PmChecklistUnlockModal({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -57,8 +57,8 @@ export const getAudioBuffer = async (path: string): Promise<ArrayBuffer | null> 
   }
 };
 
-export const getJson = async <T>(path: string) => {
-  return request(path) as Promise<T>;
+export const getJson = async <T>(path: string, options?: RequestInit) => {
+  return request(path, options) as Promise<T>;
 };
 
 export const postJson = async <T>(path: string, body: unknown) => {

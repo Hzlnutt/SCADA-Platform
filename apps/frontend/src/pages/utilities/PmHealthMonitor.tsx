@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { useAuthStore, getAccessToken } from "../../store/auth.store";
 import { useSystemStore } from "../../store/system.store";
@@ -10,12 +10,15 @@ import type {
   ChecklistResponse,
   CrosscheckSummariesResponse,
   HealthResponse,
-  HealthStatus,
+  LivePmTelemetryItem,
+  LiveTelemetryResponse,
   OverviewResponse,
   PmCatalogMeta,
   PmChecklistItem,
   PmChecklistPatch,
   PmCrosscheckSummaryItem,
+  PmHealthSummary,
+  SimplePmStatus,
   SourceTable
 } from "../../components/pm-health/pmHealth.types";
 import {
@@ -26,20 +29,27 @@ import {
   getDaysAgoIso,
   getEmptyChecklistItem,
   getLocalTodayIso,
-  healthStatusMeta,
-  playPmAnomalyChime,
+  resolveSimplePmStatus,
+  simpleStatusMeta,
   sourceTableShort
 } from "../../components/pm-health/pmHealth.utils";
 import { PmMiniSparkline } from "../../components/pm-health/PmMiniSparkline";
 import { PmHealthDetailModal } from "../../components/pm-health/PmHealthDetailModal";
-import { PmAnomalyToastStack } from "../../components/pm-health/PmAnomalyToastStack";
 import { PmChecklistPanel } from "../../components/pm-health/PmChecklistPanel";
 import { PmChecklistUnlockModal } from "../../components/pm-health/PmChecklistUnlockModal";
 import { PmCrosscheckPanel } from "../../components/pm-health/PmCrosscheckPanel";
+import { PmLiveParametersPanel } from "../../components/pm-health/PmLiveParametersPanel";
 
 type MainTab = "overview" | "checklist" | "crosscheck" | "logs" | "audit";
+type MonitorViewMode = "table" | "cards";
 
 const AUTO_REFRESH_MS = 15_000;
+const LIVE_POLL_INTERVAL_MS = 1_000;
+
+function formatVoltCompact(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return fmtNumber(val, Math.abs(val) < 100 ? 2 : 1);
+}
 
 function formatUnlockCountdown(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -73,64 +83,46 @@ export default function PmHealthMonitor() {
   const theme = useSystemStore((s) => s.theme);
   const isDark = theme === "dark";
 
-  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+  const [livePollingEnabled, setLivePollingEnabled] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
-    return localStorage.getItem("scada_pm_health_popups") !== "off";
-  });
-  const notificationsEnabledRef = useRef(notificationsEnabled);
-  notificationsEnabledRef.current = notificationsEnabled;
-
-  useEffect(() => {
-    localStorage.setItem("scada_pm_health_popups", notificationsEnabled ? "on" : "off");
-    if (!notificationsEnabled) {
-      setToasts([]);
-    }
-  }, [notificationsEnabled]);
-
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    return localStorage.getItem("scada_pm_health_sound") !== "off";
-  });
-  const soundEnabledRef = useRef(soundEnabled);
-  soundEnabledRef.current = soundEnabled;
-
-  useEffect(() => {
-    localStorage.setItem("scada_pm_health_sound", soundEnabled ? "on" : "off");
-  }, [soundEnabled]);
-
-  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    return localStorage.getItem("scada_pm_health_autorefresh") !== "off";
+    return localStorage.getItem("scada_pm_live_polling") !== "off";
   });
 
   useEffect(() => {
-    localStorage.setItem("scada_pm_health_autorefresh", autoRefreshEnabled ? "on" : "off");
-  }, [autoRefreshEnabled]);
+    localStorage.setItem("scada_pm_live_polling", livePollingEnabled ? "on" : "off");
+  }, [livePollingEnabled]);
 
   // Global monitoring state
   const [activeTab, setActiveTab] = useState<MainTab>("overview");
+  const [viewMode, setViewMode] = useState<MonitorViewMode>("table");
+  const [expandedPmIds, setExpandedPmIds] = useState<Record<string, boolean>>({});
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
 
+  // Conflict-free 1-second live endpoint telemetry (all 25 parameters per PM)
+  const [liveTelemetryMap, setLiveTelemetryMap] = useState<Record<string, LivePmTelemetryItem>>({});
+  const [liveSource, setLiveSource] = useState<"live_endpoint" | "db_fallback" | null>(null);
+  const [liveLastTickWib, setLiveLastTickWib] = useState<string | null>(null);
+
   // Baseline "Pantau Mulai Sekarang" state
   const [resetAt, setResetAt] = useState<string | null>(null);
   const [windowMode, setWindowMode] = useState<"since_reset" | "hours">("hours");
   const [resettingBaseline, setResettingBaseline] = useState(false);
+  const [healthHydrated, setHealthHydrated] = useState(false);
   const initialHydratedRef = useRef(false);
 
-  // Overview filter state
+  // Overview filter state (strictly 2 statuses: normal & bermasalah)
   const [windowHours, setWindowHours] = useState<number>(24);
   const [sourceFilter, setSourceFilter] = useState<"both" | SourceTable>("both");
-  const [statusFilter, setStatusFilter] = useState<"all" | HealthStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | SimplePmStatus>("all");
   const [factoryFilter, setFactoryFilter] = useState<string>("all");
   const [pmSearch, setPmSearch] = useState<string>("");
 
   // Logs tab state
   const [logs, setLogs] = useState<AnomalyEvent[]>([]);
   const [logsTotal, setLogsTotal] = useState(0);
-  const [unreadCount, setUnreadCount] = useState(0);
   const [unackedCount, setUnackedCount] = useState(0);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logSearch, setLogSearch] = useState("");
@@ -232,12 +224,31 @@ export default function PmHealthMonitor() {
     setUnlockModalOpen(true);
   }, []);
 
+  const handleCloseUnlockModal = useCallback(() => {
+    setUnlockModalOpen(false);
+  }, []);
+
+  const handleUnlockedChecklist = useCallback(
+    ({ unlockToken, expiresAt }: { unlockToken: string; expiresAt: number }) => {
+      setChecklistUnlockToken(unlockToken);
+      setChecklistUnlockExpiresAt(expiresAt);
+      setUnlockModalOpen(false);
+      setChecklistError(null);
+    },
+    []
+  );
+
+  const handleCloseDetailModal = useCallback(() => {
+    setSelectedPmId(null);
+  }, []);
+
+  const toggleExpandPm = useCallback((pmId: string) => {
+    const key = pmId.toUpperCase();
+    setExpandedPmIds((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
   const checklistRemainingLabel = isChecklistUnlocked ? formatUnlockCountdown(unlockRemainingSec) : null;
 
-  // Live notifications & UI popovers
-  const [toasts, setToasts] = useState<AnomalyEvent[]>([]);
-  const [bellOpen, setBellOpen] = useState(false);
-  const bellRef = useRef<HTMLDivElement | null>(null);
   const [selectedPmId, setSelectedPmId] = useState<string | null>(null);
   const [manualScanning, setManualScanning] = useState(false);
 
@@ -268,7 +279,6 @@ export default function PmHealthMonitor() {
     try {
       const json = await getJson<HealthResponse>("/pm-health/health");
       setHealth(json);
-      setUnreadCount(json.logs.unreadCount);
       setUnackedCount(json.logs.unacknowledgedCount);
       const serverResetAt = json.logs.resetAt ?? json.monitor.resetAt ?? null;
       setResetAt(serverResetAt);
@@ -280,6 +290,8 @@ export default function PmHealthMonitor() {
       }
     } catch {
       // ignore transient error
+    } finally {
+      setHealthHydrated(true);
     }
   }, [isAdmin]);
 
@@ -302,25 +314,11 @@ export default function PmHealthMonitor() {
         const json = await getJson<OverviewResponse>(`/pm-health/overview?${qs.toString()}`);
         setOverview(json);
         setOverviewError(null);
-        setUnreadCount(json.logStats.unreadCount);
         setUnackedCount(json.logStats.unacknowledgedCount);
         setResetAt(json.logStats.resetAt ?? null);
-
-        // Surface live anomaly notifications even if reverse proxy buffers/drops SSE
-        if (silent && notificationsEnabledRef.current && Array.isArray(json.newlyLogged) && json.newlyLogged.length > 0) {
-          const incoming = json.newlyLogged;
-          setToasts((prev) => {
-            const seen = new Set(prev.map((p) => p.id));
-            const unique = incoming.filter((i) => !seen.has(i.id));
-            return unique.length > 0 ? [...unique, ...prev].slice(0, 6) : prev;
-          });
-          if (soundEnabledRef.current) {
-            playPmAnomalyChime();
-          }
-        }
       } catch (err: any) {
         if (!silent) {
-          setOverviewError(err?.message || "Gagal memuat data kesehatan Power Meter");
+          setOverviewError(parseChecklistApiError(err).message || "Gagal memuat data Power Meter");
         }
       } finally {
         if (!silent) {
@@ -355,7 +353,6 @@ export default function PmHealthMonitor() {
         }>(`/pm-health/logs?${qs.toString()}`);
         setLogs(json.logs || []);
         setLogsTotal(json.total || 0);
-        setUnreadCount(json.unreadCount || 0);
         setUnackedCount(json.unacknowledgedCount || 0);
         if ("resetAt" in json) {
           setResetAt(json.resetAt ?? null);
@@ -385,9 +382,9 @@ export default function PmHealthMonitor() {
   }, [isAdmin, fetchHealth]);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!isAdmin || !healthHydrated) return;
     void fetchOverview();
-  }, [isAdmin, fetchOverview]);
+  }, [isAdmin, healthHydrated, fetchOverview]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -412,9 +409,82 @@ export default function PmHealthMonitor() {
     void fetchCrosscheckSummaries();
   }, [isAdmin, fetchChecklist, fetchCrosscheckSummaries]);
 
-  // Guaranteed real-time auto-refresh every 15s (works even behind buffering reverse proxies / Nginx)
+  // Stable, conflict-free 1-second sequential poller for ALL 25 live endpoint parameters per PM.
+  // Uses recursive setTimeout + AbortController + single-flight execution so requests NEVER overlap.
   useEffect(() => {
-    if (!isAdmin || !autoRefreshEnabled) return;
+    if (!isAdmin) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let activeController: AbortController | null = null;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled || !livePollingEnabled) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void pollOnce();
+      }, delayMs);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      if (document.visibilityState !== "visible") {
+        scheduleNext(LIVE_POLL_INTERVAL_MS);
+        return;
+      }
+
+      const startedAt = performance.now();
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const json = await getJson<LiveTelemetryResponse>("/pm-health/live-telemetry", {
+          signal: controller.signal,
+          cache: "no-store"
+        });
+        if (!cancelled && json?.ok && json.items) {
+          setLiveTelemetryMap(json.items);
+          setLiveSource(json.source);
+          setLiveLastTickWib(json.serverTimeWib || null);
+        }
+      } catch {
+        // Ignore transient network errors or aborts; next cycle retries cleanly
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        const elapsed = performance.now() - startedAt;
+        const nextDelay = Math.max(250, LIVE_POLL_INTERVAL_MS - elapsed);
+        scheduleNext(nextDelay);
+      }
+    };
+
+    // Always run an initial fetch immediately so live values appear right away,
+    // then continue at a steady 1-second rhythm when livePollingEnabled is true.
+    void pollOnce();
+
+    const onVisibilityChange = () => {
+      if (!cancelled && livePollingEnabled && document.visibilityState === "visible" && !activeController) {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        void pollOnce();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (activeController) activeController.abort();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isAdmin, livePollingEnabled]);
+
+  // Background anomaly & overview sync every 15s (decoupled from 1s live parameter polling)
+  useEffect(() => {
+    if (!isAdmin || !livePollingEnabled) return;
 
     const runAutoRefresh = async () => {
       if (document.visibilityState !== "visible") return;
@@ -450,9 +520,9 @@ export default function PmHealthMonitor() {
       document.removeEventListener("visibilitychange", onVisibilityOrFocus);
       window.removeEventListener("focus", onVisibilityOrFocus);
     };
-  }, [isAdmin, autoRefreshEnabled]);
+  }, [isAdmin, livePollingEnabled]);
 
-  // Authenticated SSE stream for instant anomaly push notifications & live checklist/baseline sync
+  // Authenticated SSE stream for silent checklist, crosscheck, and baseline sync (no popup notifications)
   useEffect(() => {
     if (!isAdmin) return;
     const token = getAccessToken();
@@ -464,19 +534,7 @@ export default function PmHealthMonitor() {
     const onAnomaly = (event: MessageEvent) => {
       try {
         const data = JSON.parse(event.data);
-        const incoming: AnomalyEvent[] = Array.isArray(data.anomalies) ? data.anomalies : [];
-        if (incoming.length > 0 && notificationsEnabledRef.current) {
-          setToasts((prev) => {
-            const seen = new Set(prev.map((p) => p.id));
-            const unique = incoming.filter((i) => !seen.has(i.id));
-            return [...unique, ...prev].slice(0, 6);
-          });
-          if (soundEnabledRef.current) {
-            playPmAnomalyChime();
-          }
-        }
         if (data.stats) {
-          setUnreadCount(data.stats.unreadCount ?? 0);
           setUnackedCount(data.stats.unacknowledgedCount ?? 0);
           if ("resetAt" in data.stats) setResetAt(data.stats.resetAt ?? null);
         }
@@ -491,7 +549,6 @@ export default function PmHealthMonitor() {
       try {
         const data = JSON.parse(event.data);
         if (data.stats) {
-          setUnreadCount(data.stats.unreadCount ?? 0);
           setUnackedCount(data.stats.unacknowledgedCount ?? 0);
           if ("resetAt" in data.stats) setResetAt(data.stats.resetAt ?? null);
         }
@@ -507,7 +564,6 @@ export default function PmHealthMonitor() {
         const data = JSON.parse(event.data);
         const nextResetAt: string | null = data.resetAt ?? null;
         setResetAt(nextResetAt);
-        setToasts([]);
         setWindowMode(nextResetAt ? "since_reset" : "hours");
         void fetchHealthRef.current();
         void fetchOverviewRef.current(nextResetAt ? "since_reset" : "hours", { silent: true });
@@ -570,17 +626,6 @@ export default function PmHealthMonitor() {
     };
   }, [isAdmin]);
 
-  useEffect(() => {
-    if (!bellOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
-        setBellOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [bellOpen]);
-
   const handleManualScanNow = async () => {
     setManualScanning(true);
     try {
@@ -598,8 +643,8 @@ export default function PmHealthMonitor() {
 
   const handleResetBaselineNow = async () => {
     const confirmed = window.confirm(
-      "Reset seluruh log lokal PM Health dan mulai pemantauan bersih mulai DARI SEKARANG ke depan?\n\n" +
-        "• Anomali lama sebelum jam ini tidak akan masuk lagi ke log maupun memicu notifikasi.\n" +
+      "Reset seluruh log lokal Power Meter Monitoring dan mulai pemantauan bersih mulai DARI SEKARANG ke depan?\n\n" +
+        "• Anomali lama sebelum jam ini tidak akan masuk lagi ke log.\n" +
         "• Database SCADA 100% aman (read-only, tidak berubah sama sekali)."
     );
     if (!confirmed) return;
@@ -609,7 +654,6 @@ export default function PmHealthMonitor() {
       const json = await postJson<{ resetAt: string | null }>("/pm-health/monitor/reset-baseline", {});
       setResetAt(json.resetAt ?? null);
       setWindowMode("since_reset");
-      setToasts([]);
       setStatusFilter("all");
       await Promise.all([fetchHealth(), fetchOverview("since_reset"), fetchLogs()]);
     } finally {
@@ -660,12 +704,6 @@ export default function PmHealthMonitor() {
 
   const handleAckAll = async () => {
     await postJson("/pm-health/logs/ack-all", {});
-    await fetchLogs();
-  };
-
-  const handleMarkAllRead = async () => {
-    await postJson("/pm-health/logs/read-all", {});
-    setUnreadCount(0);
     await fetchLogs();
   };
 
@@ -842,8 +880,125 @@ export default function PmHealthMonitor() {
     URL.revokeObjectURL(url);
   };
 
+  // Merge overview DB summaries with catalog & live 1-second endpoint telemetry so ALL 59 PMs
+  // render immediately with live 25-parameter telemetry even while DB history is loading.
+  const mergedPms: PmHealthSummary[] = useMemo(() => {
+    const byId = new Map<string, PmHealthSummary>();
+
+    for (const c of checklistCatalog) {
+      const id = c.pmId.toUpperCase();
+      const live = liveTelemetryMap[id];
+      const isLiveOffline = live?.status === false;
+      byId.set(id, {
+        pmId: id,
+        pmName: c.name,
+        factory: c.factory,
+        area: c.area,
+        groupId: c.groupId,
+        healthStatus: isLiveOffline ? "offline" : "healthy",
+        statusReason: isLiveOffline ? "Koneksi endpoint offline" : "Normal",
+        latestSource: null,
+        lastTimestamp: live?.t_stamp || null,
+        staleMinutes: null,
+        isOnline: !isLiveOffline,
+        latestEnergy: live?.active_energy ?? null,
+        latestPowerKw: live?.active_power_total ?? null,
+        latestVoltLl: live?.volt_ll ?? null,
+        latestPowerFactor: live?.power_factor ?? null,
+        minEnergy: null,
+        maxEnergy: null,
+        netDeltaEnergy: null,
+        sampleCountMinute: 0,
+        sampleCountHourly: 0,
+        dropCount: 0,
+        reboundCount: 0,
+        fluctuationCount: 0,
+        spikeCount: 0,
+        stuckCount: 0,
+        totalAnomalies: 0,
+        lastAnomalyAt: null,
+        lastAnomalyType: null,
+        lastAnomalyDelta: null,
+        sparkline: []
+      });
+    }
+
+    for (const pm of overview?.pms || []) {
+      byId.set(pm.pmId.toUpperCase(), pm);
+    }
+
+    for (const [rawId, live] of Object.entries(liveTelemetryMap)) {
+      const id = rawId.toUpperCase();
+      if (!byId.has(id)) {
+        const grp = (live.group_id || "").toLowerCase();
+        const factory = grp === "ew21" ? "Factory 1" : grp === "ew22" || grp === "ew23" ? "Factory 2" : "Lainnya";
+        byId.set(id, {
+          pmId: id,
+          pmName: id,
+          factory,
+          area: "Power Meter",
+          groupId: live.group_id || "-",
+          healthStatus: live.status === false ? "offline" : "healthy",
+          statusReason: live.status === false ? "Koneksi endpoint offline" : "Normal",
+          latestSource: null,
+          lastTimestamp: live.t_stamp || null,
+          staleMinutes: null,
+          isOnline: live.status !== false,
+          latestEnergy: live.active_energy,
+          latestPowerKw: live.active_power_total,
+          latestVoltLl: live.volt_ll,
+          latestPowerFactor: live.power_factor,
+          minEnergy: null,
+          maxEnergy: null,
+          netDeltaEnergy: null,
+          sampleCountMinute: 0,
+          sampleCountHourly: 0,
+          dropCount: 0,
+          reboundCount: 0,
+          fluctuationCount: 0,
+          spikeCount: 0,
+          stuckCount: 0,
+          totalAnomalies: 0,
+          lastAnomalyAt: null,
+          lastAnomalyType: null,
+          lastAnomalyDelta: null,
+          sparkline: []
+        });
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => {
+      const sa = resolveSimplePmStatus(a.healthStatus, liveTelemetryMap[a.pmId.toUpperCase()]);
+      const sb = resolveSimplePmStatus(b.healthStatus, liveTelemetryMap[b.pmId.toUpperCase()]);
+      if (sa !== sb) return sa === "bermasalah" ? -1 : 1;
+      return a.pmId.localeCompare(b.pmId);
+    });
+  }, [overview?.pms, checklistCatalog, liveTelemetryMap]);
+
+  const pmStatusStats = useMemo(() => {
+    let normalCount = 0;
+    let bermasalahCount = 0;
+    let liveActiveCount = 0;
+    for (const pm of mergedPms) {
+      const liveItem = liveTelemetryMap[pm.pmId.toUpperCase()];
+      if (liveItem && liveItem.status !== false) {
+        liveActiveCount++;
+      }
+      if (resolveSimplePmStatus(pm.healthStatus, liveItem) === "bermasalah") {
+        bermasalahCount++;
+      } else {
+        normalCount++;
+      }
+    }
+    return {
+      totalPms: mergedPms.length,
+      normalCount,
+      bermasalahCount,
+      liveActiveCount
+    };
+  }, [mergedPms, liveTelemetryMap]);
+
   const filteredPms = useMemo(() => {
-    const list = overview?.pms || [];
     const tokens = pmSearch
       .trim()
       .toLowerCase()
@@ -851,25 +1006,27 @@ export default function PmHealthMonitor() {
       .split(/\s+/)
       .filter(Boolean);
 
-    return list.filter((pm) => {
-      if (statusFilter !== "all" && pm.healthStatus !== statusFilter) return false;
+    return mergedPms.filter((pm) => {
+      const liveItem = liveTelemetryMap[pm.pmId.toUpperCase()];
+      const simpleStatus = resolveSimplePmStatus(pm.healthStatus, liveItem);
+      if (statusFilter !== "all" && simpleStatus !== statusFilter) return false;
       if (factoryFilter !== "all" && pm.factory !== factoryFilter) return false;
       if (tokens.length > 0) {
-        const hay = `${pm.pmId} ${pm.pmId.replace("PM", "PM ")} ${pm.pmName} ${pm.factory} ${pm.area} ${pm.statusReason}`.toLowerCase();
+        const hay = `${pm.pmId} ${pm.pmId.replace("PM", "PM ")} ${pm.pmName} ${pm.factory} ${pm.area} ${pm.groupId} ${simpleStatus}`.toLowerCase();
         const clean = hay.replace(/[-_/]+/g, " ");
         if (!tokens.every((tok) => hay.includes(tok) || clean.includes(tok))) return false;
       }
       return true;
     });
-  }, [overview, statusFilter, factoryFilter, pmSearch]);
+  }, [mergedPms, liveTelemetryMap, statusFilter, factoryFilter, pmSearch]);
 
   // Strict Admin & Senior Unit Head View Guard
   if (!isAdmin) {
     return (
       <div className="space-y-5">
         <PageHeader
-          title="PM Health Monitoring"
-          description="Diagnostik kesehatan Active Energy Power Meter (Khusus Administrator & Senior Unit Head)"
+          title="Power Meter Monitoring"
+          description="Monitoring seluruh parameter Power Meter real-time (Khusus Administrator & Senior Unit Head)"
         />
         <div className="rounded-2xl border border-rose-500/30 bg-white dark:bg-slate-900 p-8 text-center shadow-sm max-w-lg mx-auto">
           <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-3">
@@ -881,7 +1038,7 @@ export default function PmHealthMonitor() {
             Akses Terbatas (Admin &amp; Senior Unit Head)
           </h2>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Halaman PM Health Monitoring hanya dapat diakses oleh akun dengan peran <strong>Administrator</strong> atau{" "}
+            Halaman Power Meter Monitoring hanya dapat diakses oleh akun dengan peran <strong>Administrator</strong> atau{" "}
             <strong>Senior Unit Head</strong>.
           </p>
         </div>
@@ -891,53 +1048,57 @@ export default function PmHealthMonitor() {
 
   const summary = overview?.summary;
   const isViewingSinceReset = Boolean(windowMode === "since_reset" && resetAt);
-  const latestScanTimestamp = (() => {
-    const a = overview?.scannedAt || "";
-    const b = health?.monitor.lastPollAt || "";
-    if (a && b) return a >= b ? a : b;
-    return a || b || null;
-  })();
+  const selectedPmSummary = selectedPmId
+    ? mergedPms.find((p) => p.pmId.toUpperCase() === selectedPmId.toUpperCase())
+    : null;
+  const selectedPmLive = selectedPmId ? liveTelemetryMap[selectedPmId.toUpperCase()] ?? null : null;
+  const selectedPmSimpleStatus: SimplePmStatus = resolveSimplePmStatus(
+    selectedPmSummary?.healthStatus,
+    selectedPmLive
+  );
 
   return (
     <div className="space-y-5">
       {/* Header + Action Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <PageHeader
-          title="PM Health Monitor"
-          description="Deteksi anomali & fluktuasi naik-turun Active Energy Power Meter (Read-Only DB)"
+          title="Power Meter Monitoring"
+          description="Monitoring seluruh parameter endpoint Power Meter secara real-time (1 detik) & status operasional"
         />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px] font-bold">
-            <span className={`w-2 h-2 rounded-full ${health?.ok || overview ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
-            <span>Read-Only DB</span>
-            {latestScanTimestamp && (
-              <span className="font-mono text-emerald-600/80 dark:text-emerald-300/80">
-                • {latestScanTimestamp.slice(11)}
-              </span>
-            )}
-          </span>
-
+          {/* Conflict-Free 1-Second Live Telemetry Indicator & Toggle */}
           <button
             type="button"
-            onClick={() => setAutoRefreshEnabled((prev) => !prev)}
+            onClick={() => setLivePollingEnabled((prev) => !prev)}
             title={
-              autoRefreshEnabled
-                ? "Auto-refresh aktif setiap 15 detik — klik untuk menjeda"
-                : "Auto-refresh dijeda — klik untuk mengaktifkan kembali"
+              livePollingEnabled
+                ? "Polling real-time 1 detik aktif tanpa konflik — klik untuk menjeda"
+                : "Polling real-time dijeda — klik untuk mengaktifkan kembali"
             }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
-              autoRefreshEnabled
-                ? "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30 hover:bg-sky-500/20"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+              livePollingEnabled
+                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 hover:bg-emerald-500/20"
                 : "bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-sky-400"
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                autoRefreshEnabled ? "bg-sky-500 animate-pulse" : "bg-slate-400"
+                livePollingEnabled ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
               }`}
             />
-            <span>{autoRefreshEnabled ? "Auto 15d" : "Auto: Jeda"}</span>
+            <span>
+              {livePollingEnabled
+                ? liveSource === "db_fallback"
+                  ? "Live (DB Fallback)"
+                  : "Live 1 Detik"
+                : "Live: Jeda"}
+            </span>
+            {liveLastTickWib && (
+              <span className="font-mono tabular-nums opacity-80">
+                • {liveLastTickWib.slice(11)}
+              </span>
+            )}
           </button>
 
           <button
@@ -983,7 +1144,7 @@ export default function PmHealthMonitor() {
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
               isChecklistUnlocked
                 ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
-                : "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-sky-400"
             }`}
           >
             {isChecklistUnlocked ? (
@@ -995,162 +1156,13 @@ export default function PmHealthMonitor() {
               </>
             ) : (
               <>
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                <svg className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
                 </svg>
                 <span>Kunci Edit</span>
               </>
             )}
           </button>
-
-          {/* Toggle Enable/Disable Live Popup Notifications */}
-          <button
-            type="button"
-            onClick={() => setNotificationsEnabled((prev) => !prev)}
-            title={
-              notificationsEnabled
-                ? "Notifikasi pop-up aktif — klik untuk menonaktifkan agar tidak mengganggu"
-                : "Notifikasi pop-up dinonaktifkan — klik untuk mengaktifkan kembali"
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
-              notificationsEnabled
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
-                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-400 hover:border-slate-300 dark:hover:border-slate-600"
-            }`}
-          >
-            {notificationsEnabled ? (
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
-              </svg>
-            ) : (
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9.143 17.082a24.248 24.248 0 003.844.148m-3.844-.148a23.856 23.856 0 01-5.455-1.31 8.964 8.964 0 002.3-5.542m3.155 6.852a3 3 0 005.667 1.97m1.965-2.277L21 21m-4.225-4.225a23.81 23.81 0 003.536-1.003A8.967 8.967 0 0118 9.75V9A6 6 0 006.53 6.53m10.245 10.245L6.53 6.53M3 3l3.53 3.53" />
-              </svg>
-            )}
-            <span>{notificationsEnabled ? "Notif: On" : "Notif: Off"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((prev) => !prev)}
-            title={soundEnabled ? "Matikan suara notifikasi" : "Aktifkan suara notifikasi"}
-            className={`p-2 rounded-xl border text-xs transition cursor-pointer ${
-              soundEnabled
-                ? "border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400"
-                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-400"
-            }`}
-          >
-            {soundEnabled ? (
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.636a9 9 0 010 12.728M16.463 8.288a5.25 5.25 0 010 7.424M6.75 8.25l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z" />
-              </svg>
-            ) : (
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M17.25 9.75L19.5 12m0 0l2.25 2.25M19.5 12l2.25-2.25M19.5 12l-2.25 2.25m-10.5-6l4.72-4.72a.75.75 0 011.28.531V19.94a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.506-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.395C2.806 8.757 3.63 8.25 4.51 8.25H6.75z" />
-              </svg>
-            )}
-          </button>
-
-          {/* Notification Bell */}
-          <div ref={bellRef} className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !bellOpen;
-                setBellOpen(next);
-                if (next && unreadCount > 0) {
-                  void handleMarkAllRead();
-                }
-              }}
-              className="relative p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-400 transition cursor-pointer"
-              aria-label="Notifikasi Anomali PM"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
-              </svg>
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold flex items-center justify-center shadow">
-                  {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
-              )}
-            </button>
-
-            {bellOpen && (
-              <div className="absolute right-0 mt-2 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden z-40">
-                <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-slate-800 dark:text-white">
-                    Notifikasi Terbaru ({logsTotal})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBellOpen(false);
-                      setActiveTab("logs");
-                    }}
-                    className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-                  >
-                    Lihat Semua Log
-                  </button>
-                </div>
-                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Pop-up Notifikasi Live
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={notificationsEnabled}
-                    onClick={() => setNotificationsEnabled((prev) => !prev)}
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                      notificationsEnabled ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                        notificationsEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
-                      }`}
-                    />
-                  </button>
-                </div>
-                <div className="max-h-80 overflow-y-auto scrollbar-thin divide-y divide-slate-100 dark:divide-slate-800">
-                  {logs.length === 0 ? (
-                    <div className="px-4 py-8 text-center text-xs text-slate-400">
-                      {resetAt
-                        ? `Belum ada anomali baru sejak reset (${resetAt.slice(11)} WIB).`
-                        : "Belum ada anomali tercatat."}
-                    </div>
-                  ) : (
-                    logs.slice(0, 12).map((ev) => (
-                      <button
-                        key={ev.id}
-                        type="button"
-                        onClick={() => {
-                          setBellOpen(false);
-                          setSelectedPmId(ev.pmId);
-                        }}
-                        className="w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-xs font-extrabold text-rose-600 dark:text-rose-400">
-                            {ev.pmId} • {anomalyTypeMeta(ev.type).shortLabel}
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-400">
-                            {ev.date.slice(5)} {ev.time}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate">
-                          {ev.pmName} ({ev.area})
-                        </p>
-                        <p className="mt-0.5 text-[11px] font-mono text-slate-500">
-                          {fmtNumber(ev.prevEnergy, 2)} → {fmtNumber(ev.currEnergy, 2)} kWh ({fmtDelta(ev.deltaEnergy)})
-                        </p>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
@@ -1171,20 +1183,20 @@ export default function PmHealthMonitor() {
       {resetAt && (
         <div
           className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm ${
-            isViewingSinceReset && summary && summary.criticalCount > 0
-              ? "border-rose-500/35 bg-rose-500/[0.07]"
-              : "border-emerald-500/30 bg-emerald-500/[0.07]"
+            isViewingSinceReset && pmStatusStats.bermasalahCount > 0
+              ? "border-rose-500/35 bg-rose-500/[0.06]"
+              : "border-emerald-500/30 bg-emerald-500/[0.06]"
           }`}
         >
           <div className="flex items-start sm:items-center gap-3 min-w-0">
             <div
               className={`p-2 rounded-xl flex-shrink-0 ${
-                isViewingSinceReset && summary && summary.criticalCount > 0
+                isViewingSinceReset && pmStatusStats.bermasalahCount > 0
                   ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
                   : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
               }`}
             >
-              {isViewingSinceReset && summary && summary.criticalCount > 0 ? (
+              {isViewingSinceReset && pmStatusStats.bermasalahCount > 0 ? (
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                 </svg>
@@ -1203,14 +1215,10 @@ export default function PmHealthMonitor() {
               </div>
               <p className="mt-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                 {isViewingSinceReset && summary
-                  ? summary.criticalCount === 0 && summary.warningCount === 0
-                    ? `Semua PM terpantau sehat sejak ${resetAt.slice(11)} WIB — belum ada anomali naik-turun baru. ${
-                        autoRefreshEnabled
-                          ? "Auto-refresh realtime aktif setiap 15 detik."
-                          : "Auto-refresh sedang dijeda."
-                      }`
-                    : `Terdeteksi ${summary.criticalCount} PM bermasalah (${summary.totalDropsInWindow}x drop/rollover) sejak ${resetAt.slice(11)} WIB.`
-                  : `Log & notifikasi live hanya mencatat anomali baru setelah ${resetAt} WIB.`}
+                  ? pmStatusStats.bermasalahCount === 0
+                    ? `Seluruh Power Meter dalam kondisi Normal sejak ${resetAt.slice(11)} WIB.`
+                    : `Terdeteksi ${pmStatusStats.bermasalahCount} Power Meter bermasalah sejak ${resetAt.slice(11)} WIB.`
+                  : `Log lokal hanya mencatat anomali baru setelah ${resetAt} WIB.`}
               </p>
             </div>
           </div>
@@ -1248,31 +1256,38 @@ export default function PmHealthMonitor() {
         </div>
       )}
 
-      {/* ── 4 Summary KPI Cards ── */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {/* ── 3 Modern Summary KPI Cards (Total, Normal, Bermasalah) ── */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <button
           type="button"
           onClick={() => {
             setActiveTab("overview");
             setStatusFilter("all");
           }}
-          className={`text-left rounded-2xl border p-4 bg-white dark:bg-slate-900 shadow-sm transition hover:border-sky-400 cursor-pointer ${
+          className={`group text-left rounded-2xl border p-4 sm:p-5 bg-white dark:bg-slate-900 shadow-xs transition hover:border-sky-400 cursor-pointer ${
             statusFilter === "all" && activeTab === "overview"
-              ? "border-sky-500/60 ring-2 ring-sky-500/10"
-              : "border-slate-200 dark:border-slate-800"
+              ? "border-sky-500/60 ring-2 ring-sky-500/12"
+              : "border-slate-200/90 dark:border-slate-800"
           }`}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Total Power Meter</span>
-            <span className="text-sky-500 text-sm font-bold">⚡</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+              Total Power Meter
+            </span>
+            <span className="w-7 h-7 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center text-xs font-bold">
+              ⚡
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900 dark:text-white">
-            {summary?.totalPms ?? "—"}
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+              {mergedPms.length > 0 ? pmStatusStats.totalPms : "—"}
+            </span>
+            <span className="text-[11px] font-semibold text-slate-400">unit</span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">
-            {summary
-              ? `${summary.minuteRowsScanned.toLocaleString("id-ID")} baris menit • ${summary.hourlyRowsScanned.toLocaleString("id-ID")} baris jam`
-              : "Memuat sampel..."}
+          <p className="mt-1.5 text-[11px] text-slate-400">
+            {mergedPms.length > 0
+              ? `${pmStatusStats.liveActiveCount}/${pmStatusStats.totalPms} endpoint aktif • 25 parameter/PM`
+              : "Memuat perangkat Power Meter..."}
           </p>
         </button>
 
@@ -1280,25 +1295,32 @@ export default function PmHealthMonitor() {
           type="button"
           onClick={() => {
             setActiveTab("overview");
-            setStatusFilter("healthy");
+            setStatusFilter("normal");
           }}
-          className={`text-left rounded-2xl border p-4 bg-white dark:bg-slate-900 shadow-sm transition hover:border-emerald-400 cursor-pointer ${
-            statusFilter === "healthy" && activeTab === "overview"
-              ? "border-emerald-500/60 ring-2 ring-emerald-500/10"
-              : "border-slate-200 dark:border-slate-800"
+          className={`group text-left rounded-2xl border p-4 sm:p-5 bg-white dark:bg-slate-900 shadow-xs transition hover:border-emerald-400 cursor-pointer ${
+            statusFilter === "normal" && activeTab === "overview"
+              ? "border-emerald-500/60 ring-2 ring-emerald-500/12"
+              : "border-slate-200/90 dark:border-slate-800"
           }`}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">PM Sehat</span>
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Normal</span>
+            <span className="w-7 h-7 rounded-xl bg-emerald-500/10 flex items-center justify-center">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-            {summary?.healthyCount ?? "—"}
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-3xl font-extrabold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              {mergedPms.length > 0 ? pmStatusStats.normalCount : "—"}
+            </span>
+            <span className="text-[11px] font-semibold text-emerald-600/70 dark:text-emerald-400/70">
+              unit normal
+            </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">
+          <p className="mt-1.5 text-[11px] text-slate-400">
             {isViewingSinceReset
-              ? `Aman tanpa anomali sejak ${resetAt?.slice(11)}`
-              : "Akumulasi Active Energy naik stabil"}
+              ? `Stabil tanpa drop energi sejak ${resetAt?.slice(11)} WIB`
+              : "Koneksi endpoint & akumulasi energi stabil"}
           </p>
         </button>
 
@@ -1306,51 +1328,34 @@ export default function PmHealthMonitor() {
           type="button"
           onClick={() => {
             setActiveTab("overview");
-            setStatusFilter("critical");
+            setStatusFilter("bermasalah");
           }}
-          className={`text-left rounded-2xl border p-4 bg-white dark:bg-slate-900 shadow-sm transition hover:border-rose-400 cursor-pointer ${
-            statusFilter === "critical" && activeTab === "overview"
-              ? "border-rose-500/60 ring-2 ring-rose-500/10"
-              : "border-slate-200 dark:border-slate-800"
+          className={`group text-left rounded-2xl border p-4 sm:p-5 bg-white dark:bg-slate-900 shadow-xs transition hover:border-rose-400 cursor-pointer ${
+            statusFilter === "bermasalah" && activeTab === "overview"
+              ? "border-rose-500/60 ring-2 ring-rose-500/12"
+              : "border-slate-200/90 dark:border-slate-800"
           }`}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">PM Bermasalah (Naik-Turun)</span>
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Bermasalah</span>
+            <span className="w-7 h-7 rounded-xl bg-rose-500/10 flex items-center justify-center">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-extrabold font-mono text-rose-600 dark:text-rose-400">
-            {summary?.criticalCount ?? "—"}
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-3xl font-extrabold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+              {mergedPms.length > 0 ? pmStatusStats.bermasalahCount : "—"}
+            </span>
+            <span className="text-[11px] font-semibold text-rose-600/70 dark:text-rose-400/70">
+              unit bermasalah
+            </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">
+          <p className="mt-1.5 text-[11px] text-slate-400">
             {summary
-              ? `${summary.totalDropsInWindow}x drop / rollover ${isViewingSinceReset ? "sejak reset" : "pada rentang ini"}`
-              : "Mendeteksi penurunan kWh..."}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab("overview");
-            setStatusFilter("offline");
-          }}
-          className={`text-left rounded-2xl border p-4 bg-white dark:bg-slate-900 shadow-sm transition hover:border-amber-400 cursor-pointer ${
-            (statusFilter === "offline" || statusFilter === "warning") && activeTab === "overview"
-              ? "border-amber-500/60 ring-2 ring-amber-500/10"
-              : "border-slate-200 dark:border-slate-800"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Offline / Peringatan</span>
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-          </div>
-          <div className="mt-2 text-2xl font-extrabold font-mono text-amber-600 dark:text-amber-400">
-            {summary ? summary.offlineCount + summary.warningCount : "—"}
-          </div>
-          <p className="mt-1 text-[11px] text-slate-400">
-            {summary
-              ? `${summary.warningCount} peringatan • ${summary.offlineCount} offline / data berhenti`
-              : "Memeriksa status..."}
+              ? `${summary.totalDropsInWindow}x drop / rollover atau koneksi offline`
+              : mergedPms.length > 0
+              ? "Status real-time endpoint aktif • menyinkronkan histori..."
+              : "Memeriksa status Power Meter..."}
           </p>
         </button>
       </section>
@@ -1366,7 +1371,7 @@ export default function PmHealthMonitor() {
               : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-sky-400"
           }`}
         >
-          <span>Status Power Meter</span>
+          <span>Monitoring Power Meter</span>
         </button>
 
         <button
@@ -1460,12 +1465,12 @@ export default function PmHealthMonitor() {
         </div>
       )}
 
-      {/* ══════════════════ TAB 1: PM HEALTH OVERVIEW ══════════════════ */}
+      {/* ══════════════════ TAB 1: POWER METER LIVE MONITORING ══════════════════ */}
       {activeTab === "overview" && (
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+        <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-              <div className="relative w-full sm:w-[270px]">
+              <div className="relative w-full sm:w-[260px]">
                 <svg className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
                 </svg>
@@ -1480,14 +1485,12 @@ export default function PmHealthMonitor() {
 
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as any)}
+                onChange={(e) => setStatusFilter(e.target.value as "all" | SimplePmStatus)}
                 className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200"
               >
                 <option value="all">Semua Status</option>
-                <option value="critical">Bermasalah (Naik-Turun)</option>
-                <option value="warning">Peringatan (Spike / Stuck)</option>
-                <option value="healthy">Sehat</option>
-                <option value="offline">Offline</option>
+                <option value="normal">Normal</option>
+                <option value="bermasalah">Bermasalah</option>
               </select>
 
               <select
@@ -1503,6 +1506,32 @@ export default function PmHealthMonitor() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* View Mode Switcher: Tabel vs Kartu Live */}
+              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800/90 p-0.5 border border-slate-200/80 dark:border-slate-700/80">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("table")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    viewMode === "table"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                  }`}
+                >
+                  Tabel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("cards")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    viewMode === "cards"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                  }`}
+                >
+                  Kartu Live
+                </button>
+              </div>
+
               <select
                 value={windowMode === "since_reset" && resetAt ? "since_reset" : String(windowHours)}
                 onChange={(e) => {
@@ -1534,214 +1563,431 @@ export default function PmHealthMonitor() {
             </div>
           </div>
 
-          <div className="overflow-x-auto scrollbar-thin">
-            <table className="w-full min-w-[1040px] text-left text-xs border-collapse">
-              <thead className="bg-slate-50 dark:bg-slate-950/70 text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Power Meter &amp; Area</th>
-                  <th className="px-4 py-3">Tren Energi</th>
-                  <th className="px-4 py-3 text-right">Active Energy (kWh)</th>
-                  <th className="px-4 py-3 text-right">Daya (kW)</th>
-                  <th className="px-4 py-3">Deteksi Anomali</th>
-                  <th className="px-4 py-3">
-                    <span className="inline-flex items-center gap-1">
-                      <span>Verifikasi PM</span>
-                      {!isChecklistUnlocked && (
-                        <button
-                          type="button"
-                          onClick={handleOpenUnlockModal}
-                          title="Terkunci — klik untuk membuka kunci edit status eWON, Endpoint, dan Panel LCD"
-                          className="text-amber-500 hover:text-amber-600 cursor-pointer"
-                          aria-label="Buka kunci verifikasi PM"
-                        >
-                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.4">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
-                          </svg>
-                        </button>
-                      )}
-                    </span>
-                  </th>
-                  <th className="px-4 py-3">Update Terakhir</th>
-                  <th className="px-4 py-3 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody translate="no" className="notranslate divide-y divide-slate-100 dark:divide-slate-800/80">
-                {overviewLoading && !overview ? (
+          {viewMode === "table" ? (
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[1120px] text-left text-xs border-collapse">
+                <thead className="bg-slate-50/90 dark:bg-slate-950/70 text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200/80 dark:border-slate-800">
                   <tr>
-                    <td colSpan={9} className="px-4 py-14 text-center text-slate-400 font-semibold">
-                      Memindai electric_pm_telemetry &amp; electric_pm_telemetry_minute...
-                    </td>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Power Meter &amp; Area</th>
+                    <th className="px-3 py-3 text-right">Active Energy (kWh)</th>
+                    <th className="px-3 py-3 text-right">Daya (kW / kVA)</th>
+                    <th className="px-3 py-3 text-right">Tegangan L–L (V)</th>
+                    <th className="px-3 py-3 text-right">Arus R / S / T (A)</th>
+                    <th className="px-3 py-3 text-right">PF &amp; Freq</th>
+                    <th className="px-3 py-3">
+                      <span className="inline-flex items-center gap-1">
+                        <span>Verifikasi</span>
+                        {!isChecklistUnlocked && (
+                          <button
+                            type="button"
+                            onClick={handleOpenUnlockModal}
+                            title="Terkunci — klik untuk membuka kunci edit status eWON, Endpoint, dan Panel LCD"
+                            className="text-slate-400 hover:text-sky-600 cursor-pointer"
+                            aria-label="Buka kunci verifikasi PM"
+                          >
+                            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.4">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                            </svg>
+                          </button>
+                        )}
+                      </span>
+                    </th>
+                    <th className="px-4 py-3 text-right">Aksi</th>
                   </tr>
-                ) : filteredPms.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="px-4 py-14 text-center text-slate-400 font-semibold">
-                      Tidak ada Power Meter yang cocok dengan filter.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredPms.map((pm) => {
-                    const sMeta = healthStatusMeta(pm.healthStatus);
-                    const chk = checklistMap[pm.pmId.toUpperCase()] ?? getEmptyChecklistItem(pm.pmId.toUpperCase());
-                    const chkSaving = Boolean(savingChecklistPmIds[pm.pmId.toUpperCase()]);
+                </thead>
+                <tbody translate="no" className="notranslate divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {overviewLoading && mergedPms.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-14 text-center text-slate-400 font-semibold">
+                        Memuat data real-time seluruh Power Meter...
+                      </td>
+                    </tr>
+                  ) : filteredPms.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-14 text-center text-slate-400 font-semibold">
+                        Tidak ada Power Meter yang cocok dengan filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredPms.map((pm) => {
+                      const pmKey = pm.pmId.toUpperCase();
+                      const live = liveTelemetryMap[pmKey];
+                      const simpleStatus = resolveSimplePmStatus(pm.healthStatus, live);
+                      const sMeta = simpleStatusMeta(simpleStatus);
+                      const isExpanded = Boolean(expandedPmIds[pmKey]);
+                      const chk = checklistMap[pmKey] ?? getEmptyChecklistItem(pmKey);
+                      const chkSaving = Boolean(savingChecklistPmIds[pmKey]);
+
+                      const energyVal = live?.active_energy ?? pm.latestEnergy;
+                      const kwVal = live?.active_power_total ?? pm.latestPowerKw;
+                      const kvaVal = live?.apparent_power_total ?? null;
+                      const kvarVal = live?.reactive_power_total ?? null;
+                      const vllVal = live?.volt_ll ?? pm.latestVoltLl;
+                      const pfVal = live?.power_factor ?? pm.latestPowerFactor;
+                      const freqVal = live?.frequency ?? null;
+
+                      return (
+                        <Fragment key={pm.pmId}>
+                          <tr
+                            onClick={() => toggleExpandPm(pm.pmId)}
+                            className={`transition cursor-pointer ${
+                              simpleStatus === "bermasalah"
+                                ? "bg-rose-500/[0.035] hover:bg-rose-500/[0.075]"
+                                : isExpanded
+                                ? "bg-sky-500/[0.04]"
+                                : "hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                            }`}
+                          >
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold ${sMeta.badgeClass}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${sMeta.dotClass}`} />
+                                {sMeta.label}
+                              </span>
+                            </td>
+
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-2">
+                                <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
+                                  {pm.pmId}
+                                </span>
+                                <span className="font-bold text-slate-800 dark:text-slate-100">
+                                  {pm.pmName}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span>
+                                  {pm.factory} • {pm.area}
+                                </span>
+                                {simpleStatus === "bermasalah" && (
+                                  <span className="px-1.5 py-0.2 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-bold">
+                                    {live?.status === false
+                                      ? "Endpoint Offline"
+                                      : pm.dropCount > 0 || pm.reboundCount > 0
+                                      ? `${pm.dropCount}x Drop${pm.reboundCount > 0 ? ` • ${pm.reboundCount}x Rebound` : ""}`
+                                      : "Offline / Data Berhenti"}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-bold text-slate-900 dark:text-white">
+                                {fmtNumber(energyVal, 2)}
+                              </div>
+                              <div className="mt-0.5 flex items-center justify-end gap-2">
+                                {pm.netDeltaEnergy !== null && (
+                                  <span
+                                    className={`text-[10px] font-semibold ${
+                                      pm.netDeltaEnergy < 0
+                                        ? "text-rose-500"
+                                        : "text-emerald-600 dark:text-emerald-400"
+                                    }`}
+                                  >
+                                    {fmtDelta(pm.netDeltaEnergy)}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-bold text-slate-800 dark:text-slate-100">
+                                {fmtNumber(kwVal, 2)} <span className="text-[10px] font-semibold text-slate-400">kW</span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {fmtNumber(kvaVal, 1)} kVA • {fmtNumber(kvarVal, 1)} kVAR
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-bold text-slate-800 dark:text-slate-100">
+                                {formatVoltCompact(vllVal)} <span className="text-[10px] font-semibold text-slate-400">V</span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {formatVoltCompact(live?.volt_ab)} / {formatVoltCompact(live?.volt_bc)} / {formatVoltCompact(live?.volt_ca)}
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200 text-[11px]">
+                                {fmtNumber(live?.current_a, 1)} / {fmtNumber(live?.current_b, 1)} / {fmtNumber(live?.current_c, 1)}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Unb: V {fmtNumber(live?.voltage_unbalance, 1)}% • I {fmtNumber(live?.current_unbalance, 1)}%
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-bold text-slate-800 dark:text-slate-100">
+                                {fmtNumber(pfVal, 3)}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {fmtNumber(freqVal, 2)} Hz
+                              </div>
+                            </td>
+
+                            <td
+                              className="px-3 py-3 whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex items-center gap-1">
+                                {(
+                                  [
+                                    { key: "ewonChecked", short: "eWON", full: "Cek PM dengan eWON", val: chk.ewonChecked },
+                                    { key: "endpointChecked", short: "EP", full: "Cek PM dengan Endpoint", val: chk.endpointChecked },
+                                    { key: "panelLcdChecked", short: "LCD", full: "Cek PM dengan Panel LCD", val: chk.panelLcdChecked }
+                                  ] as const
+                                ).map((chip) => (
+                                  <button
+                                    key={chip.key}
+                                    type="button"
+                                    disabled={chkSaving}
+                                    title={
+                                      !isChecklistUnlocked
+                                        ? `${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (Terkunci — klik untuk buka kunci)`
+                                        : `${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (klik untuk toggle)`
+                                    }
+                                    onClick={() => {
+                                      if (!isChecklistUnlocked) {
+                                        handleOpenUnlockModal();
+                                        return;
+                                      }
+                                      void handleUpdateChecklist(pm.pmId, { [chip.key]: !chip.val });
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                                      !isChecklistUnlocked
+                                        ? chip.val
+                                          ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700/80 dark:text-emerald-300/80 hover:border-sky-400"
+                                          : "bg-slate-100/70 dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-700/80 text-slate-400 hover:border-sky-400 hover:text-sky-600"
+                                        : chip.val
+                                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                                        : "bg-slate-100/80 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-400 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-300"
+                                    }`}
+                                  >
+                                    {chip.val ? "✓ " : ""}
+                                    {chip.short}
+                                  </button>
+                                ))}
+                              </div>
+                            </td>
+
+                            <td
+                              className="px-4 py-3 text-right whitespace-nowrap space-x-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleExpandPm(pm.pmId)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                                  isExpanded
+                                    ? "border-sky-500 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                    : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-400 hover:text-sky-600"
+                                }`}
+                                title="Tampilkan semua 25 parameter live endpoint untuk PM ini"
+                              >
+                                <span>25 Param</span>
+                                <span className={`inline-block transition-transform ${isExpanded ? "rotate-180" : ""}`}>
+                                  ▾
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCrosscheckForPm(pm.pmId)}
+                                title={`Crosscheck parameter ${pm.pmId} dengan foto LCD / eWON / Endpoint`}
+                                className="px-2 py-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold transition cursor-pointer"
+                              >
+                                📷{crosscheckSummaries[pmKey]?.imageCount ? ` ${crosscheckSummaries[pmKey].imageCount}` : ""}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedPmId(pm.pmId)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 text-[11px] font-bold transition cursor-pointer"
+                              >
+                                Grafik
+                              </button>
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-slate-50/40 dark:bg-slate-950/30">
+                              <td colSpan={9} className="px-4 py-3">
+                                <PmLiveParametersPanel
+                                  pmId={pm.pmId}
+                                  pmName={pm.pmName}
+                                  liveItem={live}
+                                  status={simpleStatus}
+                                  liveSource={liveSource}
+                                  compact
+                                />
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            /* Modern Card Grid View (All PMs + Live 1-Second Parameters) */
+            <div translate="no" className="notranslate p-4">
+              {overviewLoading && mergedPms.length === 0 ? (
+                <div className="py-14 text-center text-xs text-slate-400 font-semibold">
+                  Memuat data real-time seluruh Power Meter...
+                </div>
+              ) : filteredPms.length === 0 ? (
+                <div className="py-14 text-center text-xs text-slate-400 font-semibold">
+                  Tidak ada Power Meter yang cocok dengan filter.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {filteredPms.map((pm) => {
+                    const pmKey = pm.pmId.toUpperCase();
+                    const live = liveTelemetryMap[pmKey];
+                    const simpleStatus = resolveSimplePmStatus(pm.healthStatus, live);
+                    const sMeta = simpleStatusMeta(simpleStatus);
+                    const isExpanded = Boolean(expandedPmIds[pmKey]);
+
+                    const energyVal = live?.active_energy ?? pm.latestEnergy;
+                    const kwVal = live?.active_power_total ?? pm.latestPowerKw;
+                    const vllVal = live?.volt_ll ?? pm.latestVoltLl;
+                    const pfVal = live?.power_factor ?? pm.latestPowerFactor;
+                    const freqVal = live?.frequency ?? null;
+
                     return (
-                      <tr
+                      <div
                         key={pm.pmId}
-                        onClick={() => setSelectedPmId(pm.pmId)}
-                        className={`transition cursor-pointer ${
-                          pm.healthStatus === "critical"
-                            ? "bg-rose-500/[0.04] hover:bg-rose-500/[0.09]"
-                            : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                        }`}
+                        className={`rounded-2xl border p-4 transition flex flex-col gap-3 ${
+                          simpleStatus === "bermasalah"
+                            ? "border-rose-500/35 bg-rose-500/[0.025] dark:bg-rose-500/[0.04]"
+                            : "border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 hover:border-sky-400/70"
+                        } ${isExpanded ? "md:col-span-2 xl:col-span-3" : ""}`}
                       >
-                        <td className="px-4 py-3 whitespace-nowrap">
+                        {/* Card Top */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
+                                {pm.pmId}
+                              </span>
+                              <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                {pm.pmName}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {pm.factory} • {pm.area}
+                            </p>
+                          </div>
+
                           <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold ${sMeta.badgeClass}`}
+                            className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-extrabold ${sMeta.badgeClass}`}
                           >
                             <span className={`w-1.5 h-1.5 rounded-full ${sMeta.dotClass}`} />
                             {sMeta.label}
                           </span>
-                        </td>
+                        </div>
 
-                        <td className="px-4 py-3">
+                        {/* Quick 6-Metric Live Grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80 px-2.5 py-2">
+                            <div className="text-[10px] font-semibold text-slate-400">Active Energy</div>
+                            <div className="mt-0.5 font-mono tabular-nums text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                              {fmtNumber(energyVal, 2)} <span className="text-[10px] font-normal text-slate-400">kWh</span>
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80 px-2.5 py-2">
+                            <div className="text-[10px] font-semibold text-slate-400">Active Power</div>
+                            <div className="mt-0.5 font-mono tabular-nums text-xs font-extrabold text-sky-700 dark:text-sky-300 truncate">
+                              {fmtNumber(kwVal, 2)} <span className="text-[10px] font-normal text-slate-400">kW</span>
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80 px-2.5 py-2">
+                            <div className="text-[10px] font-semibold text-slate-400">Volt L–L</div>
+                            <div className="mt-0.5 font-mono tabular-nums text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                              {formatVoltCompact(vllVal)} <span className="text-[10px] font-normal text-slate-400">V</span>
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80 px-2.5 py-2">
+                            <div className="text-[10px] font-semibold text-slate-400">Arus R / S / T</div>
+                            <div className="mt-0.5 font-mono tabular-nums text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                              {fmtNumber(live?.current_a, 1)} / {fmtNumber(live?.current_b, 1)} / {fmtNumber(live?.current_c, 1)} A
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80 px-2.5 py-2">
+                            <div className="text-[10px] font-semibold text-slate-400">Power Factor</div>
+                            <div className="mt-0.5 font-mono tabular-nums text-xs font-bold text-slate-800 dark:text-slate-100">
+                              {fmtNumber(pfVal, 3)}
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80 px-2.5 py-2">
+                            <div className="text-[10px] font-semibold text-slate-400">Frekuensi</div>
+                            <div className="mt-0.5 font-mono tabular-nums text-xs font-bold text-slate-800 dark:text-slate-100">
+                              {fmtNumber(freqVal, 2)} <span className="text-[10px] font-normal text-slate-400">Hz</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <PmLiveParametersPanel
+                            pmId={pm.pmId}
+                            liveItem={live}
+                            status={simpleStatus}
+                            liveSource={liveSource}
+                            compact
+                          />
+                        )}
+
+                        {/* Card Footer */}
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
-                              {pm.pmId}
-                            </span>
-                            <span className="font-bold text-slate-800 dark:text-slate-100">
-                              {pm.pmName}
-                            </span>
+                            <PmMiniSparkline points={pm.sparkline} status={pm.healthStatus} />
                           </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            {pm.factory} • {pm.area}
-                          </div>
-                        </td>
-
-                        <td className="px-4 py-3">
-                          <PmMiniSparkline points={pm.sparkline} status={pm.healthStatus} />
-                        </td>
-
-                        <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
-                          <div className="font-bold text-slate-900 dark:text-white">
-                            {fmtNumber(pm.latestEnergy, 2)}
-                          </div>
-                          {pm.netDeltaEnergy !== null && (
-                            <div
-                              className={`text-[10px] font-semibold ${
-                                pm.netDeltaEnergy < 0
-                                  ? "text-rose-500"
-                                  : "text-emerald-600 dark:text-emerald-400"
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandPm(pm.pmId)}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                                isExpanded
+                                  ? "border-sky-500 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                  : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-400"
                               }`}
                             >
-                              {fmtDelta(pm.netDeltaEnergy)}
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="px-4 py-3 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                          {fmtNumber(pm.latestPowerKw, 1)}
-                        </td>
-
-                        <td className="px-4 py-3">
-                          {pm.dropCount > 0 || pm.reboundCount > 0 ? (
-                            <div>
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 font-mono text-[11px] font-extrabold">
-                                {pm.dropCount}x Drop{pm.reboundCount > 0 ? ` • ${pm.reboundCount}x Rebound` : ""}
-                              </span>
-                              {pm.lastAnomalyAt && (
-                                <div className="mt-0.5 text-[10px] font-mono text-slate-500">
-                                  Terakhir: {pm.lastAnomalyAt}
-                                </div>
-                              )}
-                            </div>
-                          ) : pm.spikeCount > 0 || pm.stuckCount > 0 ? (
-                            <span className="inline-flex px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold text-[11px]">
-                              {pm.statusReason}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">{pm.statusReason}</span>
-                          )}
-                        </td>
-
-                        <td
-                          className="px-4 py-3 whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex items-center gap-1">
-                            {(
-                              [
-                                { key: "ewonChecked", short: "eWON", full: "Cek PM dengan eWON", val: chk.ewonChecked },
-                                { key: "endpointChecked", short: "EP", full: "Cek PM dengan Endpoint", val: chk.endpointChecked },
-                                { key: "panelLcdChecked", short: "LCD", full: "Cek PM dengan Panel LCD", val: chk.panelLcdChecked }
-                              ] as const
-                            ).map((chip) => (
-                              <button
-                                key={chip.key}
-                                type="button"
-                                disabled={chkSaving}
-                                title={
-                                  !isChecklistUnlocked
-                                    ? `${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (Terkunci — klik untuk buka kunci dengan password akun)`
-                                    : `${chip.full}: ${chip.val ? "Sudah sesuai" : "Belum dicek"} (klik untuk toggle)`
-                                }
-                                onClick={() => {
-                                  if (!isChecklistUnlocked) {
-                                    handleOpenUnlockModal();
-                                    return;
-                                  }
-                                  void handleUpdateChecklist(pm.pmId, { [chip.key]: !chip.val });
-                                }}
-                                className={`px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-bold transition cursor-pointer disabled:opacity-50 ${
-                                  !isChecklistUnlocked
-                                    ? chip.val
-                                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700/80 dark:text-emerald-300/80 hover:border-amber-400"
-                                      : "bg-slate-100/70 dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-700/80 text-slate-400 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400"
-                                    : chip.val
-                                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
-                                    : "bg-slate-100/80 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-400 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-300"
-                                }`}
-                              >
-                                {chip.val ? "✓ " : ""}
-                                {chip.short}
-                              </button>
-                            ))}
+                              {isExpanded ? "Tutup ▴" : "25 Param ▾"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCrosscheckForPm(pm.pmId)}
+                              className="px-2 py-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold cursor-pointer"
+                            >
+                              📷
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPmId(pm.pmId)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-sky-400 text-[11px] font-bold cursor-pointer"
+                            >
+                              Grafik
+                            </button>
                           </div>
-                        </td>
-
-                        <td className="px-4 py-3 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          <div>{pm.lastTimestamp || "—"}</div>
-                          <div className="text-[10px] text-slate-400">{sourceTableShort(pm.latestSource)}</div>
-                        </td>
-
-                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenCrosscheckForPm(pm.pmId);
-                            }}
-                            title={`Crosscheck parameter ${pm.pmId} dengan foto LCD / eWON / Endpoint`}
-                            className="px-2.5 py-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold transition cursor-pointer"
-                          >
-                            📷{crosscheckSummaries[pm.pmId.toUpperCase()]?.imageCount ? ` ${crosscheckSummaries[pm.pmId.toUpperCase()].imageCount}` : ""}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedPmId(pm.pmId);
-                            }}
-                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 text-[11px] font-bold transition cursor-pointer"
-                          >
-                            Detail Grafik
-                          </button>
-                        </td>
-                      </tr>
+                        </div>
+                      </div>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>
+              Menampilkan {filteredPms.length} dari {pmStatusStats.totalPms} Power Meter • Klik baris atau <strong>25 Param</strong> untuk melihat seluruh parameter live endpoint
+            </span>
+            <span className="font-mono">
+              {liveLastTickWib ? `Update live: ${liveLastTickWib} WIB` : "Menghubungkan live telemetry..."}
+            </span>
           </div>
         </section>
       )}
@@ -2059,7 +2305,7 @@ export default function PmHealthMonitor() {
                   className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-800 dark:text-slate-100"
                 >
                   <option value="all">Semua Power Meter</option>
-                  {(overview?.pms || []).map((pm) => (
+                  {mergedPms.map((pm) => (
                     <option key={pm.pmId} value={pm.pmId}>
                       {pm.pmId} — {pm.pmName}
                     </option>
@@ -2168,13 +2414,16 @@ export default function PmHealthMonitor() {
         </section>
       )}
 
-      {/* Detail Chart Modal */}
+      {/* Detail Chart & Live 25-Parameter Modal */}
       <PmHealthDetailModal
         pmId={selectedPmId}
         initialHours={windowHours}
         initialSinceReset={isViewingSinceReset}
         resetAt={resetAt}
         isDark={isDark}
+        liveItem={selectedPmLive}
+        liveSource={liveSource}
+        pmSimpleStatus={selectedPmSimpleStatus}
         checklist={
           selectedPmId
             ? checklistMap[selectedPmId.toUpperCase()] ?? getEmptyChecklistItem(selectedPmId.toUpperCase())
@@ -2187,7 +2436,7 @@ export default function PmHealthMonitor() {
         onLockChecklist={handleLockChecklist}
         onUpdateChecklist={handleUpdateChecklist}
         onOpenCrosscheck={handleOpenCrosscheckForPm}
-        onClose={() => setSelectedPmId(null)}
+        onClose={handleCloseDetailModal}
       />
 
       {/* Password Unlock Modal for PM Verification Checklist */}
@@ -2195,22 +2444,8 @@ export default function PmHealthMonitor() {
         open={unlockModalOpen}
         userName={currentUser?.name || "Admin"}
         userIdentifier={currentUser?.username || currentUser?.email || ""}
-        onUnlocked={({ unlockToken, expiresAt }) => {
-          setChecklistUnlockToken(unlockToken);
-          setChecklistUnlockExpiresAt(expiresAt);
-          setUnlockModalOpen(false);
-          setChecklistError(null);
-        }}
-        onClose={() => setUnlockModalOpen(false)}
-      />
-
-      {/* Live Anomaly Toasts */}
-      <PmAnomalyToastStack
-        toasts={notificationsEnabled ? toasts : []}
-        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
-        onDismissAll={() => setToasts([])}
-        onDisableNotifications={() => setNotificationsEnabled(false)}
-        onInspectPm={(pmId) => setSelectedPmId(pmId)}
+        onUnlocked={handleUnlockedChecklist}
+        onClose={handleCloseUnlockModal}
       />
     </div>
   );

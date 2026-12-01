@@ -1,4 +1,11 @@
-import type { AnomalyType, HealthStatus, PmChecklistItem, SourceTable } from "./pmHealth.types";
+import type {
+  AnomalyType,
+  HealthStatus,
+  LivePmTelemetryItem,
+  PmChecklistItem,
+  SimplePmStatus,
+  SourceTable
+} from "./pmHealth.types";
 
 export function fmtNumber(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
@@ -75,37 +82,44 @@ export function anomalyTypeMeta(type: AnomalyType): {
   }
 }
 
+/**
+ * Simplifies PM health status into strictly 2 states: "normal" or "bermasalah".
+ * Eliminates the intermediate "Peringatan" / warning state.
+ */
+export function resolveSimplePmStatus(
+  healthStatus: HealthStatus | null | undefined,
+  liveItem?: LivePmTelemetryItem | null
+): SimplePmStatus {
+  if (liveItem && liveItem.status === false) return "bermasalah";
+  if (healthStatus === "critical" || healthStatus === "offline") return "bermasalah";
+  return "normal";
+}
+
+export function simpleStatusMeta(status: SimplePmStatus): {
+  label: string;
+  dotClass: string;
+  badgeClass: string;
+} {
+  if (status === "bermasalah") {
+    return {
+      label: "Bermasalah",
+      dotClass: "bg-rose-500",
+      badgeClass: "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30"
+    };
+  }
+  return {
+    label: "Normal",
+    dotClass: "bg-emerald-500",
+    badgeClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
+  };
+}
+
 export function healthStatusMeta(status: HealthStatus): {
   label: string;
   dotClass: string;
   badgeClass: string;
 } {
-  switch (status) {
-    case "healthy":
-      return {
-        label: "Sehat",
-        dotClass: "bg-emerald-500",
-        badgeClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
-      };
-    case "critical":
-      return {
-        label: "Bermasalah",
-        dotClass: "bg-rose-500",
-        badgeClass: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30"
-      };
-    case "warning":
-      return {
-        label: "Peringatan",
-        dotClass: "bg-amber-500",
-        badgeClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
-      };
-    case "offline":
-      return {
-        label: "Offline",
-        dotClass: "bg-slate-400",
-        badgeClass: "bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20"
-      };
-  }
+  return simpleStatusMeta(resolveSimplePmStatus(status));
 }
 
 export function sourceTableShort(table: SourceTable | null): string {
