@@ -48,13 +48,40 @@ const DEFAULT_JSON_KEYS: Record<string, string> = {
   "cooling-water/jumo_pieces": "Jumo Pieces",
   "cooling-water/pressure_1": "Scaled_Press_CT_P1",
   "cooling-water/pressure_2": "Scaled_Press_CT_P2",
-  "cooling-water/pressure_3": "Scaled_Press_CT3_P11"
+  "cooling-water/pressure_3": "Scaled_Press_CT3_P11",
+  "boiler-5/flowmeter_gas": "flowmeterGas",
+  "boiler-5/flowmeter_gas_view": "flowmeterGasView",
+  "boiler-5/gas_total": "gasTotal",
+  "boiler-5/press_steam_b5": "pressSteamB5",
+  "boiler-5/temp_steam_b5": "tempSteamB5",
+  "boiler-5/flow_steam_b5": "flowSteamB5",
+  "boiler-5/total_steam_b5": "totalSteamB5",
+  "boiler-5/boiler_pressure": "boilerPressure",
+  "boiler-5/header_pressure": "headerPressure",
+  "boiler-5/boiler_level": "boilerLevel",
+  "boiler-5/status_burner": "statusBurner",
+  "boiler-5/burner_on": "burnerOn",
+  "boiler-5/burner_trouble": "burnerTrouble",
+  "boiler-5/burner_running_hour": "burnerRunningHour",
+  "boiler-5/boiler_running_hour": "boilerRunningHour"
 };
 
 const getDefaultApiSourceConfigs = (unitId: string): ApiSourceRow[] => {
   const defaultUrl = "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/cooling3";
   const isCooling = unitId === "cooling-water-1" || unitId === "cooling-water-2" || unitId === "cooling-water-3";
-  
+  const isBoiler5 = unitId === "boiler-5" || unitId === "boiler-factory-2";
+
+  if (isBoiler5) {
+    const boilerUrl = "boiler_gas_consumption";
+    return getDefaultSensorConfigs(unitId).map((s) => ({
+      tagKey: s.tagKey,
+      tagName: s.tagName,
+      url: boilerUrl,
+      unit: s.unit,
+      jsonKey: DEFAULT_JSON_KEYS[s.tagKey] || s.tagKey.split("/")[1] || ""
+    }));
+  }
+
   if (!isCooling) {
     return getDefaultSensorConfigs(unitId).map(s => ({
       tagKey: s.tagKey,
@@ -308,7 +335,22 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/jumo_pieces": "Jumo Pieces",
   "cooling-water/pressure_1": "Scaled_Press_CT_P1",
   "cooling-water/pressure_2": "Scaled_Press_CT_P2",
-  "cooling-water/pressure_3": "Scaled_Press_CT3_P11"
+  "cooling-water/pressure_3": "Scaled_Press_CT3_P11",
+  "boiler-5/flowmeter_gas": "flowmeterGas",
+  "boiler-5/flowmeter_gas_view": "flowmeterGasView",
+  "boiler-5/gas_total": "gasTotal",
+  "boiler-5/press_steam_b5": "pressSteamB5",
+  "boiler-5/temp_steam_b5": "tempSteamB5",
+  "boiler-5/flow_steam_b5": "flowSteamB5",
+  "boiler-5/total_steam_b5": "totalSteamB5",
+  "boiler-5/boiler_pressure": "boilerPressure",
+  "boiler-5/header_pressure": "headerPressure",
+  "boiler-5/boiler_level": "boilerLevel",
+  "boiler-5/status_burner": "statusBurner",
+  "boiler-5/burner_on": "burnerOn",
+  "boiler-5/burner_trouble": "burnerTrouble",
+  "boiler-5/burner_running_hour": "burnerRunningHour",
+  "boiler-5/boiler_running_hour": "boilerRunningHour"
 };
 
 const DEFAULT_TASK_RULES = [
@@ -354,6 +396,7 @@ export default function MachineConfig() {
   const machine = getUnitById(unitId);
 
   const isCoolingTower = unitId === "cooling-water-1" || unitId === "cooling-water-2" || unitId === "cooling-water-3";
+  const isBoiler5 = unitId === "boiler-5" || unitId === "boiler-factory-2";
 
   if (unitId === "hvac-qc-retained-sample") {
     return <HvacConfigConsole unitId={unitId} machine={machine} />;
@@ -771,7 +814,12 @@ export default function MachineConfig() {
     // Sensor parameters load
     getJson<{ data: ConfigTagRow[] }>(`/config/sensor-rules?unitId=${unitId}`)
       .then((res) => {
-        if (res && res.data && res.data.length > 0) {
+        const hasLegacyFallbackOnly =
+          isBoiler5 &&
+          res?.data &&
+          res.data.length > 0 &&
+          !res.data.some((r) => r.tagKey.startsWith("boiler-5/"));
+        if (res && res.data && res.data.length > 0 && !hasLegacyFallbackOnly) {
           setSensorRows(res.data);
         } else {
           const defaults = getDefaultSensorConfigs(unitId);
@@ -813,23 +861,45 @@ export default function MachineConfig() {
 
   // Load API sources list from database on mount to sync with Postgres global_configs
   useEffect(() => {
+    const defaultRows = deduplicateApiSourceRows(getDefaultApiSourceConfigs(unitId));
+    setApiSourceRows(defaultRows);
+
     getJson<{ success: boolean; rows: ApiSourceRow[] | null; sources: Record<string, string> | null }>(
       `/config/api-sources-map?unitId=${unitId}`
     )
       .then((res) => {
         if (res && res.success) {
-          if (res.rows && res.rows.length > 0) {
+          const hasLegacyRowsOnly =
+            isBoiler5 &&
+            res.rows &&
+            res.rows.length > 0 &&
+            !res.rows.some((r) => r.tagKey.startsWith("boiler-5/"));
+
+          if (res.rows && res.rows.length > 0 && !hasLegacyRowsOnly) {
             const deduped = deduplicateApiSourceRows(res.rows);
             setApiSourceRows(deduped);
             localStorage.setItem(`scada.config.api_sources_list.${unitId}`, JSON.stringify(deduped));
             if (res.sources) {
               localStorage.setItem(`scada.config.api_sources.${unitId}`, JSON.stringify(res.sources));
             }
+          } else if (isBoiler5) {
+            const defaultSourcesMap: Record<string, string> = {};
+            defaultRows.forEach((r) => {
+              defaultSourcesMap[r.tagKey] = r.url;
+            });
+            setApiSourceRows(defaultRows);
+            localStorage.setItem(`scada.config.api_sources_list.${unitId}`, JSON.stringify(defaultRows));
+            localStorage.setItem(`scada.config.api_sources.${unitId}`, JSON.stringify(defaultSourcesMap));
+            postJson("/config/api-sources-map", {
+              unitId,
+              sources: defaultSourcesMap,
+              rows: defaultRows
+            }).catch(() => {});
           }
         }
       })
       .catch((err) => console.error("Failed to load API sources map from DB:", err));
-  }, [unitId]);
+  }, [unitId, isBoiler5]);
 
   // Handle number input changes for sensors
   const handleSensorNumChange = (tagKey: string, field: "lowLimit" | "baseline" | "highLimit", value: string) => {
@@ -1133,8 +1203,9 @@ export default function MachineConfig() {
             Save Configuration
           </button>
         </div>
-      </div>      {/* Internal configuration section sub-tabs */}
-      {isCoolingTower && (
+      </div>
+      {/* Internal configuration section sub-tabs */}
+      {(isCoolingTower || isBoiler5) && (
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex gap-2 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-xl w-fit">
             <button

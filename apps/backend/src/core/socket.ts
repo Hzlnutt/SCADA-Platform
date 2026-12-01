@@ -14,6 +14,7 @@ import {
   latestPowerFactorValue,
   latestPowerFactorStatus
 } from "../modules/analytics/electricity.analytics";
+import { getLatestBoiler5Live } from "./scheduler";
 
 const telemetrySubscribeSchema = z.object({
   tagIds: z.array(z.string().min(1)).max(250).optional(),
@@ -44,6 +45,12 @@ export const createSocketServer = (httpServer: HttpServer) => {
     socket.emit("power_factor:status", {
       value: latestPowerFactorValue,
       status: latestPowerFactorStatus
+    });
+
+    // Send initial Boiler-5 live snapshot on connect & on explicit subscribe
+    socket.emit("boiler5:live", getLatestBoiler5Live());
+    socket.on("boiler5:subscribe", () => {
+      socket.emit("boiler5:live", getLatestBoiler5Live());
     });
 
     socket.on("telemetry:subscribe", async (payload, ack) => {
