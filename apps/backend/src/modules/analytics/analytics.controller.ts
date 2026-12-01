@@ -56,20 +56,30 @@ export const getElectricityAnalyticsHandler = async (
     const year = req.query.year ? Number(req.query.year) : undefined;
     const force = req.query.force === "true";
 
-    let wbpRate = 1600;
-    let lwbpRate = 1112;
+    let wbpRate = 1553.67;
+    let lwbpRate = 1035.78;
+    let pvRate = 549;
     try {
-      const db = getMongoDb();
-      if (db && typeof db.collection === "function") {
-        const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
-        if (config) {
-          if (config.wbpRate) wbpRate = config.wbpRate;
-          if (config.lwbpRate) lwbpRate = config.lwbpRate;
+      const pgRes = await getPostgresPool().query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
+      const pgCfg = pgRes.rows[0]?.value;
+      if (pgCfg) {
+        if (typeof pgCfg.wbpRate === "number" && pgCfg.wbpRate > 0) wbpRate = pgCfg.wbpRate;
+        if (typeof pgCfg.lwbpRate === "number" && pgCfg.lwbpRate > 0) lwbpRate = pgCfg.lwbpRate;
+        if (typeof pgCfg.pvRate === "number" && pgCfg.pvRate > 0) pvRate = pgCfg.pvRate;
+      } else {
+        const db = getMongoDb();
+        if (db && typeof db.collection === "function") {
+          const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
+          if (config) {
+            if (config.wbpRate) wbpRate = config.wbpRate;
+            if (config.lwbpRate) lwbpRate = config.lwbpRate;
+            if (config.pvRate) pvRate = config.pvRate;
+          }
         }
       }
     } catch {}
 
-    const cacheKey = `${deviceId}_${from || ""}_${to || ""}_${year || ""}_${lwbpRate}_${wbpRate}`;
+    const cacheKey = `${deviceId}_${from || ""}_${to || ""}_${year || ""}_${lwbpRate}_${wbpRate}_${pvRate}`;
     const now = Date.now();
     if (force) {
       electricityAnalyticsCache.delete(cacheKey);
@@ -1468,162 +1478,179 @@ export const getElectricityReportHandler = async (
       return +num.toFixed(2);
     };
 
-    // 1. Query electric_pm_telemetry / minute with hourly deduplication and precise physical energy integration
+    // 1. Query electric_pm_telemetry / minute with per-PM hourly deduplication and exact Standar A energy delta
+    //    (Meter(H+1:00) - Meter(H:00) for completed hours; last_e - first_e for the active ongoing hour)
+    const isExplicitCubicle = ["pm410", "pm411", "pm412", "incoming cubicle wf1", "incoming cubicle wf2", "incoming cubicle pln"].includes(tag.toLowerCase());
     let queryRows: any[] = [];
-    try {
-      const pmSql = `
-        WITH raw_pm AS (
-          SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
-                 volt_an, volt_bn, volt_cn, volt_ln,
-                 current_a, current_b, current_c, current_unbalance,
-                 active_power_total, reactive_power_total, apparent_power_total,
-                 power_factor, frequency,
-                 CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
-                 CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
-                 CASE WHEN thd_volt_c >= 0 AND thd_volt_c <= 100 THEN thd_volt_c ELSE NULL END AS thd_volt_c,
-                 CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
-                 CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
-                 CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                 CASE WHEN active_energy >= 0 THEN active_energy ELSE NULL END AS active_energy
-          FROM electric_pm_telemetry
-          WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
-            AND t_stamp >= ($3::timestamp - INTERVAL '2 hours') AND t_stamp <= ($4 || ' 23:59:59')::timestamp
-            AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
-          UNION ALL
-          SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
-                 volt_an, volt_bn, volt_cn, volt_ln,
-                 current_a, current_b, current_c, current_unbalance,
-                 active_power_total, reactive_power_total, apparent_power_total,
-                 power_factor, frequency,
-                 CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
-                 CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
-                 CASE WHEN thd_volt_c >= 0 AND thd_volt_c <= 100 THEN thd_volt_c ELSE NULL END AS thd_volt_c,
-                 CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
-                 CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
-                 CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                 CASE WHEN active_energy >= 0 THEN active_energy ELSE NULL END AS active_energy
-          FROM electric_pm_telemetry_minute
-          WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
-            AND t_stamp >= ($3::timestamp - INTERVAL '2 hours') AND t_stamp <= ($4 || ' 23:59:59')::timestamp
-            AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
-        ),
-        hourly_dedup AS (
-          SELECT 
-            date_trunc('hour', t_stamp) as h_bucket,
-            AVG(volt_ab) as volt_ab,
-            AVG(volt_bc) as volt_bc,
-            AVG(volt_ca) as volt_ca,
-            AVG(CASE WHEN volt_ll > 50 THEN volt_ll ELSE NULL END) as volt_ll,
-            AVG(volt_an) as volt_an,
-            AVG(volt_bn) as volt_bn,
-            AVG(volt_cn) as volt_cn,
-            AVG(volt_ln) as volt_ln,
-            AVG(current_a) as current_a,
-            AVG(current_b) as current_b,
-            AVG(current_c) as current_c,
-            AVG(current_unbalance) as current_unbalance,
-            AVG(thd_volt_a) as thd_volt_a,
-            AVG(thd_volt_b) as thd_volt_b,
-            AVG(thd_volt_c) as thd_volt_c,
-            AVG(thd_current_a) as thd_current_a,
-            AVG(thd_current_b) as thd_current_b,
-            AVG(thd_current_c) as thd_current_c,
-            AVG(CASE WHEN active_power_total >= 0 AND active_power_total < 10000 THEN active_power_total ELSE NULL END) as kw,
-            AVG(CASE WHEN reactive_power_total IS NOT NULL AND ABS(reactive_power_total) < 10000 THEN reactive_power_total ELSE NULL END) as kvar,
-            AVG(CASE WHEN apparent_power_total IS NOT NULL AND apparent_power_total >= 0 AND apparent_power_total < 10000 THEN apparent_power_total ELSE NULL END) as kva,
-            AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
-            AVG(CASE WHEN frequency >= 40 AND frequency <= 65 THEN frequency ELSE NULL END) as freq,
-            MAX(active_energy) as max_e,
-            MIN(active_energy) as min_e
-          FROM raw_pm
-          GROUP BY date_trunc('hour', t_stamp)
-        ),
-        hourly_with_lag AS (
+    if (!(isExplicitCubicle && (!machine || machine === "all"))) {
+      try {
+        const pmSql = `
+          WITH raw_pm AS (
+            SELECT UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
+                   volt_an, volt_bn, volt_cn, volt_ln,
+                   current_a, current_b, current_c, current_unbalance,
+                   active_power_total, reactive_power_total, apparent_power_total,
+                   power_factor, frequency,
+                   CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
+                   CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
+                   CASE WHEN thd_volt_c >= 0 AND thd_volt_c <= 100 THEN thd_volt_c ELSE NULL END AS thd_volt_c,
+                   CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
+                   CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
+                   CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
+            FROM electric_pm_telemetry
+            WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
+              AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
+              AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
+            UNION ALL
+            SELECT UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
+                   volt_an, volt_bn, volt_cn, volt_ln,
+                   current_a, current_b, current_c, current_unbalance,
+                   active_power_total, reactive_power_total, apparent_power_total,
+                   power_factor, frequency,
+                   CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
+                   CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
+                   CASE WHEN thd_volt_c >= 0 AND thd_volt_c <= 100 THEN thd_volt_c ELSE NULL END AS thd_volt_c,
+                   CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
+                   CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
+                   CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
+            FROM electric_pm_telemetry_minute
+            WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
+              AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
+              AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
+          ),
+          hourly_dedup AS (
+            SELECT
+              pm_id_u,
+              date_trunc('hour', t_stamp) as h_bucket,
+              AVG(volt_ab) as volt_ab,
+              AVG(volt_bc) as volt_bc,
+              AVG(volt_ca) as volt_ca,
+              AVG(CASE WHEN volt_ll > 50 THEN volt_ll ELSE NULL END) as volt_ll,
+              AVG(volt_an) as volt_an,
+              AVG(volt_bn) as volt_bn,
+              AVG(volt_cn) as volt_cn,
+              AVG(volt_ln) as volt_ln,
+              AVG(current_a) as current_a,
+              AVG(current_b) as current_b,
+              AVG(current_c) as current_c,
+              AVG(current_unbalance) as current_unbalance,
+              AVG(thd_volt_a) as thd_volt_a,
+              AVG(thd_volt_b) as thd_volt_b,
+              AVG(thd_volt_c) as thd_volt_c,
+              AVG(thd_current_a) as thd_current_a,
+              AVG(thd_current_b) as thd_current_b,
+              AVG(thd_current_c) as thd_current_c,
+              AVG(CASE WHEN active_power_total >= 0 AND active_power_total < 10000 THEN active_power_total ELSE NULL END) as kw,
+              AVG(CASE WHEN reactive_power_total IS NOT NULL AND ABS(reactive_power_total) < 10000 THEN reactive_power_total ELSE NULL END) as kvar,
+              AVG(CASE WHEN apparent_power_total IS NOT NULL AND apparent_power_total >= 0 AND apparent_power_total < 10000 THEN apparent_power_total ELSE NULL END) as kva,
+              AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
+              AVG(CASE WHEN frequency >= 40 AND frequency <= 65 THEN frequency ELSE NULL END) as freq,
+              (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as first_e,
+              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e
+            FROM raw_pm
+            GROUP BY pm_id_u, date_trunc('hour', t_stamp)
+          ),
+          hourly_with_lead AS (
+            SELECT
+              *,
+              LEAD(first_e) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_e,
+              LEAD(h_bucket) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_bucket
+            FROM hourly_dedup
+          ),
+          hourly_energy AS (
+            SELECT
+              h_bucket,
+              volt_ab, volt_bc, volt_ca, volt_ll,
+              volt_an, volt_bn, volt_cn, volt_ln,
+              current_a, current_b, current_c, current_unbalance,
+              thd_volt_a, thd_volt_b, thd_volt_c,
+              thd_current_a, thd_current_b, thd_current_c,
+              kw, kvar, kva, pf, freq,
+              CASE
+                WHEN first_e IS NOT NULL AND next_first_e IS NOT NULL
+                     AND next_bucket = h_bucket + INTERVAL '1 hour'
+                     AND (next_first_e - first_e) >= 0 AND (next_first_e - first_e) < 50000
+                  THEN (next_first_e - first_e)
+                WHEN first_e IS NOT NULL AND next_first_e IS NOT NULL
+                     AND next_bucket > h_bucket + INTERVAL '1 hour'
+                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
+                     AND (next_first_e - first_e) >= 0 AND (next_first_e - first_e) < 50000
+                  THEN (next_first_e - first_e) / GREATEST(1, EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)
+                WHEN first_e IS NOT NULL AND last_e IS NOT NULL
+                     AND (last_e - first_e) >= 0 AND (last_e - first_e) < 50000
+                  THEN (last_e - first_e)
+                ELSE 0
+              END as h_kwh,
+              CASE
+                WHEN kvar IS NOT NULL THEN ABS(kvar)
+                ELSE 0
+              END as h_kvarh,
+              CASE
+                WHEN kva IS NOT NULL THEN ABS(kva)
+                ELSE 0
+              END as h_kvah
+            FROM hourly_with_lead
+            WHERE h_bucket >= $3::timestamp
+              AND h_bucket <= ($4 || ' 23:59:59')::timestamp
+          )
           SELECT
-            *,
-            LAG(max_e) OVER (ORDER BY h_bucket) as prev_max_e
-          FROM hourly_dedup
-        ),
-        hourly_energy AS (
-          SELECT 
-            h_bucket,
-            volt_ab, volt_bc, volt_ca, volt_ll,
-            volt_an, volt_bn, volt_cn, volt_ln,
-            current_a, current_b, current_c, current_unbalance,
-            thd_volt_a, thd_volt_b, thd_volt_c,
-            thd_current_a, thd_current_b, thd_current_c,
-            kw, kvar, kva, pf, freq,
-            max_e, min_e,
-            CASE 
-              WHEN max_e IS NOT NULL AND prev_max_e IS NOT NULL AND (max_e - prev_max_e) > 0 AND (max_e - prev_max_e) < 5000
-                THEN GREATEST(max_e - prev_max_e, COALESCE(max_e - min_e, 0))
-              WHEN max_e IS NOT NULL AND min_e IS NOT NULL AND (max_e - min_e) > 0 AND (max_e - min_e) < 5000
-                THEN (max_e - min_e)
-              WHEN kw IS NOT NULL AND kw >= 0
-                THEN kw
-              ELSE 0
-            END as h_kwh,
-            CASE 
-              WHEN kvar IS NOT NULL THEN ABS(kvar)
-              ELSE 0
-            END as h_kvarh,
-            CASE 
-              WHEN kva IS NOT NULL THEN ABS(kva)
-              ELSE 0
-            END as h_kvah
-          FROM hourly_with_lag
-          WHERE h_bucket >= $3::timestamp
-        )
-        SELECT 
-          to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
-          ROUND(AVG(volt_an)::numeric, 1) AS vr, 
-          ROUND(AVG(volt_bn)::numeric, 1) AS vs, 
-          ROUND(AVG(volt_cn)::numeric, 1) AS vt,
-          ROUND(AVG(volt_ab)::numeric, 1) AS vrs, 
-          ROUND(AVG(volt_bc)::numeric, 1) AS vst, 
-          ROUND(AVG(volt_ca)::numeric, 1) AS vtr,
-          ROUND(AVG(volt_ll)::numeric, 1) AS vll_avg,
-          ROUND(AVG(volt_ln)::numeric, 1) AS vln_avg,
-          AVG(current_a) AS ir, AVG(current_b) AS is_val, AVG(current_c) AS it, AVG(current_unbalance) AS in_val,
-          AVG(thd_volt_a) AS thdv_r,
-          AVG(thd_volt_b) AS thdv_s,
-          AVG(thd_volt_c) AS thdv_t,
-          AVG(thd_current_a) AS thdi_r,
-          AVG(thd_current_b) AS thdi_s,
-          AVG(thd_current_c) AS thdi_t,
-          ROUND(AVG(kw)::numeric, 1) AS kw,
-          ROUND(AVG(kvar)::numeric, 1) AS kvar,
-          ROUND(AVG(kva)::numeric, 1) AS kva,
-          AVG(pf) AS pf,
-          AVG(freq) AS freq,
-          ROUND(SUM(h_kwh)::numeric, 2) AS kwh,
-          ROUND(SUM(h_kvarh)::numeric, 2) AS kvarh,
-          ROUND(SUM(h_kvah)::numeric, 2) AS kvah,
-          COUNT(*) as sample_count
-        FROM hourly_energy
-        GROUP BY date_trunc('${truncUnit}', h_bucket)
-        ${orderClausePm}
-      `;
-      const pmRes = await pool.query(pmSql, [targetPmId || "%", targetGroup || "%", `${startDate} 00:00:00`, endDate]);
-      if (pmRes.rows.length > 0) {
-        queryRows = pmRes.rows;
+            to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
+            ROUND(AVG(volt_an)::numeric, 1) AS vr,
+            ROUND(AVG(volt_bn)::numeric, 1) AS vs,
+            ROUND(AVG(volt_cn)::numeric, 1) AS vt,
+            ROUND(AVG(volt_ab)::numeric, 1) AS vrs,
+            ROUND(AVG(volt_bc)::numeric, 1) AS vst,
+            ROUND(AVG(volt_ca)::numeric, 1) AS vtr,
+            ROUND(AVG(volt_ll)::numeric, 1) AS vll_avg,
+            ROUND(AVG(volt_ln)::numeric, 1) AS vln_avg,
+            AVG(current_a) AS ir, AVG(current_b) AS is_val, AVG(current_c) AS it, AVG(current_unbalance) AS in_val,
+            AVG(thd_volt_a) AS thdv_r,
+            AVG(thd_volt_b) AS thdv_s,
+            AVG(thd_volt_c) AS thdv_t,
+            AVG(thd_current_a) AS thdi_r,
+            AVG(thd_current_b) AS thdi_s,
+            AVG(thd_current_c) AS thdi_t,
+            ROUND(AVG(kw)::numeric, 1) AS kw,
+            ROUND(AVG(kvar)::numeric, 1) AS kvar,
+            ROUND(AVG(kva)::numeric, 1) AS kva,
+            AVG(pf) AS pf,
+            AVG(freq) AS freq,
+            ROUND(SUM(h_kwh)::numeric, 2) AS kwh,
+            ROUND(SUM(h_kvarh)::numeric, 2) AS kvarh,
+            ROUND(SUM(h_kvah)::numeric, 2) AS kvah,
+            COUNT(*) as sample_count
+          FROM hourly_energy
+          GROUP BY date_trunc('${truncUnit}', h_bucket)
+          ${orderClausePm}
+        `;
+        const pmRes = await pool.query(pmSql, [targetPmId || "%", targetGroup || "%", `${startDate} 00:00:00`, endDate]);
+        if (pmRes.rows.length > 0) {
+          queryRows = pmRes.rows;
+        }
+      } catch (e) {
+        // Fallback
       }
-    } catch (e) {
-      // Fallback
     }
 
     // 2. Query feeder table ONLY if the requested item is explicitly a cubicle / incoming feeder AND no sub-machine was specified.
     // Strictly NEVER substitute feeder transformer data for missing PM or machine data.
-    const isExplicitCubicle = ["pm410", "pm411", "pm412", "incoming cubicle wf1", "incoming cubicle wf2", "incoming cubicle pln"].includes(tag.toLowerCase());
     if (queryRows.length === 0 && isExplicitCubicle && (!machine || machine === "all")) {
       try {
+        const isPlnTable = targetTable === "electric_pln_telemetry";
+        const activePowerCol = isPlnTable ? "active_power" : "active_power_total";
+        const reactivePowerCol = isPlnTable ? "reactive_power" : "reactive_power_total";
+        const apparentPowerCol = isPlnTable ? "apparent_power" : "apparent_power_total";
+
         const feederSql = `
           WITH raw_feeder AS (
             SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    volt_an, volt_bn, volt_cn,
                    current_a, current_b, current_c, current_unbalance,
-                   COALESCE(active_power_total, active_power) AS active_power_total,
-                   reactive_power_total, apparent_power_total,
+                   ${activePowerCol} AS active_power_total,
+                   ${reactivePowerCol} AS reactive_power_total,
+                   ${apparentPowerCol} AS apparent_power_total,
                    power_factor, frequency,
                    CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
                    CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
@@ -1631,15 +1658,16 @@ export const getElectricityReportHandler = async (
                    CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
                    CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
                    CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   active_energy
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
             FROM ${targetTable}
-            WHERE t_stamp >= $1::timestamp AND t_stamp <= ($2 || ' 23:59:59')::timestamp
+            WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
             UNION ALL
             SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    volt_an, volt_bn, volt_cn,
                    current_a, current_b, current_c, current_unbalance,
-                   COALESCE(active_power_total, active_power) AS active_power_total,
-                   reactive_power_total, apparent_power_total,
+                   ${activePowerCol} AS active_power_total,
+                   ${reactivePowerCol} AS reactive_power_total,
+                   ${apparentPowerCol} AS apparent_power_total,
                    power_factor, frequency,
                    CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
                    CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
@@ -1647,12 +1675,12 @@ export const getElectricityReportHandler = async (
                    CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
                    CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
                    CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   active_energy
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
             FROM ${targetTable}_minute
-            WHERE t_stamp >= $1::timestamp AND t_stamp <= ($2 || ' 23:59:59')::timestamp
+            WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
           ),
           hourly_feeder AS (
-            SELECT 
+            SELECT
               date_trunc('hour', t_stamp) as h_bucket,
               AVG(volt_an) as vr,
               AVG(volt_bn) as vs,
@@ -1676,13 +1704,20 @@ export const getElectricityReportHandler = async (
               AVG(CASE WHEN apparent_power_total > 100000 THEN NULL WHEN apparent_power_total > 10000 THEN apparent_power_total / 1000.0 ELSE apparent_power_total END) as kva,
               AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
               AVG(frequency) as freq,
-              MAX(active_energy) as max_e,
-              MIN(active_energy) as min_e
+              (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as first_e,
+              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e
             FROM raw_feeder
             GROUP BY date_trunc('hour', t_stamp)
           ),
+          hourly_feeder_lead AS (
+            SELECT
+              *,
+              LEAD(first_e) OVER (ORDER BY h_bucket) as next_first_e,
+              LEAD(h_bucket) OVER (ORDER BY h_bucket) as next_bucket
+            FROM hourly_feeder
+          ),
           hourly_energy_feeder AS (
-            SELECT 
+            SELECT
               h_bucket,
               vr, vs, vt,
               volt_ab, volt_bc, volt_ca, volt_ll,
@@ -1690,30 +1725,40 @@ export const getElectricityReportHandler = async (
               thd_volt_a, thd_volt_b, thd_volt_c,
               thd_current_a, thd_current_b, thd_current_c,
               kw, kvar, kva, pf, freq,
-              CASE 
-                WHEN max_e IS NOT NULL AND min_e IS NOT NULL AND (max_e - min_e) > 0 AND (max_e - min_e) < 50000
-                  THEN (max_e - min_e)
-                WHEN kw IS NOT NULL AND kw >= 0
-                  THEN kw
+              CASE
+                WHEN first_e IS NOT NULL AND next_first_e IS NOT NULL
+                     AND next_bucket = h_bucket + INTERVAL '1 hour'
+                     AND (next_first_e - first_e) >= 0 AND (next_first_e - first_e) < 50000
+                  THEN (next_first_e - first_e)
+                WHEN first_e IS NOT NULL AND next_first_e IS NOT NULL
+                     AND next_bucket > h_bucket + INTERVAL '1 hour'
+                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
+                     AND (next_first_e - first_e) >= 0 AND (next_first_e - first_e) < 50000
+                  THEN (next_first_e - first_e) / GREATEST(1, EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)
+                WHEN first_e IS NOT NULL AND last_e IS NOT NULL
+                     AND (last_e - first_e) >= 0 AND (last_e - first_e) < 50000
+                  THEN (last_e - first_e)
                 ELSE 0
               END as h_kwh,
-              CASE 
+              CASE
                 WHEN kvar IS NOT NULL THEN ABS(kvar)
                 ELSE 0
               END as h_kvarh,
-              CASE 
+              CASE
                 WHEN kva IS NOT NULL THEN ABS(kva)
                 ELSE 0
               END as h_kvah
-            FROM hourly_feeder
+            FROM hourly_feeder_lead
+            WHERE h_bucket >= $1::timestamp
+              AND h_bucket <= ($2 || ' 23:59:59')::timestamp
           )
-          SELECT 
+          SELECT
             to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
-            ROUND(AVG(vr)::numeric, 1) AS vr, 
-            ROUND(AVG(vs)::numeric, 1) AS vs, 
+            ROUND(AVG(vr)::numeric, 1) AS vr,
+            ROUND(AVG(vs)::numeric, 1) AS vs,
             ROUND(AVG(vt)::numeric, 1) AS vt,
-            ROUND(AVG(volt_ab)::numeric, 1) AS vrs, 
-            ROUND(AVG(volt_bc)::numeric, 1) AS vst, 
+            ROUND(AVG(volt_ab)::numeric, 1) AS vrs,
+            ROUND(AVG(volt_bc)::numeric, 1) AS vst,
             ROUND(AVG(volt_ca)::numeric, 1) AS vtr,
             ROUND(AVG(volt_ll)::numeric, 1) AS vll_avg,
             ROUND(AVG((vr + vs + vt) / 3.0)::numeric, 1) AS vln_avg,
@@ -2167,137 +2212,45 @@ interface PmSeriesPoint {
   status: boolean;
 }
 
-// Meters whose Ignition endpoint reports cumulative active_energy in MWh
-// (pre-Nov-12 13:30 WIB historical rows were stored *1000 as kWh in PostgreSQL)
-const MWH_SCALE_PMS = new Set([
-  "PM134", "PM135", "PM136", "PM139",
-  "PM201", "PM202", "PM206", "PM214",
-  "PM321", "PM325"
-]);
-
-// Meters with 16-bit 65.535 kWh cyclic energy rollover register
-const MOD_65535_PMS = new Set([
-  "PM140", "PM210", "PM211", "PM212", "PM213", "PM215", "PM322"
-]);
-
-const MWH_SCALE_CUTOFF_MS = new Date("2026-11-12T13:30:00+07:00").getTime();
-const F32_SCRATCH_BUF = Buffer.allocUnsafe(4);
-
-function toFloat32Words(v: number): { hi: number; lo: number } {
-  F32_SCRATCH_BUF.writeFloatBE(v, 0);
-  return {
-    hi: F32_SCRATCH_BUF.readUInt16BE(0),
-    lo: F32_SCRATCH_BUF.readUInt16BE(2)
-  };
-}
-
-function fromFloat32Words(hi: number, lo: number): number {
-  F32_SCRATCH_BUF.writeUInt16BE(hi & 0xffff, 0);
-  F32_SCRATCH_BUF.writeUInt16BE(lo & 0xffff, 2);
-  return F32_SCRATCH_BUF.readFloatBE(0);
-}
-
-function isGenuineFloat32(v: number): boolean {
-  if (v <= 0 || !Number.isFinite(v)) return false;
-  F32_SCRATCH_BUF.writeFloatBE(v, 0);
-  return Math.abs(F32_SCRATCH_BUF.readFloatBE(0) - v) <= Math.max(1e-3, v * 1e-6);
-}
-
 /**
- * Runtime unit normalization for MWh meters so DB stays raw while charts display kWh consistently.
- */
-function normalizePmEnergyToKwh(pmId: string, tsMs: number, val: number | null): number | null {
-  if (val === null || !Number.isFinite(val)) return null;
-  if (MWH_SCALE_PMS.has(pmId) && val > 0 && tsMs >= MWH_SCALE_CUTOFF_MS && val < 50000) {
-    return val * 1000;
-  }
-  return val;
-}
-
-/**
- * Compute consumption between two valid cumulative register snapshots, recovering:
- * 1) 16-bit 65.535 cyclic rollovers (using exact minute-wrap count or kW disambiguation)
- * 2) IEEE-754 float32 Modbus hi/lo word-tearing artifacts (wrap-without-carry & premature-carry)
+ * Compute exact consumption delta (kWh) between two valid cumulative register snapshots directly from PostgreSQL.
+ * All 59 Power Meters now report cumulative active_energy directly in kWh (no MWh scaling or 65.535 modulo distortion).
+ * Only rejects extreme hardware register corruption spikes (e.g. > 50,000 kWh in a single step or physically impossible jumps).
  */
 function computePmStepDiff(
-  pmId: string,
   prev: PmSeriesPoint,
-  curr: PmSeriesPoint,
-  minuteWrapCount: number | null = null
-): number {
+  curr: PmSeriesPoint
+): { diff: number; rejectedSpike: boolean } {
   const pVal = prev.val;
   const cVal = curr.val;
-  if (pVal === null || cVal === null || pVal <= 0 || cVal <= 0) return 0;
+  if (pVal === null || cVal === null || pVal <= 0 || cVal <= 0) {
+    return { diff: 0, rejectedSpike: false };
+  }
 
   const dtMs = curr.tsMs - prev.tsMs;
-  // Cap multi-day disconnects / re-tagging discontinuities (>36h) while recovering normal gaps (<=36h)
-  if (dtMs <= 0 || dtMs > 36 * 3600 * 1000) return 0;
+  if (dtMs <= 0 || dtMs > 168 * 3600 * 1000) {
+    return { diff: 0, rejectedSpike: false };
+  }
   const dtH = dtMs / 3600000;
+
+  const rawDiff = cVal - pVal;
+  if (rawDiff <= 0) {
+    return { diff: 0, rejectedSpike: false };
+  }
+
+  // Guard against extreme Modbus/eWON register corruption bounces (e.g. PM140 ±912M kWh jumps)
+  if (rawDiff > Math.max(50000, dtH * 5000)) {
+    return { diff: 0, rejectedSpike: true };
+  }
 
   const pKw = prev.power !== null && prev.power >= 0 && prev.power < 20000 ? prev.power : null;
   const cKw = curr.power !== null && curr.power >= 0 && curr.power < 20000 ? curr.power : null;
-  const avgKw = pKw !== null && cKw !== null ? (pKw + cKw) / 2 : (pKw ?? cKw ?? null);
-  const estKwh = avgKw !== null ? avgKw * dtH : null;
-
-  if (MOD_65535_PMS.has(pmId)) {
-    let raw = cVal - pVal;
-    if (minuteWrapCount !== null) {
-      let d = raw + minuteWrapCount * 65.535;
-      if (d < -0.5) d += 65.535;
-      return d > 0 ? d : 0;
-    }
-    if (estKwh !== null) {
-      const wraps = Math.max(0, Math.round((estKwh - raw) / 65.535));
-      const d = raw + wraps * 65.535;
-      return d > 0 && d < Math.max(1000, estKwh * 4 + 100) ? d : Math.max(0, estKwh);
-    }
-    if (raw < -0.5) raw += 65.535;
-    return raw > 0 ? raw : 0;
+  const maxKw = pKw !== null && cKw !== null ? Math.max(pKw, cKw) : (pKw ?? cKw ?? null);
+  if (maxKw !== null && rawDiff > Math.max(5000, maxKw * dtH * 15 + 500)) {
+    return { diff: 0, rejectedSpike: true };
   }
 
-  const rawDiff = cVal - prev.val!;
-
-  if (pVal >= 8192 && cVal >= 8192 && isGenuineFloat32(pVal) && isGenuineFloat32(cVal)) {
-    const wordStep = Math.pow(2, Math.floor(Math.log2(pVal)) - 7);
-    if (wordStep >= 64) {
-      const w1 = toFloat32Words(pVal);
-      const w2 = toFloat32Words(cVal);
-
-      // Wrap without hi-word carry (negative drop ~ -wordStep)
-      if (w2.hi === w1.hi && w2.lo < w1.lo && (w1.lo - w2.lo) > 0x4000 && rawDiff < 0) {
-        const fixed = fromFloat32Words(w1.hi + 1, w2.lo) - pVal;
-        if (fixed >= 0 && fixed < wordStep * 0.9) return fixed;
-      }
-
-      // Premature hi-word carry without lo-word wrap (or multi-word / exponent jump)
-      if (w2.hi > w1.hi) {
-        if (w2.hi === w1.hi + 1 && w2.lo >= w1.lo && rawDiff > wordStep * 0.55) {
-          const fixed = fromFloat32Words(w1.hi, w2.lo) - pVal;
-          if (fixed >= 0 && fixed < wordStep * 0.9) return fixed;
-        }
-        if (
-          (w2.hi - w1.hi >= 2 || rawDiff > wordStep * 1.15) &&
-          rawDiff > Math.max(wordStep * 0.95, (estKwh ?? 0) * 3 + 200)
-        ) {
-          if (w2.lo >= w1.lo) {
-            const fixed = fromFloat32Words(w1.hi, w2.lo) - pVal;
-            if (fixed >= 0 && fixed <= Math.max((estKwh ?? 100) * 3 + 100, wordStep * 0.9)) return fixed;
-          }
-          const fixedPlus = fromFloat32Words(w1.hi + 1, w2.lo) - pVal;
-          if (fixedPlus >= 0 && fixedPlus <= Math.max((estKwh ?? 100) * 3 + 100, wordStep * 0.9)) return fixedPlus;
-          if (estKwh !== null) return Math.max(0, estKwh);
-        }
-      }
-
-      // Staggered transient hi-word regression during recovery
-      if (w2.hi < w1.hi && rawDiff < 0 && w1.hi - w2.hi <= 2) {
-        const fixed = fromFloat32Words(w1.hi, w2.lo) - pVal;
-        if (fixed >= 0 && fixed < wordStep * 0.9) return fixed;
-      }
-    }
-  }
-
-  return rawDiff >= 0 ? rawDiff : 0;
+  return { diff: rawDiff, rejectedSpike: false };
 }
 
 function getWibMonthAndDay(tsMs: number): { monthKey: string; day: number } {
@@ -2341,7 +2294,7 @@ async function doComputeEquipmentMonthlyBatch(
     FROM electric_pm_telemetry
     WHERE t_stamp >= $1 AND t_stamp <= $2
       AND UPPER(pm_id) NOT IN ('PM410', 'PM411', 'PM412')
-      AND active_energy IS NOT NULL
+      AND active_energy IS NOT NULL AND active_energy > 0
     ORDER BY UPPER(pm_id), date_trunc('hour', t_stamp) ASC, t_stamp ASC
   `;
 
@@ -2356,6 +2309,7 @@ async function doComputeEquipmentMonthlyBatch(
         status_pm8000 as status
       FROM electric_pln_telemetry
       WHERE t_stamp >= $1 AND t_stamp <= $2
+        AND active_energy IS NOT NULL AND active_energy > 0
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromQueryVal, toQueryVal]),
     pool.query(`
@@ -2367,6 +2321,7 @@ async function doComputeEquipmentMonthlyBatch(
         status_pm5500 as status
       FROM electric_wf1_telemetry
       WHERE t_stamp >= $1 AND t_stamp <= $2
+        AND active_energy IS NOT NULL AND active_energy > 0
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromQueryVal, toQueryVal]),
     pool.query(`
@@ -2378,56 +2333,38 @@ async function doComputeEquipmentMonthlyBatch(
         status_pm5500 as status
       FROM electric_wf2_telemetry
       WHERE t_stamp >= $1 AND t_stamp <= $2
+        AND active_energy IS NOT NULL AND active_energy > 0
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromQueryVal, toQueryVal])
   ]);
 
-  // 2. Fetch minute telemetry:
-  //    - Full retained minute window inside [fromQueryVal, toQueryVal] for MOD_65.535 meters (exact multi-wrap counting)
-  //    - Recent 3h window across all meters (including cubicles) for smooth running-hour progressive updates
+  // 2. Fetch recent 3h minute telemetry ONLY when the active current month is requested
+  //    (for smooth running-hour progressive updates without full-month minute table scans)
   let pmMinRows: any[] = [];
   const needProgressive = currentMonth === currentMonthStr || comparisonMonth === currentMonthStr;
-  try {
-    const modPmIds = Array.from(MOD_65535_PMS);
-    const pmMinQuery = needProgressive
-      ? `SELECT UPPER(pm_id) as pm_id,
-                to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp,
-                active_energy::float as value,
-                active_power_total::float as power,
-                status
-         FROM electric_pm_telemetry_minute
-         WHERE active_energy IS NOT NULL
-           AND UPPER(pm_id) NOT IN ('PM410', 'PM411', 'PM412')
-           AND t_stamp >= $1 AND t_stamp <= $2
-           AND (UPPER(pm_id) = ANY($3) OR t_stamp >= $4)
-         ORDER BY UPPER(pm_id), t_stamp ASC`
-      : `SELECT UPPER(pm_id) as pm_id,
-                to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp,
-                active_energy::float as value,
-                active_power_total::float as power,
-                status
-         FROM electric_pm_telemetry_minute
-         WHERE active_energy IS NOT NULL
-           AND UPPER(pm_id) = ANY($3)
-           AND t_stamp >= $1 AND t_stamp <= $2
-         ORDER BY UPPER(pm_id), t_stamp ASC`;
-
-    const pmMinParams = needProgressive
-      ? [fromQueryVal, toQueryVal, modPmIds, minProgressiveFromStr]
-      : [fromQueryVal, toQueryVal, modPmIds];
-
-    const queries: Promise<any>[] = [pool.query(pmMinQuery, pmMinParams)];
-    if (needProgressive) {
-      queries.push(
-        pool.query(`SELECT 'PM410' as pm_id, to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp, active_energy::float as value, (active_power::float / 1000.0) as power, status_pm8000 as status FROM electric_pln_telemetry_minute WHERE t_stamp >= $1 AND active_energy IS NOT NULL ORDER BY t_stamp ASC`, [minProgressiveFromStr]),
-        pool.query(`SELECT 'PM411' as pm_id, to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp, active_energy::float as value, active_power_total::float as power, status_pm5500 as status FROM electric_wf1_telemetry_minute WHERE t_stamp >= $1 AND active_energy IS NOT NULL ORDER BY t_stamp ASC`, [minProgressiveFromStr]),
-        pool.query(`SELECT 'PM412' as pm_id, to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp, active_energy::float as value, active_power_total::float as power, status_pm5500 as status FROM electric_wf2_telemetry_minute WHERE t_stamp >= $1 AND active_energy IS NOT NULL ORDER BY t_stamp ASC`, [minProgressiveFromStr])
-      );
+  if (needProgressive) {
+    try {
+      const minRes = await Promise.all([
+        pool.query(`
+          SELECT UPPER(pm_id) as pm_id,
+                 to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp,
+                 active_energy::float as value,
+                 active_power_total::float as power,
+                 status
+          FROM electric_pm_telemetry_minute
+          WHERE t_stamp >= $1 AND t_stamp <= $2
+            AND UPPER(pm_id) NOT IN ('PM410', 'PM411', 'PM412')
+            AND active_energy IS NOT NULL AND active_energy > 0
+          ORDER BY UPPER(pm_id), t_stamp ASC
+        `, [minProgressiveFromStr, toQueryVal]),
+        pool.query(`SELECT 'PM410' as pm_id, to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp, active_energy::float as value, (active_power::float / 1000.0) as power, status_pm8000 as status FROM electric_pln_telemetry_minute WHERE t_stamp >= $1 AND active_energy IS NOT NULL AND active_energy > 0 ORDER BY t_stamp ASC`, [minProgressiveFromStr]),
+        pool.query(`SELECT 'PM411' as pm_id, to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp, active_energy::float as value, active_power_total::float as power, status_pm5500 as status FROM electric_wf1_telemetry_minute WHERE t_stamp >= $1 AND active_energy IS NOT NULL AND active_energy > 0 ORDER BY t_stamp ASC`, [minProgressiveFromStr]),
+        pool.query(`SELECT 'PM412' as pm_id, to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp, active_energy::float as value, active_power_total::float as power, status_pm5500 as status FROM electric_wf2_telemetry_minute WHERE t_stamp >= $1 AND active_energy IS NOT NULL AND active_energy > 0 ORDER BY t_stamp ASC`, [minProgressiveFromStr])
+      ]);
+      pmMinRows = minRes.flatMap(r => r.rows);
+    } catch (e: any) {
+      console.warn("Minute table query fallback warning:", e.message);
     }
-    const minRes = await Promise.all(queries);
-    pmMinRows = minRes.flatMap(r => r.rows);
-  } catch (e: any) {
-    console.warn("Minute table query fallback warning:", e.message);
   }
 
   // Group hourly and minute records cleanly by pm_id
@@ -2435,13 +2372,12 @@ async function doComputeEquipmentMonthlyBatch(
   const pmMinuteRecords = new Map<string, PmSeriesPoint[]>();
 
   const toSeriesPoint = (row: any): PmSeriesPoint => {
-    const id = row.pm_id;
     const tsMs = new Date(row.t_stamp).getTime();
     const rawVal = row.value !== null && row.value !== undefined ? Number(row.value) : null;
     const statusOk = row.status !== false;
     return {
       tsMs,
-      val: statusOk ? normalizePmEnergyToKwh(id, tsMs, rawVal) : null,
+      val: statusOk && rawVal !== null && Number.isFinite(rawVal) && rawVal > 0 ? rawVal : null,
       power: row.power !== null && row.power !== undefined ? Number(row.power) : null,
       status: statusOk
     };
@@ -2508,8 +2444,23 @@ async function doComputeEquipmentMonthlyBatch(
     }
   } catch {}
 
-  const addDailyDiff = (currDaily: number[], compDaily: number[], startTsMs: number, diff: number) => {
+  const addDailyDiff = (currDaily: number[], compDaily: number[], startTsMs: number, endTsMs: number, diff: number) => {
     if (diff <= 0) return;
+    const dtHours = Math.round((endTsMs - startTsMs) / 3600000);
+    // For multi-hour intervals (e.g. reconnect after brief disconnect or crossing midnight),
+    // distribute proportionally across each hourly slot while preserving 100% of total DB kWh
+    if (dtHours >= 2 && dtHours <= 168) {
+      const slotDiff = diff / dtHours;
+      for (let step = 0; step < dtHours; step++) {
+        const { monthKey, day } = getWibMonthAndDay(startTsMs + step * 3600000);
+        if (monthKey === currentMonth && day >= 1 && day <= daysInCurr) {
+          currDaily[day - 1] += slotDiff;
+        } else if (monthKey === comparisonMonth && day >= 1 && day <= daysInComp) {
+          compDaily[day - 1] += slotDiff;
+        }
+      }
+      return;
+    }
     const { monthKey, day } = getWibMonthAndDay(startTsMs);
     if (monthKey === currentMonth && day >= 1 && day <= daysInCurr) {
       currDaily[day - 1] += diff;
@@ -2526,34 +2477,14 @@ async function doComputeEquipmentMonthlyBatch(
     const currDaily = new Array(daysInCurr).fill(0);
     const compDaily = new Array(daysInComp).fill(0);
 
-    // Precompute minute-level cyclic rollover timestamps for MOD_65.535 meters
-    const wrapTimestamps: number[] = [];
-    if (MOD_65535_PMS.has(pmId) && mRecords.length > 1) {
-      let prevMin: PmSeriesPoint | null = null;
-      for (const mr of mRecords) {
-        if (mr.val !== null && mr.val > 0) {
-          if (prevMin !== null && prevMin.val !== null && (mr.tsMs - prevMin.tsMs) <= 20 * 60 * 1000) {
-            if (mr.val - prevMin.val < -0.5) wrapTimestamps.push(mr.tsMs);
-          }
-          prevMin = mr;
-        }
-      }
-    }
-
-    // Completed hourly intervals: carry forward lastValid across transient status=false / 0 holes
+    // Completed hourly intervals: exact DB cumulative delta with transient corruption spike rejection
     let lastValidHourly: PmSeriesPoint | null = null;
     for (const curr of hRecords) {
       if (curr.val === null || curr.val <= 0) continue;
       if (lastValidHourly !== null) {
-        let minuteWraps: number | null = null;
-        if (MOD_65535_PMS.has(pmId) && mRecords.length > 0 && lastValidHourly.tsMs >= mRecords[0].tsMs - 5 * 60 * 1000) {
-          minuteWraps = 0;
-          for (const wt of wrapTimestamps) {
-            if (wt > lastValidHourly.tsMs && wt <= curr.tsMs) minuteWraps++;
-          }
-        }
-        const diff = computePmStepDiff(pmId, lastValidHourly, curr, minuteWraps);
-        addDailyDiff(currDaily, compDaily, lastValidHourly.tsMs, diff);
+        const { diff, rejectedSpike } = computePmStepDiff(lastValidHourly, curr);
+        if (rejectedSpike) continue;
+        addDailyDiff(currDaily, compDaily, lastValidHourly.tsMs, curr.tsMs, diff);
       }
       lastValidHourly = curr;
     }
@@ -2569,9 +2500,10 @@ async function doComputeEquipmentMonthlyBatch(
       if (prevMin) {
         for (let i = startIdx; i < tailMins.length; i++) {
           const mr = tailMins[i];
-          const minWraps = MOD_65535_PMS.has(pmId) && mr.val !== null && prevMin.val !== null && (mr.val - prevMin.val) < -0.5 ? 1 : 0;
-          const stepDiff = computePmStepDiff(pmId, prevMin, mr, MOD_65535_PMS.has(pmId) ? minWraps : null);
-          addDailyDiff(currDaily, compDaily, prevMin.tsMs, stepDiff);
+          const { diff: stepDiff, rejectedSpike } = computePmStepDiff(prevMin, mr);
+          if (rejectedSpike) continue;
+          if (prevMin.val !== null && mr.val !== null && mr.val < prevMin.val) continue;
+          addDailyDiff(currDaily, compDaily, prevMin.tsMs, mr.tsMs, stepDiff);
           prevMin = mr;
         }
       }

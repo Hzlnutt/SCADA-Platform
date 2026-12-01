@@ -186,7 +186,8 @@ export default function UtilityConfig() {
   };
 
   const sortedTariffs = [...electricityTariffs].sort((a, b) => b.validFrom.localeCompare(a.validFrom));
-  const currentLwbpRate = sortedTariffs[0]?.lwbpRate ?? lwbpRate ?? 1112;
+  const currentLwbpRate = sortedTariffs[0]?.lwbpRate ?? lwbpRate ?? 1035.78;
+  const formatExactRate = (val: number) => val.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 });
 
   return (
     <div className="space-y-6 max-w-7xl">
@@ -226,8 +227,8 @@ export default function UtilityConfig() {
                     .map((tariff) => (
                       <tr key={tariff.validFrom} className="hover:bg-slate-50/55 dark:hover:bg-slate-800/10">
                         <td className="p-3">{formatMonth(tariff.validFrom)}</td>
-                        <td className="p-3 text-right font-mono">Rp {tariff.wbpRate.toLocaleString("id-ID")}</td>
-                        <td className="p-3 text-right font-mono">Rp {tariff.lwbpRate.toLocaleString("id-ID")}</td>
+                        <td className="p-3 text-right font-mono">Rp {formatExactRate(tariff.wbpRate)}</td>
+                        <td className="p-3 text-right font-mono">Rp {formatExactRate(tariff.lwbpRate)}</td>
                         <td className="p-3 text-center">
                           <button
                             type="button"
@@ -265,7 +266,8 @@ export default function UtilityConfig() {
                   <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Tarif WBP (Rp/kWh)</label>
                   <input
                     type="number"
-                    placeholder="Contoh: 1600"
+                    step="any"
+                    placeholder="Contoh: 1553.67"
                     value={newWbpRate}
                     onChange={(e) => setNewWbpRate(e.target.value ? Number(e.target.value) : "")}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition"
@@ -275,7 +277,8 @@ export default function UtilityConfig() {
                   <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Tarif LWBP (Rp/kWh)</label>
                   <input
                     type="number"
-                    placeholder="Contoh: 1112"
+                    step="any"
+                    placeholder="Contoh: 1035.78"
                     value={newLwbpRate}
                     onChange={(e) => setNewLwbpRate(e.target.value ? Number(e.target.value) : "")}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition"
@@ -344,19 +347,19 @@ export default function UtilityConfig() {
                 <div className="bg-white dark:bg-slate-900/80 p-2.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
                   <div className="text-[10px] text-slate-400 font-semibold uppercase">Tarif PLN (LWBP)</div>
                   <div className="text-sm font-bold text-slate-800 dark:text-white font-mono">
-                    Rp {currentLwbpRate.toLocaleString("id-ID")}<span className="text-[10px] font-normal text-slate-400">/kWh</span>
+                    Rp {formatExactRate(currentLwbpRate)}<span className="text-[10px] font-normal text-slate-400">/kWh</span>
                   </div>
                 </div>
                 <div className="bg-white dark:bg-slate-900/80 p-2.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
                   <div className="text-[10px] text-amber-500 font-semibold uppercase">Tarif PV</div>
                   <div className="text-sm font-bold text-amber-600 dark:text-amber-400 font-mono">
-                    Rp {(Number(pvRate) || 0).toLocaleString("id-ID")}<span className="text-[10px] font-normal text-slate-400">/kWh</span>
+                    Rp {formatExactRate(Number(pvRate) || 0)}<span className="text-[10px] font-normal text-slate-400">/kWh</span>
                   </div>
                 </div>
                 <div className="bg-white dark:bg-slate-900/80 p-2.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
                   <div className="text-[10px] text-emerald-500 font-semibold uppercase">Margin Hemat</div>
                   <div className={`text-sm font-bold font-mono ${(currentLwbpRate - (Number(pvRate) || 0)) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500"}`}>
-                    Rp {(currentLwbpRate - (Number(pvRate) || 0)).toLocaleString("id-ID")}<span className="text-[10px] font-normal text-slate-400">/kWh</span>
+                    Rp {formatExactRate(Number((currentLwbpRate - (Number(pvRate) || 0)).toFixed(6)))}<span className="text-[10px] font-normal text-slate-400">/kWh</span>
                   </div>
                 </div>
               </div>

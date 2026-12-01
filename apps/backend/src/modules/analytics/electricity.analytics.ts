@@ -782,7 +782,7 @@ export const getElectricityAnalytics = async (
           CASE WHEN ${energyCol} <= 0 THEN NULL ELSE ${energyCol}::float END AS value
         FROM ${tableName}
         WHERE t_stamp >= $1 AND t_stamp <= $2 AND poi_id = $3
-          AND ${energyCol} IS NOT NULL
+          AND ${energyCol} IS NOT NULL AND ${energyCol} > 0
         ORDER BY date_trunc('hour', t_stamp), t_stamp ASC
       `, [fromQueryVal, toQueryVal, poiFilter]);
       hourlyRecords = res.rows;
@@ -793,7 +793,7 @@ export const getElectricityAnalytics = async (
           CASE WHEN ${energyCol} <= 0 THEN NULL ELSE ${energyCol}::float END AS value
         FROM ${tableName}
         WHERE t_stamp >= $1 AND t_stamp <= $2
-          AND ${energyCol} IS NOT NULL
+          AND ${energyCol} IS NOT NULL AND ${energyCol} > 0
         ORDER BY date_trunc('hour', t_stamp), t_stamp ASC
       `, [fromQueryVal, toQueryVal]);
       hourlyRecords = res.rows;
@@ -866,129 +866,150 @@ export const getElectricityAnalytics = async (
   const dailyHourlyWbpMap = new Map<string, number[]>();
   const dailyHourlyLwbpMap = new Map<string, number[]>();
 
+  const parseWibTsToUtcMs = (tsStr: string): number => {
+    const clean = (tsStr || "").split(".")[0].trim();
+    const [dPart = "1970-01-01", tPart = "00:00:00"] = clean.split(" ");
+    const [y, m, d] = dPart.split("-").map(Number);
+    const [hh, mm = 0, ss = 0] = tPart.split(":").map(Number);
+    return Date.UTC(y || 1970, (m || 1) - 1, d || 1, hh || 0, mm || 0, ss || 0);
+  };
+
   for (let i = 1; i < hourlyRecords.length; i++) {
     const prevRecord = hourlyRecords[i - 1];
     const currRecord = hourlyRecords[i];
     const prevVal = prevRecord.value;
     const currVal = currRecord.value;
-    
-    const prevDateObj = new Date(prevRecord.ts_text);
-    const currDateObj = new Date(currRecord.ts_text);
-    const timeDiffMs = currDateObj.getTime() - prevDateObj.getTime();
 
-    let diff = 0;
-    // Sesuai aturan: data sebelumnya dan data saat ini harus tidak 0 dan tidak null baru bisa dihitung selisihnya
-    // Only calculate diff if consecutive records are consecutive hours (<= 90 minutes)
-    // If there is a gap or power meter was offline / uninitialized (0 or null in between), do not assume consumption -> diff = 0
+    const prevTsStr = (prevRecord.ts_text || "").split(".")[0];
+    const currTsStr = (currRecord.ts_text || "").split(".")[0];
+    const [prevDateStr, prevTimeStr = "00:00:00"] = prevTsStr.split(" ");
+    const [currDateStr, currTimeStr = "00:00:00"] = currTsStr.split(" ");
+
+    const prevHour = parseInt(prevTimeStr.split(":")[0], 10) || 0;
+    const currHour = parseInt(currTimeStr.split(":")[0], 10) || 0;
+    const [py, pm, pd] = prevDateStr.split("-").map(Number);
+    const [cy, cm, cd] = currDateStr.split("-").map(Number);
+    const prevHourUtcMs = Date.UTC(py || 1970, (pm || 1) - 1, pd || 1, prevHour, 0, 0);
+    const currHourUtcMs = Date.UTC(cy || 1970, (cm || 1) - 1, cd || 1, currHour, 0, 0);
+    const timeDiffMs = parseWibTsToUtcMs(currTsStr) - parseWibTsToUtcMs(prevTsStr);
+    const dtHours = Math.max(1, Math.round((currHourUtcMs - prevHourUtcMs) / 3600000));
+
+    let totalStepDiff = 0;
+    let distributeSteps = 1;
+    // Sesuai aturan: data sebelumnya dan data saat ini harus tidak 0 dan tidak null baru bisa dihitung selisihnya.
+    // Jika terjadi jeda singkat (<= 6 jam, misal 1 baris active_energy NULL di tengah hari),
+    // selisih aktual meter tetap dipertahankan dan dibagi merata ke slot jam yang terlewat agar total kWh 100% akurat sesuai DB.
     if (
       currVal !== null &&
       prevVal !== null &&
       !isNaN(currVal) &&
       !isNaN(prevVal) &&
       currVal > 0 &&
-      prevVal > 0
+      prevVal > 0 &&
+      timeDiffMs > 0
     ) {
       if (timeDiffMs <= 90 * 60 * 1000) {
-        diff = currVal - prevVal;
-        if (diff < 0) diff = 0; // Guard against resets or anomalies
+        totalStepDiff = Math.max(0, currVal - prevVal);
+        distributeSteps = 1;
+      } else if (timeDiffMs <= 6.5 * 60 * 60 * 1000 && dtHours >= 2 && dtHours <= 6) {
+        totalStepDiff = Math.max(0, currVal - prevVal);
+        distributeSteps = dtHours;
       }
     }
 
-    const prevTsStr = (prevRecord.ts_text || "").split(".")[0];
-    const currTsStr = (currRecord.ts_text || "").split(".")[0];
-
-    const [prevDateStr, prevTimeStr = "00:00:00"] = prevTsStr.split(" ");
-    const [currDateStr, currTimeStr = "00:00:00"] = currTsStr.split(" ");
-
-    const prevHour = parseInt(prevTimeStr.split(":")[0], 10);
-    const currHour = parseInt(currTimeStr.split(":")[0], 10);
+    const slotDiff = distributeSteps > 0 ? totalStepDiff / distributeSteps : 0;
 
     // Standar A (Start-of-Interval):
     // Konsumsi selisih Meter(curr) - Meter(prev) dicatat pada jam awal interval (prevHour & prevDateStr)
     // Contoh: Meter(08:00) - Meter(07:00) = Konsumsi jam 07:00 (rentang 07:00:00 - 07:59:59)
-    const dateStr = prevDateStr;
-    const targetHour = prevHour;
-    const monthStr = dateStr.substring(0, 7);
-    const isToday = dateStr === todayStr;
-    const isCurrentMonth = monthStr === currentMonthStr;
+    for (let step = 0; step < distributeSteps; step++) {
+      const slotDt = new Date(prevHourUtcMs + step * 3600000);
+      const dateStr = `${slotDt.getUTCFullYear()}-${String(slotDt.getUTCMonth() + 1).padStart(2, "0")}-${String(slotDt.getUTCDate()).padStart(2, "0")}`;
+      const targetHour = slotDt.getUTCHours();
+      const diff = slotDiff;
+      const monthStr = dateStr.substring(0, 7);
+      const isToday = dateStr === todayStr;
+      const isCurrentMonth = monthStr === currentMonthStr;
 
-    // Check if current interval falls within the requested date range [fromStr, toStr]
-    const inRange = (!fromStr || dateStr >= fromStr) && (!toStr || dateStr <= toStr);
+      // Check if current interval falls within the requested date range [fromStr, toStr]
+      const inRange = (!fromStr || dateStr >= fromStr) && (!toStr || dateStr <= toStr);
 
-    // Get matching tariff for this date
-    const recordTariff = getTariffForDate(dateStr, tariffs);
+      // Get matching tariff for this date
+      const recordTariff = getTariffForDate(dateStr, tariffs);
 
-    // WBP is 17:00 to 22:00 WIB (hours 17, 18, 19, 20, 21)
-    const isWbp = targetHour >= 17 && targetHour <= 21;
+      // WBP is 17:00 to 22:00 WIB (hours 17, 18, 19, 20, 21)
+      const isWbp = targetHour >= 17 && targetHour <= 21;
 
-    if (inRange) {
-      if (isWbp) {
-        const cost = diff * recordTariff.wbpRate;
-        wbpKwh += diff;
-        totalWbpCost += cost;
-        if (isToday) {
-          todayWbpKwh += diff;
-          todayWbpCost += cost;
+      if (inRange) {
+        if (isWbp) {
+          const cost = diff * recordTariff.wbpRate;
+          wbpKwh += diff;
+          totalWbpCost += cost;
+          if (isToday) {
+            todayWbpKwh += diff;
+            todayWbpCost += cost;
+          }
+          if (isCurrentMonth) {
+            monthlyWbpKwh += diff;
+            monthlyWbpCost += cost;
+          }
+          monthlyWbpCostMap.set(monthStr, (monthlyWbpCostMap.get(monthStr) || 0) + cost);
+          dailyWbpMap.set(dateStr, (dailyWbpMap.get(dateStr) || 0) + diff);
+        } else {
+          const cost = diff * recordTariff.lwbpRate;
+          lwbpKwh += diff;
+          totalLwbpCost += cost;
+          if (isToday) {
+            todayLwbpKwh += diff;
+            todayLwbpCost += cost;
+          }
+          if (isCurrentMonth) {
+            monthlyLwbpKwh += diff;
+            monthlyLwbpCost += cost;
+          }
+          monthlyLwbpCostMap.set(monthStr, (monthlyLwbpCostMap.get(monthStr) || 0) + cost);
+          dailyLwbpMap.set(dateStr, (dailyLwbpMap.get(dateStr) || 0) + diff);
         }
-        if (isCurrentMonth) {
-          monthlyWbpKwh += diff;
-          monthlyWbpCost += cost;
+
+        dailyMap.set(dateStr, (dailyMap.get(dateStr) || 0) + diff);
+
+        // Group by Month (total + WBP/LWBP split)
+        monthlyMap.set(monthStr, (monthlyMap.get(monthStr) || 0) + diff);
+        if (isWbp) {
+          monthlyWbpMap.set(monthStr, (monthlyWbpMap.get(monthStr) || 0) + diff);
+        } else {
+          monthlyLwbpMap.set(monthStr, (monthlyLwbpMap.get(monthStr) || 0) + diff);
         }
-        monthlyWbpCostMap.set(monthStr, (monthlyWbpCostMap.get(monthStr) || 0) + cost);
-        dailyWbpMap.set(dateStr, (dailyWbpMap.get(dateStr) || 0) + diff);
-      } else {
-        const cost = diff * recordTariff.lwbpRate;
-        lwbpKwh += diff;
-        totalLwbpCost += cost;
-        if (isToday) {
-          todayLwbpKwh += diff;
-          todayLwbpCost += cost;
+
+        // Track peak demand
+        const slotIso = `${dateStr}T${String(targetHour).padStart(2, "0")}:00:00+07:00`;
+        if (diff > maxDiff) {
+          maxDiff = diff;
+          peakDemandTs = new Date(slotIso);
         }
-        if (isCurrentMonth) {
-          monthlyLwbpKwh += diff;
-          monthlyLwbpCost += cost;
+        const currentMonthPeak = monthlyPeakMap.get(monthStr) || 0;
+        if (diff > currentMonthPeak) {
+          monthlyPeakMap.set(monthStr, diff);
+          monthlyPeakTsMap.set(monthStr, new Date(slotIso));
         }
-        monthlyLwbpCostMap.set(monthStr, (monthlyLwbpCostMap.get(monthStr) || 0) + cost);
-        dailyLwbpMap.set(dateStr, (dailyLwbpMap.get(dateStr) || 0) + diff);
       }
 
-      dailyMap.set(dateStr, (dailyMap.get(dateStr) || 0) + diff);
-
-      // Group by Month (total + WBP/LWBP split)
-      monthlyMap.set(monthStr, (monthlyMap.get(monthStr) || 0) + diff);
-      if (isWbp) {
-        monthlyWbpMap.set(monthStr, (monthlyWbpMap.get(monthStr) || 0) + diff);
-      } else {
-        monthlyLwbpMap.set(monthStr, (monthlyLwbpMap.get(monthStr) || 0) + diff);
+      // Accumulate for daily hourly map (total + WBP/LWBP split)
+      if (!dailyHourlyMap.has(dateStr)) {
+        dailyHourlyMap.set(dateStr, Array.from({ length: 24 }, () => 0));
+        dailyHourlyWbpMap.set(dateStr, Array.from({ length: 24 }, () => 0));
+        dailyHourlyLwbpMap.set(dateStr, Array.from({ length: 24 }, () => 0));
       }
-
-      // Track peak demand
-      if (diff > maxDiff) {
-        maxDiff = diff;
-        peakDemandTs = prevRecord.ts_text ? new Date(prevRecord.ts_text) : null;
-      }
-      const currentMonthPeak = monthlyPeakMap.get(monthStr) || 0;
-      if (diff > currentMonthPeak) {
-        monthlyPeakMap.set(monthStr, diff);
-        monthlyPeakTsMap.set(monthStr, prevRecord.ts_text ? new Date(prevRecord.ts_text) : new Date());
-      }
-    }
-
-    // Accumulate for daily hourly map (total + WBP/LWBP split)
-    if (!dailyHourlyMap.has(dateStr)) {
-      dailyHourlyMap.set(dateStr, Array.from({ length: 24 }, () => 0));
-      dailyHourlyWbpMap.set(dateStr, Array.from({ length: 24 }, () => 0));
-      dailyHourlyLwbpMap.set(dateStr, Array.from({ length: 24 }, () => 0));
-    }
-    const dayHours = dailyHourlyMap.get(dateStr)!;
-    const dayWbpHours = dailyHourlyWbpMap.get(dateStr)!;
-    const dayLwbpHours = dailyHourlyLwbpMap.get(dateStr)!;
-    if (targetHour >= 0 && targetHour < 24) {
-      dayHours[targetHour] += diff;
-      if (isWbp) {
-        dayWbpHours[targetHour] += diff;
-      } else {
-        dayLwbpHours[targetHour] += diff;
+      const dayHours = dailyHourlyMap.get(dateStr)!;
+      const dayWbpHours = dailyHourlyWbpMap.get(dateStr)!;
+      const dayLwbpHours = dailyHourlyLwbpMap.get(dateStr)!;
+      if (targetHour >= 0 && targetHour < 24) {
+        dayHours[targetHour] += diff;
+        if (isWbp) {
+          dayWbpHours[targetHour] += diff;
+        } else {
+          dayLwbpHours[targetHour] += diff;
+        }
       }
     }
   }
@@ -1106,11 +1127,27 @@ export const getElectricityAnalytics = async (
               hourlyWbpValues[currentWibHour - 1] = prevHourKwh;
               todayWbpKwh += prevHourKwh;
               todayWbpCost += pCost;
+              monthlyWbpKwh += prevHourKwh;
+              monthlyWbpCost += pCost;
+              wbpKwh += prevHourKwh;
+              totalWbpCost += pCost;
+              dailyWbpMap.set(todayStr, (dailyWbpMap.get(todayStr) || 0) + prevHourKwh);
+              monthlyWbpMap.set(currentMonthStr, (monthlyWbpMap.get(currentMonthStr) || 0) + prevHourKwh);
+              monthlyWbpCostMap.set(currentMonthStr, (monthlyWbpCostMap.get(currentMonthStr) || 0) + pCost);
             } else {
               hourlyLwbpValues[currentWibHour - 1] = prevHourKwh;
               todayLwbpKwh += prevHourKwh;
               todayLwbpCost += pCost;
+              monthlyLwbpKwh += prevHourKwh;
+              monthlyLwbpCost += pCost;
+              lwbpKwh += prevHourKwh;
+              totalLwbpCost += pCost;
+              dailyLwbpMap.set(todayStr, (dailyLwbpMap.get(todayStr) || 0) + prevHourKwh);
+              monthlyLwbpMap.set(currentMonthStr, (monthlyLwbpMap.get(currentMonthStr) || 0) + prevHourKwh);
+              monthlyLwbpCostMap.set(currentMonthStr, (monthlyLwbpCostMap.get(currentMonthStr) || 0) + pCost);
             }
+            dailyMap.set(todayStr, (dailyMap.get(todayStr) || 0) + prevHourKwh);
+            monthlyMap.set(currentMonthStr, (monthlyMap.get(currentMonthStr) || 0) + prevHourKwh);
           }
         }
       }
@@ -1425,15 +1462,15 @@ export const getElectricityAnalytics = async (
   const actualSummaryWbpKwh = Number(wbpKwh.toFixed(2));
   const actualSummaryLwbpKwh = Number(lwbpKwh.toFixed(2));
   const actualSummaryTotalKwh = Number((actualSummaryWbpKwh + actualSummaryLwbpKwh).toFixed(2));
-  const calculatedSummaryWbpCost = Number((actualSummaryWbpKwh * summaryTariff.wbpRate).toFixed(2));
-  const calculatedSummaryLwbpCost = Number((actualSummaryLwbpKwh * summaryTariff.lwbpRate).toFixed(2));
+  const calculatedSummaryWbpCost = Number(totalWbpCost.toFixed(2));
+  const calculatedSummaryLwbpCost = Number(totalLwbpCost.toFixed(2));
   const calculatedSummaryTotalCost = Number((calculatedSummaryWbpCost + calculatedSummaryLwbpCost).toFixed(2));
 
   const actualTodayWbpKwh = Number(todayWbpKwh.toFixed(2));
   const actualTodayLwbpKwh = Number(todayLwbpKwh.toFixed(2));
   const actualTodayKwh = Number((actualTodayWbpKwh + actualTodayLwbpKwh).toFixed(2));
-  const calculatedTodayWbpCost = Number((actualTodayWbpKwh * summaryTariff.wbpRate).toFixed(2));
-  const calculatedTodayLwbpCost = Number((actualTodayLwbpKwh * summaryTariff.lwbpRate).toFixed(2));
+  const calculatedTodayWbpCost = Number(todayWbpCost.toFixed(2));
+  const calculatedTodayLwbpCost = Number(todayLwbpCost.toFixed(2));
   const calculatedTodayCost = Number((calculatedTodayWbpCost + calculatedTodayLwbpCost).toFixed(2));
 
   return {

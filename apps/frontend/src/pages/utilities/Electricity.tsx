@@ -5059,7 +5059,7 @@ export default function Electricity() {
               `Estimasi Biaya: Rp ${cost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
             ];
             if (isHourlyView) {
-              lines.push(`Zona Tarif: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${activeRate.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kWh)`);
+              lines.push(`Zona Tarif: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${activeRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh)`);
             }
             return lines;
           }
@@ -5760,7 +5760,7 @@ export default function Electricity() {
               }
             }
             if (isHourlyView) {
-              lines.push(`Zona Tarif PLN: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${plnRate.toLocaleString("id-ID", { minimumFractionDigits: 2 })}/kWh)`);
+              lines.push(`Zona Tarif PLN: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${plnRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh)`);
             }
             return [...lines, ...weatherLines];
           }
@@ -6559,7 +6559,7 @@ export default function Electricity() {
                 ) : (
                   <>
                     Selisih Tarif: <strong className="font-mono font-bold text-emerald-600 dark:text-emerald-300">
-                      Rp {(executiveSummary.effectiveLwbpRate - executiveSummary.effectivePvRate).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kWh
+                      Rp {Number((executiveSummary.effectiveLwbpRate - executiveSummary.effectivePvRate).toFixed(6)).toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh
                     </strong>
                   </>
                 )}
@@ -7606,7 +7606,7 @@ export default function Electricity() {
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
-                      Tarif PV: Rp {monthlySelectedMetrics.effectivePvRate.toLocaleString("id-ID")}/kWh
+                      Tarif PV: Rp {monthlySelectedMetrics.effectivePvRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh
                     </div>
                   </div>
 
@@ -7841,7 +7841,7 @@ export default function Electricity() {
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
-                      Tarif PV: Rp {monthlySelectedMetrics.effectivePvRate.toLocaleString("id-ID")}/kWh
+                      Tarif PV: Rp {monthlySelectedMetrics.effectivePvRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh
                     </div>
                   </div>
 
@@ -7917,7 +7917,7 @@ export default function Electricity() {
                       </div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-500 dark:text-slate-400">
-                      Tarif PV: Rp {monthlySelectedMetrics.effectivePvRate.toLocaleString("id-ID")}/kWh
+                      Tarif PV: Rp {monthlySelectedMetrics.effectivePvRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh
                     </div>
                   </div>
 

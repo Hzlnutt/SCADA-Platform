@@ -13,9 +13,11 @@ interface SummaryItem {
   no?: number;
   name?: string;
   itemName?: string;
+  isSubFeeder?: boolean;
   lwbp: number;
   wbp: number;
-  avgPowerFactor: number;
+  totalKwh?: number;
+  avgPowerFactor: number | null;
   estCost: number;
   estPenghematan: number;
   estNetCost: number;
@@ -58,13 +60,15 @@ interface PreviewData {
   metadata: any;
   summary: {
     items: SummaryItem[];
+    totalPlantLwbp?: number;
+    totalPlantWbp?: number;
     totalPlantKwh: number;
     totalPlnKwh: number;
     totalSolarKwh: number;
     totalCost: number;
     totalPenghematan: number;
     totalNetCost: number;
-    avgPowerFactor: number;
+    avgPowerFactor: number | null;
   };
   rows: ExportRow[];
   totalRows: number;
@@ -74,10 +78,13 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const formatDateStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(value);
+  new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 
 const formatNumber = (value: number | undefined | null) =>
   (value ?? 0).toLocaleString("id-ID", { maximumFractionDigits: 2 });
+
+const formatTariff = (value: number | undefined | null) =>
+  (value ?? 0).toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 });
 
 export function ElectricityExportModal({ isOpen, onClose, isDark }: Props) {
   const todayStr = useMemo(() => formatDateStr(new Date()), []);
@@ -342,8 +349,8 @@ export function ElectricityExportModal({ isOpen, onClose, isDark }: Props) {
           {/* Preview Section */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 overflow-hidden">
             {/* Preview Navigation Tabs */}
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-800/50">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-800/50">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
                   Preview Laporan Excel
                 </span>
@@ -354,7 +361,7 @@ export function ElectricityExportModal({ isOpen, onClose, isDark }: Props) {
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
+              <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs overflow-x-auto scrollbar-thin whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => setActivePreviewTab("summary")}
@@ -384,208 +391,250 @@ export function ElectricityExportModal({ isOpen, onClose, isDark }: Props) {
             <div className="p-3">
               {activePreviewTab === "summary" ? (
                 /* Tab 1: Dashboard Utama Table */
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
-                      <tr>
-                        <th className="py-2.5 px-3">Nama Item</th>
-                        <th className="py-2.5 px-3 text-right">LWBP (kWh)</th>
-                        <th className="py-2.5 px-3 text-right">WBP (kWh)</th>
-                        <th className="py-2.5 px-3 text-right">Total (kWh)</th>
-                        <th className="py-2.5 px-3 text-right">Power Factor</th>
-                        <th className="py-2.5 px-3 text-right">Est Cost</th>
-                        <th className="py-2.5 px-3 text-right">Est Penghematan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {previewData?.summary?.items && previewData.summary.items.length > 0 ? (
-                        previewData.summary.items.map((item, idx) => {
-                          const name = item.itemName || item.name || `Item ${idx + 1}`;
-                          const lwbp = item.lwbp ?? 0;
-                          const wbp = item.wbp ?? 0;
-                          const totKwh = lwbp + wbp;
-                          const pfStr = typeof item.avgPowerFactor === "number" && !isNaN(item.avgPowerFactor)
-                            ? item.avgPowerFactor.toFixed(3)
-                            : "-";
-                          return (
-                            <tr key={idx} className="hover:bg-slate-100/40 dark:hover:bg-slate-800/40 transition">
-                              <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                                <span className={`h-2 w-2 rounded-full ${
-                                  name.startsWith("POI") ? "bg-emerald-500" :
-                                  name === "Incoming PLN" ? "bg-blue-500" : "bg-cyan-500"
-                                }`} />
-                                {name}
+                <div className="space-y-2.5">
+                  <div className="overflow-x-auto scrollbar-thin">
+                    <table className="w-full min-w-[680px] text-xs text-left border-collapse">
+                      <thead className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+                        <tr>
+                          <th className="py-2.5 px-3">Nama Item</th>
+                          <th className="py-2.5 px-3 text-right">LWBP (kWh)</th>
+                          <th className="py-2.5 px-3 text-right">WBP (kWh)</th>
+                          <th className="py-2.5 px-3 text-right">Total (kWh)</th>
+                          <th className="py-2.5 px-3 text-right">Power Factor</th>
+                          <th className="py-2.5 px-3 text-right">Est Cost</th>
+                          <th className="py-2.5 px-3 text-right">Est Penghematan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {previewData?.summary?.items && previewData.summary.items.length > 0 ? (
+                          previewData.summary.items.map((item, idx) => {
+                            const name = item.itemName || item.name || `Item ${idx + 1}`;
+                            const isSubFeeder = item.isSubFeeder ?? (name === "Fact-1" || name === "Fact-2");
+                            const lwbp = item.lwbp ?? 0;
+                            const wbp = item.wbp ?? 0;
+                            const totKwh = item.totalKwh ?? Number((lwbp + wbp).toFixed(2));
+                            const pfStr = typeof item.avgPowerFactor === "number" && !isNaN(item.avgPowerFactor)
+                              ? item.avgPowerFactor.toFixed(3)
+                              : "-";
+                            return (
+                              <tr
+                                key={idx}
+                                className={`hover:bg-slate-100/40 dark:hover:bg-slate-800/40 transition ${
+                                  isSubFeeder ? "bg-slate-50/60 dark:bg-slate-800/25" : ""
+                                }`}
+                              >
+                                <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap">
+                                  <span className={`h-2 w-2 rounded-full flex-shrink-0 ${
+                                    name.startsWith("POI") ? "bg-emerald-500" :
+                                    name === "Incoming PLN" ? "bg-blue-500" : "bg-cyan-500"
+                                  }`} />
+                                  <span>{name}</span>
+                                  {isSubFeeder && (
+                                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/20">
+                                      Sub-Feeder PLN
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-slate-600 dark:text-slate-300">
+                                  {formatNumber(lwbp)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-slate-600 dark:text-slate-300">
+                                  {formatNumber(wbp)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-slate-800 dark:text-slate-100">
+                                  {formatNumber(totKwh)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold">
+                                  {pfStr}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-200">
+                                  {formatCurrency(item.estCost ?? 0)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  {formatCurrency(item.estPenghematan ?? 0)}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        ) : (
+                          <tr>
+                            <td colSpan={7} className="py-8 text-center text-slate-400 dark:text-slate-500">
+                              {previewLoading ? "Sedang menghitung ringkasan data..." : "Tidak ada data pada rentang waktu yang dipilih."}
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                      {previewData?.summary?.items && previewData.summary.items.length > 0 && (() => {
+                        const primaryItems = previewData.summary.items.filter(
+                          (it) => !(it.isSubFeeder ?? (it.name === "Fact-1" || it.name === "Fact-2"))
+                        );
+                        const plantLwbp = previewData.summary.totalPlantLwbp ?? primaryItems.reduce((a, b) => a + (b.lwbp ?? 0), 0);
+                        const plantWbp = previewData.summary.totalPlantWbp ?? primaryItems.reduce((a, b) => a + (b.wbp ?? 0), 0);
+                        const plantKwh = previewData.summary.totalPlantKwh ?? (plantLwbp + plantWbp);
+                        return (
+                          <tfoot className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2 border-slate-300 dark:border-slate-700">
+                            <tr>
+                              <td className="py-2.5 px-3 text-slate-800 dark:text-white whitespace-nowrap">
+                                TOTAL PLANT (PLN + PV)
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-600 dark:text-slate-300">
-                                {formatNumber(lwbp)}
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-800 dark:text-slate-100">
+                                {formatNumber(plantLwbp)}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-600 dark:text-slate-300">
-                                {formatNumber(wbp)}
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-800 dark:text-slate-100">
+                                {formatNumber(plantWbp)}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold text-slate-800 dark:text-slate-100">
-                                {formatNumber(totKwh)}
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white font-extrabold">
+                                {formatNumber(plantKwh)}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold">
-                                {pfStr}
+                              <td className="py-2.5 px-3 text-right font-mono text-purple-600 dark:text-purple-400">
+                                {typeof previewData.summary?.avgPowerFactor === "number" && !isNaN(previewData.summary.avgPowerFactor)
+                                  ? previewData.summary.avgPowerFactor.toFixed(3)
+                                  : "-"}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-200">
-                                {formatCurrency(item.estCost ?? 0)}
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white">
+                                {formatCurrency(previewData.summary?.totalCost ?? 0)}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                                {(item.estPenghematan ?? 0) > 0 ? formatCurrency(item.estPenghematan) : "Rp 0"}
+                              <td className="py-2.5 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                                {formatCurrency(previewData.summary?.totalPenghematan ?? 0)}
                               </td>
                             </tr>
-                          );
-                        })
-                      ) : (
-                        <tr>
-                          <td colSpan={7} className="py-8 text-center text-slate-400 dark:text-slate-500">
-                            {previewLoading ? "Sedang menghitung ringkasan data..." : "Tidak ada data pada rentang waktu yang dipilih."}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                    {previewData?.summary?.items && previewData.summary.items.length > 0 && (
-                      <tfoot className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2 border-slate-300 dark:border-slate-700">
-                        <tr>
-                          <td className="py-2.5 px-3 text-slate-800 dark:text-white">TOTAL KESELURUHAN</td>
-                          <td className="py-2.5 px-3 text-right font-mono text-slate-800 dark:text-slate-100">
-                            {formatNumber(previewData.summary.items.reduce((a, b) => a + (b.lwbp ?? 0), 0))}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-slate-800 dark:text-slate-100">
-                            {formatNumber(previewData.summary.items.reduce((a, b) => a + (b.wbp ?? 0), 0))}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white font-extrabold">
-                            {formatNumber(previewData.summary.items.reduce((a, b) => a + (b.lwbp ?? 0) + (b.wbp ?? 0), 0))}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-purple-600 dark:text-purple-400">
-                            {typeof previewData.summary?.avgPowerFactor === "number" && !isNaN(previewData.summary.avgPowerFactor)
-                              ? previewData.summary.avgPowerFactor.toFixed(3)
-                              : "-"}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-slate-900 dark:text-white">
-                            {formatCurrency(previewData.summary?.totalCost ?? 0)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
-                            {formatCurrency(previewData.summary?.totalPenghematan ?? 0)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    )}
-                  </table>
+                          </tfoot>
+                        );
+                      })()}
+                    </table>
+                  </div>
+                  {previewData?.metadata && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        * Total Plant menjumlahkan <strong>Incoming PLN + POI-1 + POI-2</strong> (Fact-1 & Fact-2 adalah sub-feeder PLN, tidak dijumlahkan ganda).
+                      </span>
+                      <span className="font-mono">
+                        Tarif Config: LWBP Rp {formatTariff(previewData.metadata.lwbpRate)} · WBP Rp {formatTariff(previewData.metadata.wbpRate)} · PV Rp {formatTariff(previewData.metadata.pvRate)}/kWh
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : (
-                /* Tab 2: Data Kelistrikan Table - Grouped 23-column format */
-                <div className="overflow-x-auto max-h-72 overflow-y-auto">
-                  <table className="text-xs text-left" style={{ minWidth: "1750px" }}>
-                    <thead className="text-[9px] font-bold uppercase tracking-wider sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700 shadow-xs">
-                      {/* Row 1: Merged Group Header with distinct theme colors */}
-                      <tr>
-                        <th className="py-2.5 px-3 whitespace-nowrap text-center bg-slate-800 text-white border-r border-slate-700" rowSpan={2}>
-                          Tgl / Waktu
-                        </th>
-                        <th className="py-2 px-3 text-center bg-blue-700 text-white border-r border-blue-600" colSpan={5}>
-                          PLN (Incoming)
-                        </th>
-                        <th className="py-2 px-3 text-center bg-cyan-700 text-white border-r border-cyan-600" colSpan={5}>
-                          Feeder Fact-1
-                        </th>
-                        <th className="py-2 px-3 text-center bg-teal-700 text-white border-r border-teal-600" colSpan={5}>
-                          Feeder Fact-2
-                        </th>
-                        <th className="py-2 px-3 text-center bg-emerald-700 text-white border-r border-emerald-600" colSpan={6}>
-                          Solar PV Generation
-                        </th>
-                        <th className="py-2 px-3 text-center bg-purple-700 text-white" colSpan={1}>
-                          Ringkasan Finansial
-                        </th>
-                      </tr>
-                      {/* Row 2: Sub-headers */}
-                      <tr className="bg-slate-100/95 dark:bg-slate-800/95 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                        {/* PLN */}
-                        <th className="py-1.5 px-2 text-right text-blue-700 dark:text-blue-400">LWBP</th>
-                        <th className="py-1.5 px-2 text-right text-blue-700 dark:text-blue-400">WBP</th>
-                        <th className="py-1.5 px-2 text-right text-blue-800 dark:text-blue-300 font-extrabold">Total</th>
-                        <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF PLN</th>
-                        <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost PLN</th>
-                        {/* Fact-1 */}
-                        <th className="py-1.5 px-2 text-right text-cyan-700 dark:text-cyan-400">LWBP</th>
-                        <th className="py-1.5 px-2 text-right text-cyan-700 dark:text-cyan-400">WBP</th>
-                        <th className="py-1.5 px-2 text-right text-cyan-800 dark:text-cyan-300 font-extrabold">Total</th>
-                        <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF Fact-1</th>
-                        <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost F-1</th>
-                        {/* Fact-2 */}
-                        <th className="py-1.5 px-2 text-right text-teal-700 dark:text-teal-400">LWBP</th>
-                        <th className="py-1.5 px-2 text-right text-teal-700 dark:text-teal-400">WBP</th>
-                        <th className="py-1.5 px-2 text-right text-teal-800 dark:text-teal-300 font-extrabold">Total</th>
-                        <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF Fact-2</th>
-                        <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost F-2</th>
-                        {/* Solar */}
-                        <th className="py-1.5 px-2 text-right text-emerald-700 dark:text-emerald-400">POI-1</th>
-                        <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF POI-1</th>
-                        <th className="py-1.5 px-2 text-right text-emerald-700 dark:text-emerald-400">POI-2</th>
-                        <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF POI-2</th>
-                        <th className="py-1.5 px-2 text-right text-emerald-800 dark:text-emerald-300 font-extrabold">Total PV</th>
-                        <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost PV</th>
-                        {/* Finansial */}
-                        <th className="py-1.5 px-2 text-right text-emerald-700 dark:text-emerald-400 font-bold">Saving</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                      {previewData?.rows && previewData.rows.length > 0 ? (
-                        previewData.rows.map((r, idx) => (
-                          <tr key={idx} className="hover:bg-slate-100/50 dark:hover:bg-slate-800/50 transition">
-                            <td className="py-1.5 px-2.5 text-slate-600 dark:text-slate-400 whitespace-nowrap font-sans text-[10px] text-center border-r border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30">
-                              {r.tgl_waktu}
-                            </td>
-                            {/* PLN */}
-                            <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.lwbp_pln)}</td>
-                            <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.wbp_pln)}</td>
-                            <td className="py-1.5 px-2 text-right font-bold text-blue-700 dark:text-blue-300">{formatNumber(r.total_pln)}</td>
-                            <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
-                              {typeof r.pf_pln === "number" && !isNaN(r.pf_pln) ? r.pf_pln.toFixed(3) : "-"}
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_pln)}</td>
-                            {/* Fact-1 */}
-                            <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.lwbp_wf1)}</td>
-                            <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.wbp_wf1)}</td>
-                            <td className="py-1.5 px-2 text-right font-bold text-cyan-700 dark:text-cyan-300">{formatNumber(r.total_wf1)}</td>
-                            <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
-                              {typeof r.pf_wf1 === "number" && !isNaN(r.pf_wf1) ? r.pf_wf1.toFixed(3) : "-"}
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_wf1)}</td>
-                            {/* Fact-2 */}
-                            <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.lwbp_wf2)}</td>
-                            <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.wbp_wf2)}</td>
-                            <td className="py-1.5 px-2 text-right font-bold text-teal-700 dark:text-teal-300">{formatNumber(r.total_wf2)}</td>
-                            <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
-                              {typeof r.pf_wf2 === "number" && !isNaN(r.pf_wf2) ? r.pf_wf2.toFixed(3) : "-"}
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_wf2)}</td>
-                            {/* Solar */}
-                            <td className="py-1.5 px-2 text-right text-emerald-600 dark:text-emerald-400">{formatNumber(r.poi1_kwh)}</td>
-                            <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
-                              {typeof r.pf_poi1 === "number" && !isNaN(r.pf_poi1) ? r.pf_poi1.toFixed(3) : "-"}
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-emerald-600 dark:text-emerald-400">{formatNumber(r.poi2_kwh)}</td>
-                            <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
-                              {typeof r.pf_poi2 === "number" && !isNaN(r.pf_poi2) ? r.pf_poi2.toFixed(3) : "-"}
-                            </td>
-                            <td className="py-1.5 px-2 text-right font-bold text-emerald-700 dark:text-emerald-300">{formatNumber(r.total_pv)}</td>
-                            <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_pv)}</td>
-                            {/* Finansial */}
-                            <td className="py-1.5 px-2 text-right text-green-600 dark:text-green-400 font-semibold">{formatCurrency(r.est_saving)}</td>
-                          </tr>
-                        ))
-                      ) : (
+                /* Tab 2: Data Kelistrikan Table - Grouped 24-column format */
+                <div className="space-y-1.5">
+                  <div className="overflow-x-auto scrollbar-thin max-h-72 overflow-y-auto">
+                    <table className="w-full text-xs text-left border-collapse" style={{ minWidth: "1880px" }}>
+                      <thead className="text-[9px] font-bold uppercase tracking-wider sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700 shadow-xs">
+                        {/* Row 1: Merged Group Header with distinct theme colors */}
                         <tr>
-                          <td colSpan={23} className="py-8 text-center text-slate-400 dark:text-slate-500 font-sans">
-                            {previewLoading ? "Memuat baris data time-series..." : "Tidak ada baris data pada periode ini."}
-                          </td>
+                          <th className="py-2.5 px-3 whitespace-nowrap text-center bg-slate-800 text-white border-r border-slate-700" rowSpan={2}>
+                            Tgl / Waktu
+                          </th>
+                          <th className="py-2 px-3 text-center bg-blue-700 text-white border-r border-blue-600" colSpan={5}>
+                            PLN (Incoming)
+                          </th>
+                          <th className="py-2 px-3 text-center bg-cyan-700 text-white border-r border-cyan-600" colSpan={5}>
+                            Feeder Fact-1
+                          </th>
+                          <th className="py-2 px-3 text-center bg-teal-700 text-white border-r border-teal-600" colSpan={5}>
+                            Feeder Fact-2
+                          </th>
+                          <th className="py-2 px-3 text-center bg-emerald-700 text-white border-r border-emerald-600" colSpan={6}>
+                            Solar PV Generation
+                          </th>
+                          <th className="py-2 px-3 text-center bg-purple-700 text-white" colSpan={2}>
+                            Ringkasan Finansial
+                          </th>
                         </tr>
-                      )}
-                    </tbody>
-                  </table>
+                        {/* Row 2: Sub-headers */}
+                        <tr className="bg-slate-100/95 dark:bg-slate-800/95 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                          {/* PLN */}
+                          <th className="py-1.5 px-2 text-right text-blue-700 dark:text-blue-400">LWBP</th>
+                          <th className="py-1.5 px-2 text-right text-blue-700 dark:text-blue-400">WBP</th>
+                          <th className="py-1.5 px-2 text-right text-blue-800 dark:text-blue-300 font-extrabold">Total</th>
+                          <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF PLN</th>
+                          <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost PLN</th>
+                          {/* Fact-1 */}
+                          <th className="py-1.5 px-2 text-right text-cyan-700 dark:text-cyan-400">LWBP</th>
+                          <th className="py-1.5 px-2 text-right text-cyan-700 dark:text-cyan-400">WBP</th>
+                          <th className="py-1.5 px-2 text-right text-cyan-800 dark:text-cyan-300 font-extrabold">Total</th>
+                          <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF Fact-1</th>
+                          <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost F-1</th>
+                          {/* Fact-2 */}
+                          <th className="py-1.5 px-2 text-right text-teal-700 dark:text-teal-400">LWBP</th>
+                          <th className="py-1.5 px-2 text-right text-teal-700 dark:text-teal-400">WBP</th>
+                          <th className="py-1.5 px-2 text-right text-teal-800 dark:text-teal-300 font-extrabold">Total</th>
+                          <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF Fact-2</th>
+                          <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost F-2</th>
+                          {/* Solar */}
+                          <th className="py-1.5 px-2 text-right text-emerald-700 dark:text-emerald-400">POI-1</th>
+                          <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF POI-1</th>
+                          <th className="py-1.5 px-2 text-right text-emerald-700 dark:text-emerald-400">POI-2</th>
+                          <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-400 font-semibold">PF POI-2</th>
+                          <th className="py-1.5 px-2 text-right text-emerald-800 dark:text-emerald-300 font-extrabold">Total PV</th>
+                          <th className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700">Cost PV</th>
+                          {/* Finansial */}
+                          <th className="py-1.5 px-2 text-right text-purple-700 dark:text-purple-300 font-bold">Total Biaya</th>
+                          <th className="py-1.5 px-2 text-right text-emerald-700 dark:text-emerald-400 font-bold">Saving</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                        {previewData?.rows && previewData.rows.length > 0 ? (
+                          previewData.rows.map((r, idx) => (
+                            <tr key={idx} className="hover:bg-slate-100/50 dark:hover:bg-slate-800/50 transition">
+                              <td className="py-1.5 px-2.5 text-slate-600 dark:text-slate-400 whitespace-nowrap font-sans text-[10px] text-center border-r border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30">
+                                {r.tgl_waktu}
+                              </td>
+                              {/* PLN */}
+                              <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.lwbp_pln)}</td>
+                              <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.wbp_pln)}</td>
+                              <td className="py-1.5 px-2 text-right font-bold text-blue-700 dark:text-blue-300">{formatNumber(r.total_pln)}</td>
+                              <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
+                                {typeof r.pf_pln === "number" && !isNaN(r.pf_pln) ? r.pf_pln.toFixed(3) : "-"}
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_pln)}</td>
+                              {/* Fact-1 */}
+                              <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.lwbp_wf1)}</td>
+                              <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.wbp_wf1)}</td>
+                              <td className="py-1.5 px-2 text-right font-bold text-cyan-700 dark:text-cyan-300">{formatNumber(r.total_wf1)}</td>
+                              <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
+                                {typeof r.pf_wf1 === "number" && !isNaN(r.pf_wf1) ? r.pf_wf1.toFixed(3) : "-"}
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_wf1)}</td>
+                              {/* Fact-2 */}
+                              <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.lwbp_wf2)}</td>
+                              <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">{formatNumber(r.wbp_wf2)}</td>
+                              <td className="py-1.5 px-2 text-right font-bold text-teal-700 dark:text-teal-300">{formatNumber(r.total_wf2)}</td>
+                              <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
+                                {typeof r.pf_wf2 === "number" && !isNaN(r.pf_wf2) ? r.pf_wf2.toFixed(3) : "-"}
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_wf2)}</td>
+                              {/* Solar */}
+                              <td className="py-1.5 px-2 text-right text-emerald-600 dark:text-emerald-400">{formatNumber(r.poi1_kwh)}</td>
+                              <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
+                                {typeof r.pf_poi1 === "number" && !isNaN(r.pf_poi1) ? r.pf_poi1.toFixed(3) : "-"}
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-emerald-600 dark:text-emerald-400">{formatNumber(r.poi2_kwh)}</td>
+                              <td className="py-1.5 px-2 text-right text-purple-600 dark:text-purple-400 font-semibold">
+                                {typeof r.pf_poi2 === "number" && !isNaN(r.pf_poi2) ? r.pf_poi2.toFixed(3) : "-"}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-emerald-700 dark:text-emerald-300">{formatNumber(r.total_pv)}</td>
+                              <td className="py-1.5 px-2 text-right text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">{formatCurrency(r.est_cost_pv)}</td>
+                              {/* Finansial */}
+                              <td className="py-1.5 px-2 text-right text-slate-800 dark:text-slate-200 font-semibold">{formatCurrency(r.est_net_cost)}</td>
+                              <td className="py-1.5 px-2 text-right text-green-600 dark:text-green-400 font-semibold">{formatCurrency(r.est_saving)}</td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr>
+                            <td colSpan={24} className="py-8 text-center text-slate-400 dark:text-slate-500 font-sans">
+                              {previewLoading ? "Memuat baris data time-series..." : "Tidak ada baris data pada periode ini."}
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {previewData && previewData.totalRows > previewData.rows.length && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+                      Menampilkan {previewData.rows.length} baris pertama pada preview. File Excel (.xlsx) akan menyertakan seluruh {previewData.totalRows} baris.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -593,7 +642,7 @@ export function ElectricityExportModal({ isOpen, onClose, isDark }: Props) {
         </div>
 
         {/* Modal Footer */}
-        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {previewData?.totalRows ? (
               <span>Total data siap diexport: <strong className="text-slate-800 dark:text-slate-200">{previewData.totalRows} baris</strong> (2 sheets: Dashboard Utama & Data Kelistrikan – 24 kolom)</span>
