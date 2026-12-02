@@ -276,11 +276,11 @@ async function exportToExcel(data: Record<string, any>[], columns: { key: string
 }
 
 /* ═══════════ FORMATTING ═══════════ */
-const fmtNum = (v: any) => {
+const fmtNum = (v: any, decimals = 2) => {
   if (v == null || v === "") return "-";
   const n = Number(v);
   if (isNaN(n)) return String(v);
-  return n.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return n.toLocaleString("id-ID", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 };
 
 /* ═══════════ MAIN COMPONENT ═══════════ */
@@ -948,7 +948,7 @@ export default function ElectricityReport() {
                                 {row[col.key] ?? "-"}
                               </span>
                             ) : (
-                              <span>{isTextCol ? row[col.key] : fmtNum(row[col.key])}</span>
+                              <span>{isTextCol ? row[col.key] : fmtNum(row[col.key], col.key === "pf" ? 3 : 2)}</span>
                             )}
                           </td>
                         );

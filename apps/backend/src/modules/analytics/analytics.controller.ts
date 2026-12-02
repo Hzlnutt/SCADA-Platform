@@ -1477,27 +1477,28 @@ export const getElectricityReportHandler = async (
     const orderClausePm = `ORDER BY date_trunc('${truncUnit}', h_bucket) ASC`;
     const orderClauseFeeder = `ORDER BY date_trunc('${truncUnit}', h_bucket) ASC`;
 
+    const isPlnDecimalThd = targetPmId === "PM410" || targetTable === "electric_pln_telemetry";
     const normalizeThd = (val: any): number | null => {
       if (val === null || val === undefined || isNaN(Number(val))) return null;
       const num = Number(val);
       if (num < 0) return 0;
       if (num > 100) return null; // Sanitize overflow / invalid registers (e.g. PM133 32069)
-      if (num > 0 && num < 1.0) {
-        // Decimal ratio (e.g. PLN 0.0244 -> 2.44%)
+      if (isPlnDecimalThd && num > 0 && num < 1.0) {
+        // PM8000 PLN sends THD as decimal ratio (e.g. 0.0244 -> 2.44%); sub-PMs & WF1/WF2 already send %
         return +(num * 100).toFixed(2);
       }
       return +num.toFixed(2);
     };
 
-    // 1. Query electric_pm_telemetry / minute with per-PM hourly deduplication and exact Standar A energy delta
-    //    (Meter(H+1:00) - Meter(H:00) for completed hours; last_e - first_e for the active ongoing hour)
+    // 1. Query electric_pm_telemetry / minute with exact timestamp deduplication (no double-counting :00:00)
+    //    and Standar A cumulative energy delta (Meter(H+1:00) - Meter(H:00) for completed hours; last - first for ongoing hour)
     const isExplicitCubicle = ["pm410", "pm411", "pm412", "incoming cubicle wf1", "incoming cubicle wf2", "incoming cubicle pln"].includes(tag.toLowerCase());
     let queryRows: any[] = [];
     if (!(isExplicitCubicle && (!machine || machine === "all"))) {
       try {
         const pmSql = `
-          WITH raw_pm AS (
-            SELECT UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
+          WITH raw_pm_union AS (
+            SELECT 2 AS src_prio, UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    volt_an, volt_bn, volt_cn, volt_ln,
                    current_a, current_b, current_c, current_unbalance,
                    active_power_total, reactive_power_total, apparent_power_total,
@@ -1516,7 +1517,7 @@ export const getElectricityReportHandler = async (
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
               AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
             UNION ALL
-            SELECT UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
+            SELECT 1 AS src_prio, UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    volt_an, volt_bn, volt_cn, volt_ln,
                    current_a, current_b, current_c, current_unbalance,
                    active_power_total, reactive_power_total, apparent_power_total,
@@ -1534,6 +1535,11 @@ export const getElectricityReportHandler = async (
             WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
               AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
+          ),
+          raw_pm AS (
+            SELECT DISTINCT ON (pm_id_u, t_stamp) *
+            FROM raw_pm_union
+            ORDER BY pm_id_u, t_stamp ASC, src_prio ASC
           ),
           hourly_dedup AS (
             SELECT
@@ -1652,14 +1658,14 @@ export const getElectricityReportHandler = async (
             to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
             to_char(MIN(slot_start), 'YYYY-MM-DD HH24:MI') AS actual_min_ts,
             to_char(MAX(slot_end), 'YYYY-MM-DD HH24:MI') AS actual_max_ts,
-            ROUND(AVG(volt_an)::numeric, 1) AS vr,
-            ROUND(AVG(volt_bn)::numeric, 1) AS vs,
-            ROUND(AVG(volt_cn)::numeric, 1) AS vt,
-            ROUND(AVG(volt_ab)::numeric, 1) AS vrs,
-            ROUND(AVG(volt_bc)::numeric, 1) AS vst,
-            ROUND(AVG(volt_ca)::numeric, 1) AS vtr,
-            ROUND(AVG(volt_ll)::numeric, 1) AS vll_avg,
-            ROUND(AVG(volt_ln)::numeric, 1) AS vln_avg,
+            ROUND(AVG(volt_an)::numeric, 2) AS vr,
+            ROUND(AVG(volt_bn)::numeric, 2) AS vs,
+            ROUND(AVG(volt_cn)::numeric, 2) AS vt,
+            ROUND(AVG(volt_ab)::numeric, 2) AS vrs,
+            ROUND(AVG(volt_bc)::numeric, 2) AS vst,
+            ROUND(AVG(volt_ca)::numeric, 2) AS vtr,
+            ROUND(AVG(volt_ll)::numeric, 2) AS vll_avg,
+            ROUND(AVG(volt_ln)::numeric, 2) AS vln_avg,
             AVG(current_a) AS ir, AVG(current_b) AS is_val, AVG(current_c) AS it, AVG(current_unbalance) AS in_val,
             AVG(thd_volt_a) AS thdv_r,
             AVG(thd_volt_b) AS thdv_s,
@@ -1667,9 +1673,9 @@ export const getElectricityReportHandler = async (
             AVG(thd_current_a) AS thdi_r,
             AVG(thd_current_b) AS thdi_s,
             AVG(thd_current_c) AS thdi_t,
-            ROUND(AVG(kw)::numeric, 1) AS kw,
-            ROUND(AVG(kvar)::numeric, 1) AS kvar,
-            ROUND(AVG(kva)::numeric, 1) AS kva,
+            ROUND(AVG(kw)::numeric, 2) AS kw,
+            ROUND(AVG(kvar)::numeric, 2) AS kvar,
+            ROUND(AVG(kva)::numeric, 2) AS kva,
             AVG(pf) AS pf,
             AVG(freq) AS freq,
             ROUND(SUM(h_kwh)::numeric, 2) AS kwh,
@@ -1700,8 +1706,8 @@ export const getElectricityReportHandler = async (
         const voltCnExpr = isPlnTable ? "NULL::float AS volt_cn" : "volt_cn";
 
         const feederSql = `
-          WITH raw_feeder AS (
-            SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
+          WITH raw_feeder_union AS (
+            SELECT 2 AS src_prio, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    ${voltAnExpr}, ${voltBnExpr}, ${voltCnExpr},
                    current_a, current_b, current_c, current_unbalance,
                    ${activePowerCol} AS active_power_total,
@@ -1720,7 +1726,7 @@ export const getElectricityReportHandler = async (
             FROM ${targetTable}
             WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
             UNION ALL
-            SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
+            SELECT 1 AS src_prio, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    ${voltAnExpr}, ${voltBnExpr}, ${voltCnExpr},
                    current_a, current_b, current_c, current_unbalance,
                    ${activePowerCol} AS active_power_total,
@@ -1738,6 +1744,11 @@ export const getElectricityReportHandler = async (
                    CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
             FROM ${targetTable}_minute
             WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
+          ),
+          raw_feeder AS (
+            SELECT DISTINCT ON (t_stamp) *
+            FROM raw_feeder_union
+            ORDER BY t_stamp ASC, src_prio ASC
           ),
           hourly_feeder AS (
             SELECT
@@ -1759,9 +1770,9 @@ export const getElectricityReportHandler = async (
               AVG(thd_current_a) as thd_current_a,
               AVG(thd_current_b) as thd_current_b,
               AVG(thd_current_c) as thd_current_c,
-              AVG(CASE WHEN active_power_total > 10000 THEN active_power_total / 1000.0 ELSE active_power_total END) as kw,
-              AVG(CASE WHEN reactive_power_total > 10000 THEN reactive_power_total / 1000.0 ELSE reactive_power_total END) as kvar,
-              AVG(CASE WHEN apparent_power_total > 100000 THEN NULL WHEN apparent_power_total > 10000 THEN apparent_power_total / 1000.0 ELSE apparent_power_total END) as kva,
+              AVG(CASE WHEN ABS(active_power_total) > 50000000 THEN NULL WHEN ABS(active_power_total) > 10000 THEN active_power_total / 1000.0 ELSE active_power_total END) as kw,
+              AVG(CASE WHEN ABS(reactive_power_total) > 50000000 THEN NULL WHEN ABS(reactive_power_total) > 10000 THEN reactive_power_total / 1000.0 ELSE reactive_power_total END) as kvar,
+              AVG(CASE WHEN ABS(apparent_power_total) > 50000000 THEN NULL WHEN ABS(apparent_power_total) > 10000 THEN apparent_power_total / 1000.0 ELSE apparent_power_total END) as kva,
               AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
               AVG(frequency) as freq,
               (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as first_e,
@@ -1854,20 +1865,20 @@ export const getElectricityReportHandler = async (
             to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
             to_char(MIN(slot_start), 'YYYY-MM-DD HH24:MI') AS actual_min_ts,
             to_char(MAX(slot_end), 'YYYY-MM-DD HH24:MI') AS actual_max_ts,
-            ROUND(AVG(vr)::numeric, 1) AS vr,
-            ROUND(AVG(vs)::numeric, 1) AS vs,
-            ROUND(AVG(vt)::numeric, 1) AS vt,
-            ROUND(AVG(volt_ab)::numeric, 1) AS vrs,
-            ROUND(AVG(volt_bc)::numeric, 1) AS vst,
-            ROUND(AVG(volt_ca)::numeric, 1) AS vtr,
-            ROUND(AVG(volt_ll)::numeric, 1) AS vll_avg,
-            ROUND(AVG((vr + vs + vt) / 3.0)::numeric, 1) AS vln_avg,
+            ROUND(AVG(vr)::numeric, 2) AS vr,
+            ROUND(AVG(vs)::numeric, 2) AS vs,
+            ROUND(AVG(vt)::numeric, 2) AS vt,
+            ROUND(AVG(volt_ab)::numeric, 2) AS vrs,
+            ROUND(AVG(volt_bc)::numeric, 2) AS vst,
+            ROUND(AVG(volt_ca)::numeric, 2) AS vtr,
+            ROUND(AVG(volt_ll)::numeric, 2) AS vll_avg,
+            ROUND(AVG((vr + vs + vt) / 3.0)::numeric, 2) AS vln_avg,
             AVG(current_a) AS ir, AVG(current_b) AS is_val, AVG(current_c) AS it, AVG(current_unbalance) AS in_val,
             AVG(thd_volt_a) AS thdv_r, AVG(thd_volt_b) AS thdv_s, AVG(thd_volt_c) AS thdv_t,
             AVG(thd_current_a) AS thdi_r, AVG(thd_current_b) AS thdi_s, AVG(thd_current_c) AS thdi_t,
-            ROUND(AVG(kw)::numeric, 1) AS kw,
-            ROUND(AVG(kvar)::numeric, 1) AS kvar,
-            ROUND(AVG(kva)::numeric, 1) AS kva,
+            ROUND(AVG(kw)::numeric, 2) AS kw,
+            ROUND(AVG(kvar)::numeric, 2) AS kvar,
+            ROUND(AVG(kva)::numeric, 2) AS kva,
             AVG(pf) AS pf,
             AVG(freq) AS freq,
             ROUND(SUM(h_kwh)::numeric, 2) AS kwh,
@@ -1952,20 +1963,20 @@ export const getElectricityReportHandler = async (
         kwh: kwhVal !== null ? +kwhVal.toFixed(2) : null,
         kvarh: kvarhVal !== null ? +kvarhVal.toFixed(2) : null,
         kvah: kvahVal !== null ? +kvahVal.toFixed(2) : null,
-        // Tegangan tab: 380V and 230V - purely raw telemetry, no synthetic math
-        vr: r.vr !== null ? +Number(r.vr).toFixed(1) : null,
-        vs: r.vs !== null ? +Number(r.vs).toFixed(1) : null,
-        vt: r.vt !== null ? +Number(r.vt).toFixed(1) : null,
-        vrs: r.vrs !== null ? +Number(r.vrs).toFixed(1) : null,
-        vst: r.vst !== null ? +Number(r.vst).toFixed(1) : null,
-        vtr: r.vtr !== null ? +Number(r.vtr).toFixed(1) : null,
-        vll_avg: r.vll_avg !== null ? +Number(r.vll_avg).toFixed(1) : null,
-        vln_avg: r.vln_avg !== null ? +Number(r.vln_avg).toFixed(1) : null,
-        // Ampere tab
-        ir: r.ir !== null ? +Number(r.ir).toFixed(1) : null,
-        is: r.is_val !== null ? +Number(r.is_val).toFixed(1) : null,
-        it: r.it !== null ? +Number(r.it).toFixed(1) : null,
-        in: r.in_val !== null ? +Number(r.in_val).toFixed(1) : null,
+        // Tegangan tab: 380V and 230V - purely raw telemetry, 2 exact decimals
+        vr: r.vr !== null ? +Number(r.vr).toFixed(2) : null,
+        vs: r.vs !== null ? +Number(r.vs).toFixed(2) : null,
+        vt: r.vt !== null ? +Number(r.vt).toFixed(2) : null,
+        vrs: r.vrs !== null ? +Number(r.vrs).toFixed(2) : null,
+        vst: r.vst !== null ? +Number(r.vst).toFixed(2) : null,
+        vtr: r.vtr !== null ? +Number(r.vtr).toFixed(2) : null,
+        vll_avg: r.vll_avg !== null ? +Number(r.vll_avg).toFixed(2) : null,
+        vln_avg: r.vln_avg !== null ? +Number(r.vln_avg).toFixed(2) : null,
+        // Ampere tab: 2 exact decimals
+        ir: r.ir !== null ? +Number(r.ir).toFixed(2) : null,
+        is: r.is_val !== null ? +Number(r.is_val).toFixed(2) : null,
+        it: r.it !== null ? +Number(r.it).toFixed(2) : null,
+        in: r.in_val !== null ? +Number(r.in_val).toFixed(2) : null,
         // THD tab: Normalized percentages
         thdv_r: normalizeThd(r.thdv_r),
         thdv_s: normalizeThd(r.thdv_s),
@@ -1973,10 +1984,10 @@ export const getElectricityReportHandler = async (
         thdi_r: normalizeThd(r.thdi_r),
         thdi_s: normalizeThd(r.thdi_s),
         thdi_t: normalizeThd(r.thdi_t),
-        // Daya tab
-        kw: kwVal !== null ? +kwVal.toFixed(1) : null,
-        kvar: kvarVal !== null ? +kvarVal.toFixed(1) : null,
-        kva: kvaVal !== null ? +kvaVal.toFixed(1) : null,
+        // Daya tab: 2 exact decimals for kW/kVAR/kVA/Freq, 3 exact decimals for PF
+        kw: kwVal !== null ? +kwVal.toFixed(2) : null,
+        kvar: kvarVal !== null ? +kvarVal.toFixed(2) : null,
+        kva: kvaVal !== null ? +kvaVal.toFixed(2) : null,
         pf: r.pf !== null ? +Number(r.pf).toFixed(3) : null,
         freq: r.freq !== null ? +Number(r.freq).toFixed(2) : null,
       };
@@ -2296,6 +2307,8 @@ export async function computeEquipmentMonthlyBatch(
     label: string;
     current: number[];
     previous: number[];
+    currentRanges: (string | null)[];
+    previousRanges: (string | null)[];
     currTotalKwh: number;
     prevTotalKwh: number;
     hasData: boolean;
@@ -2382,6 +2395,51 @@ function getWibMonthAndDay(tsMs: number): { monthKey: string; day: number } {
   const y = wibTime.getUTCFullYear();
   const m = String(wibTime.getUTCMonth() + 1).padStart(2, "0");
   return { monthKey: `${y}-${m}`, day: wibTime.getUTCDate() };
+}
+
+type DailyTimeBounds = { minMs: number; maxMs: number };
+
+function getWibDayStartMs(year: number, month: number, day: number): number {
+  return Date.UTC(year, month - 1, day, 0, 0, 0) - 7 * 60 * 60 * 1000;
+}
+
+function formatWibHm(tsMs: number): string {
+  const wib = new Date(tsMs + 7 * 60 * 60 * 1000);
+  const hh = String(wib.getUTCHours()).padStart(2, "0");
+  const mm = String(wib.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function formatWibDayReadingRange(
+  year: number,
+  month: number,
+  day: number,
+  bounds: DailyTimeBounds | null
+): string | null {
+  if (!bounds || !Number.isFinite(bounds.minMs) || !Number.isFinite(bounds.maxMs) || bounds.maxMs <= bounds.minMs) {
+    return null;
+  }
+  const dayStartMs = getWibDayStartMs(year, month, day);
+  const dayEndMs = dayStartMs + 24 * 60 * 60 * 1000;
+  const clampedMin = Math.max(dayStartMs, bounds.minMs);
+  const clampedMax = Math.min(dayEndMs, bounds.maxMs);
+  if (clampedMax <= clampedMin) return null;
+
+  const startHm = formatWibHm(clampedMin);
+  const isFullDayEnd = clampedMax >= dayEndMs;
+  const endHm = isFullDayEnd ? "23:59" : formatWibHm(clampedMax);
+
+  const totalMins = Math.max(1, Math.round((clampedMax - clampedMin) / 60000));
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const durText =
+    hrs > 0 && mins > 0
+      ? `${hrs} jam ${mins} mnt`
+      : hrs > 0
+      ? `${hrs} jam`
+      : `${mins} mnt`;
+
+  return `${startHm} - ${endHm} WIB (${durText})`;
 }
 
 async function doComputeEquipmentMonthlyBatch(
@@ -2530,6 +2588,8 @@ async function doComputeEquipmentMonthlyBatch(
     label: string;
     current: number[];
     previous: number[];
+    currentRanges: (string | null)[];
+    previousRanges: (string | null)[];
     currTotalKwh: number;
     prevTotalKwh: number;
     hasData: boolean;
@@ -2541,6 +2601,8 @@ async function doComputeEquipmentMonthlyBatch(
       label: PM_DEFAULT_LABELS[pmId] || pmId,
       current: new Array(daysInCurr).fill(0),
       previous: new Array(daysInComp).fill(0),
+      currentRanges: new Array(daysInCurr).fill(null),
+      previousRanges: new Array(daysInComp).fill(null),
       currTotalKwh: 0,
       prevTotalKwh: 0,
       hasData: false
@@ -2560,6 +2622,8 @@ async function doComputeEquipmentMonthlyBatch(
           label: row.label || pmId,
           current: new Array(daysInCurr).fill(0),
           previous: new Array(daysInComp).fill(0),
+          currentRanges: new Array(daysInCurr).fill(null),
+          previousRanges: new Array(daysInComp).fill(null),
           currTotalKwh: 0,
           prevTotalKwh: 0,
           hasData: false
@@ -2567,6 +2631,36 @@ async function doComputeEquipmentMonthlyBatch(
       }
     }
   } catch {}
+
+  const recordReadingWindow = (
+    currBoundsArr: (DailyTimeBounds | null)[],
+    compBoundsArr: (DailyTimeBounds | null)[],
+    startTsMs: number,
+    endTsMs: number
+  ) => {
+    if (endTsMs <= startTsMs || endTsMs - startTsMs > 168 * 3600000) return;
+    let cursor = startTsMs;
+    while (cursor < endTsMs) {
+      const { monthKey, day } = getWibMonthAndDay(cursor);
+      const [y, m] = monthKey.split("-").map(Number);
+      const nextMidnightMs = getWibDayStartMs(y, m, day) + 24 * 60 * 60 * 1000;
+      const segEnd = Math.min(endTsMs, nextMidnightMs);
+      if (segEnd > cursor) {
+        if (monthKey === currentMonth && day >= 1 && day <= daysInCurr) {
+          const prevB = currBoundsArr[day - 1];
+          currBoundsArr[day - 1] = prevB
+            ? { minMs: Math.min(prevB.minMs, cursor), maxMs: Math.max(prevB.maxMs, segEnd) }
+            : { minMs: cursor, maxMs: segEnd };
+        } else if (monthKey === comparisonMonth && day >= 1 && day <= daysInComp) {
+          const prevB = compBoundsArr[day - 1];
+          compBoundsArr[day - 1] = prevB
+            ? { minMs: Math.min(prevB.minMs, cursor), maxMs: Math.max(prevB.maxMs, segEnd) }
+            : { minMs: cursor, maxMs: segEnd };
+        }
+      }
+      cursor = segEnd;
+    }
+  };
 
   const addDailyDiff = (currDaily: number[], compDaily: number[], startTsMs: number, endTsMs: number, diff: number) => {
     if (diff <= 0) return;
@@ -2600,6 +2694,8 @@ async function doComputeEquipmentMonthlyBatch(
 
     const currDaily = new Array(daysInCurr).fill(0);
     const compDaily = new Array(daysInComp).fill(0);
+    const currBounds: (DailyTimeBounds | null)[] = new Array(daysInCurr).fill(null);
+    const compBounds: (DailyTimeBounds | null)[] = new Array(daysInComp).fill(null);
 
     // Completed hourly intervals: exact DB cumulative delta with transient corruption spike rejection
     let lastValidHourly: PmSeriesPoint | null = null;
@@ -2608,6 +2704,9 @@ async function doComputeEquipmentMonthlyBatch(
       if (lastValidHourly !== null) {
         const { diff, rejectedSpike } = computePmStepDiff(lastValidHourly, curr);
         if (rejectedSpike) continue;
+        if (lastValidHourly.val !== null && curr.val >= lastValidHourly.val) {
+          recordReadingWindow(currBounds, compBounds, lastValidHourly.tsMs, curr.tsMs);
+        }
         addDailyDiff(currDaily, compDaily, lastValidHourly.tsMs, curr.tsMs, diff);
       }
       lastValidHourly = curr;
@@ -2627,6 +2726,7 @@ async function doComputeEquipmentMonthlyBatch(
           const { diff: stepDiff, rejectedSpike } = computePmStepDiff(prevMin, mr);
           if (rejectedSpike) continue;
           if (prevMin.val !== null && mr.val !== null && mr.val < prevMin.val) continue;
+          recordReadingWindow(currBounds, compBounds, prevMin.tsMs, mr.tsMs);
           addDailyDiff(currDaily, compDaily, prevMin.tsMs, mr.tsMs, stepDiff);
           prevMin = mr;
         }
@@ -2635,6 +2735,8 @@ async function doComputeEquipmentMonthlyBatch(
 
     const currentRounded = currDaily.map(v => Math.round(v * 1000) / 1000);
     const compRounded = compDaily.map(v => Math.round(v * 1000) / 1000);
+    const currentRanges = currBounds.map((b, idx) => formatWibDayReadingRange(currY, currM, idx + 1, b));
+    const previousRanges = compBounds.map((b, idx) => formatWibDayReadingRange(compY, compM, idx + 1, b));
     const currTotal = Math.round(currentRounded.reduce((a, b) => a + b, 0) * 1000) / 1000;
     const compTotal = Math.round(compRounded.reduce((a, b) => a + b, 0) * 1000) / 1000;
     const label = results[pmId]?.label || PM_DEFAULT_LABELS[pmId] || pmId;
@@ -2644,6 +2746,8 @@ async function doComputeEquipmentMonthlyBatch(
       label,
       current: currentRounded,
       previous: compRounded,
+      currentRanges,
+      previousRanges,
       currTotalKwh: currTotal,
       prevTotalKwh: compTotal,
       hasData: currTotal > 0 || compTotal > 0
@@ -2787,6 +2891,8 @@ export const getEquipmentMonthlyAnalyticsHandler = async (
       label: targetLabel,
       current: new Array(batchData.daysInCurrent).fill(0),
       previous: new Array(batchData.daysInComparison).fill(0),
+      currentRanges: new Array(batchData.daysInCurrent).fill(null),
+      previousRanges: new Array(batchData.daysInComparison).fill(null),
       currTotalKwh: 0,
       prevTotalKwh: 0,
       hasData: false
@@ -2800,6 +2906,7 @@ export const getEquipmentMonthlyAnalyticsHandler = async (
         daysInMonth: batchData.daysInCurrent,
         totalKwh: itemData.currTotalKwh,
         daily: itemData.current,
+        dailyRanges: itemData.currentRanges || [],
         hasData: itemData.currTotalKwh > 0
       },
       comparisonMonth: {
@@ -2807,6 +2914,7 @@ export const getEquipmentMonthlyAnalyticsHandler = async (
         daysInMonth: batchData.daysInComparison,
         totalKwh: itemData.prevTotalKwh,
         daily: itemData.previous,
+        dailyRanges: itemData.previousRanges || [],
         hasData: itemData.prevTotalKwh > 0
       },
       hasData: itemData.hasData

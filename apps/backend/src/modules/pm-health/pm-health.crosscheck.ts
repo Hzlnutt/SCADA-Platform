@@ -5,6 +5,14 @@ import { env } from "../../config/env.config";
 import { logger } from "../../config/logger.config";
 import { getMongoDb } from "../../database/mongo";
 import { GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
+import {
+  callGeminiGenerateContent,
+  clearGeminiModelCache,
+  discoverGeminiVisionModels,
+  GeminiAuthError,
+  getActiveGeminiModelLabel,
+  parseGeminiJsonResponse
+} from "../../services/gemini-model.resolver";
 import { resolvePmMeta } from "./pm-health.catalog";
 import type {
   CrosscheckComparisonRow,
@@ -31,7 +39,6 @@ const IMAGES_ROOT_DIR = path.join(DATA_DIR, "crosscheck-images");
 const MONGO_RECORDS_COLLECTION = "pm_crosscheck_records";
 const MONGO_IMAGES_COLLECTION = "pm_crosscheck_images";
 const MONGO_AI_CONFIG_KEY = "pm_crosscheck_ai";
-const GEMINI_MODEL = "gemini-2.5-flash";
 const GEMINI_BATCH_SIZE = 5;
 
 function getSafeMongoDb() {
@@ -144,11 +151,12 @@ export async function getCrosscheckAiConfigStatus(): Promise<{
   updatedBy: string | null;
 }> {
   const { apiKey, source } = await resolveGeminiApiKey();
+  const activeModel = await getActiveGeminiModelLabel(apiKey, Boolean(apiKey));
   return {
     configured: Boolean(apiKey),
     source,
     maskedKey: apiKey ? maskApiKey(apiKey) : "",
-    model: GEMINI_MODEL,
+    model: activeModel,
     updatedAt: source === "ui_saved" ? cachedCustomAiConfig?.updatedAt || null : null,
     updatedBy: source === "ui_saved" ? cachedCustomAiConfig?.updatedBy || null : null
   };
@@ -162,6 +170,20 @@ export async function saveCrosscheckAiApiKey(
   const cleaned = typeof rawKey === "string" ? rawKey.trim() : "";
   if (cleaned && cleaned.length < 20) {
     throw new Error("Format Gemini API Key tidak valid (terlalu pendek).");
+  }
+
+  // Validate key & auto-discover active Gemini Vision models immediately on save
+  if (cleaned) {
+    try {
+      await discoverGeminiVisionModels(cleaned, true);
+    } catch (err: any) {
+      if (err instanceof GeminiAuthError) {
+        throw err;
+      }
+      logger.warn(`[PM-Crosscheck] Live model discovery on save skipped: ${err?.message || err}`);
+    }
+  } else {
+    clearGeminiModelCache();
   }
 
   const nextCfg: StoredAiConfig | null = cleaned
@@ -753,22 +775,21 @@ interface GeminiBatchExtractResult {
 }
 
 /**
- * Calls Gemini 2.5 Flash Vision API on a batch of images (up to GEMINI_BATCH_SIZE per call)
- * to extract every visible electrical parameter for the target Power Meter.
+ * Calls Gemini Vision API (auto-discovered active Flash model with resilient multi-model fallback)
+ * on a batch of images (up to GEMINI_BATCH_SIZE per call) to extract every visible electrical
+ * parameter for the target Power Meter.
  */
 async function callGeminiVisionBatch(
   pmId: string,
   pmName: string,
   batch: Array<{ img: CrosscheckImageItem; base64: string }>
-): Promise<GeminiBatchExtractResult> {
+): Promise<{ parsed: GeminiBatchExtractResult; usedModel: string }> {
   const { apiKey } = await resolveGeminiApiKey();
   if (!apiKey) {
     throw new Error(
       "GEMINI_API_KEY belum dikonfigurasi di server backend. Klik tombol 'Atur API Key AI' di kanan atas untuk memasukkan Gemini API Key secara langsung (tanpa restart server)."
     );
   }
-
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
 
   const paramKeysDoc = CROSSCHECK_PARAM_SPECS.map((s) => `- "${s.key}" (${s.label}, satuan target: ${s.unit || "tanpa satuan"})`).join("\n");
 
@@ -847,44 +868,18 @@ Kembalikan HANYA objek JSON valid dengan skema berikut:
     });
   }
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: "application/json"
-      }
-    })
+  const { text: rawText, model: usedModel } = await callGeminiGenerateContent({
+    apiKey,
+    contents: [{ parts }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: "application/json"
+    },
+    logPrefix: "[PM-Crosscheck]"
   });
 
-  if (!response.ok) {
-    const errText = await response.text();
-    logger.error({ status: response.status, errText: errText.slice(0, 400) }, "[PM-Crosscheck] Gemini API failed");
-    throw new Error(`Gemini Vision API error (${response.status}): ${response.statusText}`);
-  }
-
-  const result = (await response.json()) as any;
-  const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) {
-    throw new Error("Respons Gemini Vision API kosong atau tidak valid.");
-  }
-
-  let parsed: GeminiBatchExtractResult;
-  try {
-    parsed = JSON.parse(String(rawText).trim());
-  } catch {
-    // Strip markdown code fences if model wrapped JSON
-    const cleaned = String(rawText)
-      .replace(/^```json\s*/i, "")
-      .replace(/^```\s*/i, "")
-      .replace(/```$/i, "")
-      .trim();
-    parsed = JSON.parse(cleaned);
-  }
-
-  return parsed;
+  const parsed = parseGeminiJsonResponse<GeminiBatchExtractResult>(rawText);
+  return { parsed, usedModel };
 }
 
 class PmCrosscheckLocalStore {
@@ -1411,9 +1406,11 @@ class PmCrosscheckLocalStore {
     }
 
     const summaries: string[] = [];
+    let activeModelUsed: string | null = null;
     for (let i = 0; i < prepared.length; i += GEMINI_BATCH_SIZE) {
       const chunk = prepared.slice(i, i + GEMINI_BATCH_SIZE);
-      const batchRes = await callGeminiVisionBatch(key, meta.name, chunk);
+      const { parsed: batchRes, usedModel } = await callGeminiVisionBatch(key, meta.name, chunk);
+      activeModelUsed = usedModel;
       if (batchRes.summary) summaries.push(batchRes.summary);
 
       const byImgId = new Map((batchRes.images || []).map((x) => [x.imageId, x]));
@@ -1462,7 +1459,7 @@ class PmCrosscheckLocalStore {
 
     rec.lastAnalyzedAt = options.nowWib;
     rec.lastAnalyzedBy = options.actor || "Admin";
-    rec.aiModel = GEMINI_MODEL;
+    rec.aiModel = activeModelUsed || rec.aiModel || "gemini-flash-latest";
     if (summaries.length > 0) {
       rec.aiSummary = summaries.join(" ");
     }

@@ -762,10 +762,13 @@ export function PmCrosscheckPanel({
       });
       setRecord(json.record);
       setReport(json.report);
+      if (json.record?.aiModel) {
+        setAiConfig((prev) => (prev ? { ...prev, model: json.record.aiModel || prev.model } : prev));
+      }
       onSummaryUpdated(activePmId, buildSummaryFromRecordReport(json.record, json.report));
       setNotice(
         json.analyzedImageCount > 0
-          ? `Selesai! ${json.analyzedImageCount} gambar berhasil dibaca AI & digabungkan ke tabel crosscheck ${activePmId}.`
+          ? `Selesai! ${json.analyzedImageCount} gambar berhasil dibaca AI (${json.record?.aiModel || "Gemini Vision"}) & digabungkan ke tabel crosscheck ${activePmId}.`
           : `Semua gambar sudah teranalisis sebelumnya. Gunakan "Analisis Ulang Semua" jika ingin membaca ulang.`
       );
     } catch (err) {
@@ -1478,7 +1481,7 @@ export function PmCrosscheckPanel({
             <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs font-semibold text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
               <span>{error}</span>
               <div className="flex items-center gap-2">
-                {error.toUpperCase().includes("GEMINI_API_KEY") && (
+                {(error.toUpperCase().includes("GEMINI_API_KEY") || error.toUpperCase().includes("API KEY")) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1936,7 +1939,7 @@ export function PmCrosscheckPanel({
             {record?.aiSummary && (
               <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-indigo-500/[0.06] text-xs text-indigo-800 dark:text-indigo-200 flex flex-wrap items-center gap-2">
                 <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 font-mono text-[10px] font-extrabold">
-                  AI ({record.aiModel || "gemini-2.5-flash"})
+                  AI ({record.aiModel || aiConfig?.model || "Gemini Vision"})
                 </span>
                 <span className="font-medium">{record.aiSummary}</span>
               </div>
@@ -2195,7 +2198,7 @@ export function PmCrosscheckPanel({
               )}
               <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
                 <span className="text-slate-500">Model Vision:</span>
-                <span className="font-bold text-indigo-600 dark:text-indigo-400">{aiConfig?.model || "gemini-2.5-flash"}</span>
+                <span className="font-bold text-indigo-600 dark:text-indigo-400">{aiConfig?.model || "Auto (Gemini Flash)"}</span>
               </div>
             </div>
 

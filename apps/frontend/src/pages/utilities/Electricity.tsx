@@ -267,6 +267,8 @@ interface MonthlyBreakdownItem {
 const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
   currentData,
   previousData,
+  currentRanges,
+  previousRanges,
   isDark,
   currMonthName,
   prevMonthName,
@@ -280,6 +282,8 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
 }: {
   currentData: number[];
   previousData: number[];
+  currentRanges?: (string | null)[];
+  previousRanges?: (string | null)[];
   isDark: boolean;
   currMonthName?: string;
   prevMonthName?: string;
@@ -574,6 +578,19 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
             if (curVal <= 0 && (!showPrevious || prevVal <= 0)) return [];
             const lines: string[] = [];
 
+            const currRange = currentRanges?.[idx] || null;
+            const prevRange = previousRanges?.[idx] || null;
+            if (curVal > 0 && currRange) {
+              if (showPrevious && prevVal > 0 && prevRange) {
+                lines.push(`Durasi ${currMonthName || "Bulan Ini"}: ${currRange}`);
+                lines.push(`Durasi ${prevMonthName || "Bulan Lalu"}: ${prevRange}`);
+              } else {
+                lines.push(`Durasi Pembacaan: ${currRange}`);
+              }
+            } else if (showPrevious && prevVal > 0 && prevRange) {
+              lines.push(`Durasi ${prevMonthName || "Bulan Lalu"}: ${prevRange}`);
+            }
+
             if (selectorType === "all") {
               const b = currentBreakdown?.[idx];
               if (b && (b.poi1 > 0 || b.poi2 > 0)) {
@@ -685,7 +702,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
         } : {})
       }
     }
-  }), [isDark, paddedCurrentData, paddedPreviousData, currMonthName, prevMonthName, selectorType, currentBreakdown, previousBreakdown, solarRate, pvRate, isZoomed, dayLabels, dynamicMax]);
+  }), [isDark, paddedCurrentData, paddedPreviousData, currentRanges, previousRanges, currMonthName, prevMonthName, selectorType, currentBreakdown, previousBreakdown, solarRate, pvRate, showPrevious, isZoomed, dayLabels, dynamicMax]);
 
   return <Bar data={data} options={options} plugins={[monthlyDistributedPlugin]} />;
 });
@@ -694,6 +711,8 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
   title,
   currentData,
   previousData,
+  currentRanges,
+  previousRanges,
   isDark,
   currMonthName,
   prevMonthName,
@@ -709,6 +728,8 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
   title: string;
   currentData: number[];
   previousData: number[];
+  currentRanges?: (string | null)[];
+  previousRanges?: (string | null)[];
   isDark: boolean;
   currMonthName?: string;
   prevMonthName?: string;
@@ -863,6 +884,8 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
           <MonthlyComparisonBarChart
             currentData={currentData}
             previousData={previousData}
+            currentRanges={currentRanges}
+            previousRanges={previousRanges}
             isDark={isDark}
             currMonthName={currMonthName}
             prevMonthName={prevMonthName}
@@ -971,6 +994,8 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
               <MonthlyComparisonBarChart
                 currentData={currentData}
                 previousData={previousData}
+                currentRanges={currentRanges}
+                previousRanges={previousRanges}
                 isDark={isDark}
                 currMonthName={currMonthName}
                 prevMonthName={prevMonthName}
@@ -1149,6 +1174,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
   const [dbData, setDbData] = useState<{
     currentData: number[];
     previousData: number[];
+    currentRanges: (string | null)[];
+    previousRanges: (string | null)[];
     currTotalKwh: number;
     prevTotalKwh: number;
     pmId?: string;
@@ -1157,6 +1184,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
   }>({
     currentData: [],
     previousData: [],
+    currentRanges: [],
+    previousRanges: [],
     currTotalKwh: 0,
     prevTotalKwh: 0,
     hasData: false,
@@ -1192,8 +1221,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
     return getJson<{
       pmId: string;
       label: string;
-      currentMonth: { daily: number[]; totalKwh: number; hasData: boolean };
-      comparisonMonth: { daily: number[]; totalKwh: number; hasData: boolean };
+      currentMonth: { daily: number[]; dailyRanges?: (string | null)[]; totalKwh: number; hasData: boolean };
+      comparisonMonth: { daily: number[]; dailyRanges?: (string | null)[]; totalKwh: number; hasData: boolean };
       hasData: boolean;
     }>(`/analytics/electricity/equipment-monthly?${query.toString()}`);
   }, [machineName, itemPmId, itemConfigKey, currentYear, currentMonthIdx, compYear, compMonthIdx]);
@@ -1208,6 +1237,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
             setDbData({
               currentData: res.currentMonth?.daily || [],
               previousData: res.comparisonMonth?.daily || [],
+              currentRanges: res.currentMonth?.dailyRanges || [],
+              previousRanges: res.comparisonMonth?.dailyRanges || [],
               currTotalKwh: res.currentMonth?.totalKwh || 0,
               prevTotalKwh: res.comparisonMonth?.totalKwh || 0,
               pmId: res.pmId || itemPmId,
@@ -1378,6 +1409,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
         <MonthlyComparisonBarChart
           currentData={currentData}
           previousData={previousData}
+          currentRanges={dbData.currentRanges}
+          previousRanges={dbData.previousRanges}
           isDark={isDark}
           currMonthName={currMonthName}
           prevMonthName={prevMonthName}
@@ -1489,6 +1522,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
               <MonthlyComparisonBarChart
                 currentData={currentData}
                 previousData={previousData}
+                currentRanges={dbData.currentRanges}
+                previousRanges={dbData.previousRanges}
                 isDark={isDark}
                 currMonthName={currMonthName}
                 prevMonthName={prevMonthName}
@@ -2349,6 +2384,8 @@ const SectionHEquipment = memo(function SectionHEquipment({
     label: string;
     current: number[];
     previous: number[];
+    currentRanges?: (string | null)[];
+    previousRanges?: (string | null)[];
     currTotalKwh: number;
     prevTotalKwh: number;
     hasData: boolean;
@@ -2514,6 +2551,8 @@ const SectionHEquipment = memo(function SectionHEquipment({
           title={`${item.title} (${item.pmId})`}
           currentData={current}
           previousData={previous}
+          currentRanges={itemData?.currentRanges}
+          previousRanges={itemData?.previousRanges}
           isDark={isDark}
           currMonthName={currMonthLabel}
           prevMonthName={compMonthLabel}

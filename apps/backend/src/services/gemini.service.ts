@@ -1,5 +1,6 @@
 import { env } from "../config/env.config";
 import { logger } from "../config/logger.config";
+import { callGeminiGenerateContent, parseGeminiJsonResponse } from "./gemini-model.resolver";
 
 interface GeminiResponse {
   valid: boolean;
@@ -31,8 +32,6 @@ export const compareFacesWithGemini = async (
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured.");
   }
-
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
 
   const scanned = parseBase64Image(scannedImageBase64);
   const references = referenceImagesBase64.map((img) => parseBase64Image(img));
@@ -80,34 +79,18 @@ Guidelines:
 
   try {
     logger.info("Sending biometrics face verification request to Gemini API...");
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
+    const { text: textResponse, model } = await callGeminiGenerateContent({
+      apiKey,
+      contents,
+      generationConfig: {
+        responseMimeType: "application/json"
       },
-      body: JSON.stringify({
-        contents,
-        generationConfig: {
-          responseMimeType: "application/json"
-        }
-      })
+      logPrefix: "[Gemini-Biometrics]"
     });
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      logger.error({ status: response.status, error: errorText }, "Gemini API request failed");
-      throw new Error(`Gemini API error: ${response.statusText} (${response.status})`);
-    }
-
-    const result = await response.json();
-    const textResponse = result.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!textResponse) {
-      throw new Error("Invalid response format from Gemini API");
-    }
-
-    const parsedJson = JSON.parse(textResponse.trim()) as GeminiResponse;
+    const parsedJson = parseGeminiJsonResponse<GeminiResponse>(textResponse);
     logger.info(
-      { valid: parsedJson.valid, confidence: parsedJson.confidence },
+      { model, valid: parsedJson.valid, confidence: parsedJson.confidence },
       "Gemini face verification complete"
     );
     return parsedJson;
