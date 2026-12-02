@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { getJson, putJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
 import { useAuthStore } from "../../store/auth.store";
@@ -68,13 +67,26 @@ interface Pm226LiveState {
   loaded: boolean;
 }
 
-interface AlarmHistoryItem {
+interface Wh7AhuUnitCardData {
   id: string;
-  message: string;
-  severity: string;
-  status: string;
-  lastTs: string;
+  name: string;
+  positionId: string;
+  positionEn: string;
+  airflow: string;
+  isOn: boolean | null;
+  temperature: number | null;
+  cu1On: boolean | null;
+  cu2On: boolean | null;
 }
+
+const DEFAULT_WH7_AHU_UNITS: Wh7AhuUnitCardData[] = [
+  { id: "ahu-01", name: "AHU-01", positionId: "Sisi Barat • Jalur Utara", positionEn: "West Wall • North Duct", airflow: "8.000 CFM", isOn: null, temperature: null, cu1On: null, cu2On: null },
+  { id: "ahu-02", name: "AHU-02", positionId: "Sisi Barat • Jalur Tengah", positionEn: "West Wall • Center Duct", airflow: "8.000 CFM", isOn: null, temperature: null, cu1On: null, cu2On: null },
+  { id: "ahu-03", name: "AHU-03", positionId: "Sisi Barat • Jalur Selatan", positionEn: "West Wall • South Duct", airflow: "8.000 CFM", isOn: null, temperature: null, cu1On: null, cu2On: null },
+  { id: "ahu-04", name: "AHU-04", positionId: "Sisi Utara • Jalur Selatan", positionEn: "North Wall • South Duct", airflow: "8.000 CFM", isOn: null, temperature: null, cu1On: null, cu2On: null },
+  { id: "ahu-05", name: "AHU-05", positionId: "Sisi Utara • Jalur Tengah", positionEn: "North Wall • Center Duct", airflow: "8.000 CFM", isOn: null, temperature: null, cu1On: null, cu2On: null },
+  { id: "ahu-06", name: "AHU-06", positionId: "Sisi Utara • Jalur Utara", positionEn: "North Wall • North Duct", airflow: "8.000 CFM", isOn: null, temperature: null, cu1On: null, cu2On: null }
+];
 
 const API_UNAVAILABLE_ID = "API Belum Tersedia";
 const API_UNAVAILABLE_EN = "API Unavailable";
@@ -118,130 +130,6 @@ function formatCurrencyRp(val: number): string {
   return `Rp ${Math.round(Number(val) || 0).toLocaleString("id-ID")}`;
 }
 
-function formatRelativeTime(iso: string | null, language: "id" | "en"): string {
-  if (!iso) return "—";
-  const ms = Date.now() - new Date(iso).getTime();
-  if (isNaN(ms) || ms < 0) return language === "en" ? "Just now" : "Baru saja";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 1) {
-    const secs = Math.max(1, Math.floor(ms / 1000));
-    return language === "en" ? `${secs}s ago` : `${secs} dtk lalu`;
-  }
-  if (mins < 60) return language === "en" ? `${mins}m ago` : `${mins} mnt lalu`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return language === "en" ? `${hrs}h ago` : `${hrs} jam lalu`;
-  const days = Math.floor(hrs / 24);
-  return language === "en" ? `${days}d ago` : `${days} hr lalu`;
-}
-
-function formatShortWibTimestamp(iso: string | null, language: "id" | "en"): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "—";
-  return d.toLocaleString(language === "en" ? "en-US" : "id-ID", {
-    timeZone: "Asia/Jakarta",
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  });
-}
-
-function BatteryIndicator({ level }: { level: number | null }) {
-  if (level === null || level === undefined) {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-slate-400">
-        <svg className="w-5 h-4" viewBox="0 0 24 14" fill="none" stroke="currentColor" strokeWidth="1.8">
-          <rect x="1" y="2" width="19" height="10" rx="2" />
-          <path d="M21 5v4" strokeLinecap="round" />
-        </svg>
-        <span>—</span>
-      </span>
-    );
-  }
-
-  const isLow = level < 20;
-  const colorClass = isLow
-    ? "text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/25 px-2 py-0.5 rounded-md font-extrabold"
-    : "text-emerald-600 dark:text-emerald-400 font-bold";
-  const fillWidth = Math.max(2, Math.min(15, Math.round((level / 100) * 15)));
-
-  return (
-    <span className={`inline-flex items-center gap-1.5 ${colorClass}`}>
-      <svg className="w-5 h-4 shrink-0" viewBox="0 0 24 14" fill="none">
-        <rect x="1" y="2" width="19" height="10" rx="2" stroke="currentColor" strokeWidth="1.8" />
-        <path d="M21.5 5v4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-        <rect x="3" y="4" width={fillWidth} height="6" rx="1" fill="currentColor" />
-      </svg>
-      <span className="font-mono">{level}%</span>
-    </span>
-  );
-}
-
-/**
- * Clean isometric technical SVG visual for the AHU Unit card
- */
-function AhuUnitIllustration({
-  isDark,
-  state
-}: {
-  isDark: boolean;
-  state: "running" | "standby" | "offline";
-}) {
-  const accent = state === "running" ? "#10b981" : state === "standby" ? "#f59e0b" : "#ef4444";
-  const bodyFill = isDark ? "#1e293b" : "#eaf3fc";
-  const bodyTop = isDark ? "#334155" : "#d4e8fb";
-  const bodySide = isDark ? "#0f172a" : "#c4dff9";
-  const stroke = isDark ? "#475569" : "#7cb2e8";
-
-  return (
-    <svg viewBox="0 0 180 86" className="w-full max-w-[165px] h-auto shrink-0" aria-hidden="true">
-      {/* Main AHU Housing Box */}
-      <polygon points="36,24 144,14 166,22 58,32" fill={bodyTop} stroke={stroke} strokeWidth="1.2" />
-      <polygon points="58,32 166,22 166,64 58,74" fill={bodyFill} stroke={stroke} strokeWidth="1.2" />
-      <polygon points="36,24 58,32 58,74 36,64" fill={bodySide} stroke={stroke} strokeWidth="1.2" />
-      {/* Inlet Duct Collar */}
-      <polygon points="14,38 36,34 36,56 14,58" fill={bodyTop} stroke={stroke} strokeWidth="1.2" />
-      <line x1="20" y1="43" x2="32" y2="41" stroke={stroke} strokeWidth="1" />
-      <line x1="20" y1="48" x2="32" y2="46" stroke={stroke} strokeWidth="1" />
-      <line x1="20" y1="53" x2="32" y2="51" stroke={stroke} strokeWidth="1" />
-      {/* Service Doors & Inspection Windows */}
-      {[72, 102, 132].map((x, idx) => (
-        <g key={x}>
-          <rect
-            x={x}
-            y={35 - idx * 3}
-            width="23"
-            height="32"
-            rx="2"
-            fill={isDark ? "#0f172a" : "#ffffff"}
-            stroke={stroke}
-            strokeWidth="1"
-          />
-          <rect
-            x={x + 5}
-            y={41 - idx * 3}
-            width="13"
-            height="10"
-            rx="1.5"
-            fill={isDark ? "#1e3a5f" : "#dbeafe"}
-            stroke={stroke}
-            strokeWidth="0.8"
-          />
-          <circle cx={x + 19} cy={57 - idx * 3} r="1.4" fill={stroke} />
-        </g>
-      ))}
-      {/* Fan Status Indicator Lamp */}
-      <circle cx="47" cy="48" r="5" fill={accent} opacity="0.22" />
-      <circle cx="47" cy="48" r="3" fill={accent} />
-      {/* Base Skids */}
-      <line x1="34" y1="67" x2="58" y2="77" stroke={stroke} strokeWidth="2.5" strokeLinecap="round" />
-      <line x1="58" y1="77" x2="168" y2="67" stroke={stroke} strokeWidth="2.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 export default function Warehouse7Dashboard() {
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
@@ -266,16 +154,6 @@ export default function Warehouse7Dashboard() {
   const [todayKwh, setTodayKwh] = useState<number | null>(null);
   const [todayCostRp, setTodayCostRp] = useState<number | null>(null);
   const [monthKwh, setMonthKwh] = useState<number | null>(null);
-
-  // Monthly Alarm Summary for WH-7
-  const [monthAlarmCount, setMonthAlarmCount] = useState<number>(0);
-  const [lastAlarmTs, setLastAlarmTs] = useState<string | null>(null);
-
-  // Sensor Cards search & filter state
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<
-    "all" | "critical" | "warning" | "offline" | "low_battery"
-  >("all");
 
   // Per-account alarm audio/notification toggle
   const prefVersionRef = useRef(0);
@@ -482,32 +360,10 @@ export default function Warehouse7Dashboard() {
     }
   }, [lwbpRate, wbpRate]);
 
-  // 4. WH-7 Alarm History Summary (Monthly Count & Last Alarm Timestamp)
-  const fetchAlarmSummary = useCallback(async () => {
-    try {
-      const res = await getJson<{ data: AlarmHistoryItem[] }>("/alarms/history?unit=hvac-wh-7&limit=300");
-      if (Array.isArray(res?.data)) {
-        const currMonthPrefix = getCurrentMonthStr();
-        const monthlyRows = res.data.filter((item) => {
-          if (!item?.lastTs) return false;
-          const d = new Date(item.lastTs);
-          if (isNaN(d.getTime())) return false;
-          const wibStr = d.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }); // YYYY-MM-DD
-          return wibStr.startsWith(currMonthPrefix);
-        });
-        setMonthAlarmCount(monthlyRows.length);
-        setLastAlarmTs(res.data[0]?.lastTs || null);
-      }
-    } catch {
-      // non-fatal
-    }
-  }, []);
-
   // Subscriptions & Polling Intervals
   useEffect(() => {
     fetchOverview();
     fetchPm226Live();
-    fetchAlarmSummary();
 
     const socket = getSocket();
 
@@ -517,7 +373,6 @@ export default function Warehouse7Dashboard() {
 
     const handleWh7Alarm = async (payload: { alarms?: WarehouseAlarmViolation[] }) => {
       if (!payload?.alarms || payload.alarms.length === 0) return;
-      fetchAlarmSummary();
       const res = await triggerWarehouseAlarmAudio(payload.alarms, language);
       if (res.played && res.message) {
         setAlarmToast({ id: Date.now(), title: res.title, message: res.message, durationMs: 12000 });
@@ -555,7 +410,6 @@ export default function Warehouse7Dashboard() {
 
     const overviewTimer = setInterval(fetchOverview, 5000);
     const pmTimer = setInterval(fetchPm226Live, 3000);
-    const alarmTimer = setInterval(fetchAlarmSummary, 30000);
 
     return () => {
       socket.off("warehouse:wh7_live", handleWh7Live);
@@ -564,9 +418,8 @@ export default function Warehouse7Dashboard() {
       socket.off("electricity:pm_live_update", handlePm226Socket);
       clearInterval(overviewTimer);
       clearInterval(pmTimer);
-      clearInterval(alarmTimer);
     };
-  }, [fetchOverview, fetchPm226Live, fetchAlarmSummary, language]);
+  }, [fetchOverview, fetchPm226Live, language]);
 
   useEffect(() => {
     fetchTrend24h();
@@ -645,8 +498,6 @@ export default function Warehouse7Dashboard() {
     return Number(((okCount / onlineDevs.length) * 100).toFixed(2));
   }, [trend24h?.stats, devices]);
 
-  const deviationCount24h = trend24h?.stats?.exceedCount ?? activeAlarms.length;
-
   // HVAC Operational State derived cleanly from PM226 active power & status
   const hvacState = useMemo<"running" | "standby" | "offline">(() => {
     if (pm226Live.status === false) return "offline";
@@ -677,24 +528,8 @@ export default function Warehouse7Dashboard() {
     return "normal";
   }, [activeAlarms.length, counts.critical, counts.warning, counts.offline, pm226Live.status]);
 
-  const filteredDevices = useMemo(() => {
-    return devices.filter((d) => {
-      if (statusFilter === "critical" && d.status !== "critical") return false;
-      if (statusFilter === "warning" && d.status !== "warning") return false;
-      if (statusFilter === "offline" && d.status !== "offline" && d.isOnline) return false;
-      if (statusFilter === "low_battery" && !(d.baterai !== null && d.baterai < 20)) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        return (
-          d.deviceId.toLowerCase().includes(q) ||
-          d.shortLocation.toLowerCase().includes(q) ||
-          d.fullLocation.toLowerCase().includes(q) ||
-          d.sensorTag.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [devices, statusFilter, searchQuery]);
+  // 6 AHU Units state (ready for direct PLC API mapping when connected)
+  const ahuUnits = useMemo<Wh7AhuUnitCardData[]>(() => DEFAULT_WH7_AHU_UNITS, []);
 
   const handleToggleAlarm = async () => {
     const nextEnabled = !alarmEnabled;
@@ -853,8 +688,8 @@ export default function Warehouse7Dashboard() {
         </div>
       )}
 
-      {/* ═══════════ ROW 1: 6 SYMMETRICAL EXECUTIVE KPI CARDS ═══════════ */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5 items-stretch">
+      {/* ═══════════ ROW 1: 5 SYMMETRICAL EXECUTIVE KPI CARDS ═══════════ */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5 items-stretch">
         {/* KPI 1: Temperatur Rata-rata */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
           <div className="flex items-center justify-between gap-2">
@@ -894,37 +729,7 @@ export default function Warehouse7Dashboard() {
           </div>
         </div>
 
-        {/* KPI 2: Kelembapan (RH) */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-              {language === "en" ? "Humidity (RH)" : "Kelembapan (RH)"}
-            </span>
-            <span className="w-7 h-7 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
-              </svg>
-            </span>
-          </div>
-          <div className="mt-2.5 text-2xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-none">
-            {overview?.avgHumi !== null && overview?.avgHumi !== undefined
-              ? `${formatNumId(overview.avgHumi, 1)} %RH`
-              : "— %RH"}
-          </div>
-          <div className="mt-2.5">
-            {overview?.avgHumi !== null && overview?.avgHumi !== undefined ? (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                Normal
-              </span>
-            ) : (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                {language === "en" ? "Waiting Sensor" : "Menunggu Sensor"}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* KPI 3: Status HVAC (derived from PM226) */}
+        {/* KPI 2: Status HVAC (derived from PM226) */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
@@ -1039,166 +844,271 @@ export default function Warehouse7Dashboard() {
         </div>
       </div>
 
-      {/* ═══════════ ROW 2: FLOOR PLAN + ROOM TEMP DATA TABLE + HVAC SYSTEM (6 AHU) ═══════════ */}
+      {/* ═══════════ MAIN GRID: LEFT/CENTER (FLOOR PLAN + TEMP + TREND + ENERGY) & FULL-HEIGHT RIGHT (SISTEM HVAC 6 AHU) ═══════════ */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        {/* Left (6 cols): Interactive WH-7 Floor Plan */}
-        <div className="xl:col-span-6">
-          <Warehouse7FloorPlan
-            devices={devices}
-            isDark={isDark}
-            selectedDeviceId={selectedDeviceId}
-            onSelectDevice={setSelectedDeviceId}
-            hvacState={hvacState}
-            minTemp={minTemp}
-            maxTemp={maxTemp}
-            language={language}
-          />
-        </div>
-
-        {/* Middle (3 cols): Data Temperatur Ruangan */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm flex flex-col h-full overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#f8fbff] dark:bg-slate-900/50">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-lg bg-[#1f6fb5]/12 text-[#1f6fb5] dark:text-sky-400 border border-[#acd3ff] dark:border-sky-800/50 flex items-center justify-center shrink-0">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z" />
-                </svg>
-              </span>
-              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-                {language === "en" ? "Room Temperature Data" : "Data Temperatur Ruangan"}
-              </h3>
+        {/* Left + Middle Columns (9/12): Top Sub-Row + Bottom Sub-Row */}
+        <div className="xl:col-span-9 flex flex-col gap-4">
+          {/* Top Sub-Row: Floor Plan (6) + Data Temperatur Ruangan (3) */}
+          <div className="grid grid-cols-1 lg:grid-cols-9 gap-4 items-stretch">
+            {/* Interactive WH-7 Floor Plan */}
+            <div className="lg:col-span-6">
+              <Warehouse7FloorPlan
+                devices={devices}
+                isDark={isDark}
+                selectedDeviceId={selectedDeviceId}
+                onSelectDevice={setSelectedDeviceId}
+                hvacState={hvacState}
+                minTemp={minTemp}
+                maxTemp={maxTemp}
+                language={language}
+              />
             </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-sky-950/50 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 shrink-0">
-              {devices.length} Sensor
-            </span>
-          </div>
 
-          <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-            {/* Responsive Data Table */}
-            <div className="overflow-x-auto scrollbar-thin">
-              <table className="w-full min-w-[270px] text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10px] font-extrabold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-                    <th className="py-2 pr-2">{language === "en" ? "Sensor / Zone" : "Sensor / Zona"}</th>
-                    <th className="py-2 px-1.5 text-right">{language === "en" ? "Temp (°C)" : "Suhu (°C)"}</th>
-                    <th className="py-2 px-1.5 text-right">RH (%)</th>
-                    <th className="py-2 pl-1.5 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {devices.length > 0 ? (
-                    devices.map((dev) => {
-                      const isSel = selectedDeviceId === dev.deviceId;
-                      const dotColor =
-                        dev.status === "critical"
-                          ? "bg-rose-500"
-                          : dev.status === "warning"
-                          ? "bg-amber-500"
-                          : dev.status === "normal"
-                          ? "bg-emerald-500"
-                          : "bg-slate-400";
-                      const badgeCls =
-                        dev.status === "critical"
-                          ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                          : dev.status === "warning"
-                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                          : dev.status === "normal"
-                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400";
-                      const statusTxt =
-                        dev.status === "critical"
-                          ? language === "en"
-                            ? "Critical"
-                            : "Kritis"
-                          : dev.status === "warning"
-                          ? language === "en"
-                            ? "Warning"
-                            : "Waspada"
-                          : dev.status === "normal"
-                          ? "Normal"
-                          : "Offline";
+            {/* Data Temperatur Ruangan */}
+            <div className="lg:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm flex flex-col h-full overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#f8fbff] dark:bg-slate-900/50">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-lg bg-[#1f6fb5]/12 text-[#1f6fb5] dark:text-sky-400 border border-[#acd3ff] dark:border-sky-800/50 flex items-center justify-center shrink-0">
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z" />
+                    </svg>
+                  </span>
+                  <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                    {language === "en" ? "Room Temperature Data" : "Data Temperatur Ruangan"}
+                  </h3>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-sky-950/50 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 shrink-0">
+                  {devices.length} Sensor
+                </span>
+              </div>
 
-                      return (
-                        <tr
-                          key={dev.deviceId}
-                          onClick={() =>
-                            setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId))
-                          }
-                          className={`cursor-pointer transition-colors ${
-                            isSel
-                              ? "bg-[#e8f3ff] dark:bg-sky-950/40"
-                              : "hover:bg-[#f4f9ff] dark:hover:bg-slate-900/60"
-                          }`}
-                        >
-                          <td className="py-2.5 pr-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
-                              <div className="min-w-0">
-                                <div className="font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-                                  {dev.shortLocation}
+              <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                {/* Responsive Data Table */}
+                <div className="overflow-x-auto scrollbar-thin">
+                  <table className="w-full min-w-[270px] text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10px] font-extrabold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                        <th className="py-2 pr-2">{language === "en" ? "Sensor / Zone" : "Sensor / Zona"}</th>
+                        <th className="py-2 px-1.5 text-right">{language === "en" ? "Temp (°C)" : "Suhu (°C)"}</th>
+                        <th className="py-2 px-1.5 text-right">RH (%)</th>
+                        <th className="py-2 pl-1.5 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {devices.length > 0 ? (
+                        devices.map((dev) => {
+                          const isSel = selectedDeviceId === dev.deviceId;
+                          const dotColor =
+                            dev.status === "critical"
+                              ? "bg-rose-500"
+                              : dev.status === "warning"
+                              ? "bg-amber-500"
+                              : dev.status === "normal"
+                              ? "bg-emerald-500"
+                              : "bg-slate-400";
+                          const badgeCls =
+                            dev.status === "critical"
+                              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                              : dev.status === "warning"
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : dev.status === "normal"
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400";
+                          const statusTxt =
+                            dev.status === "critical"
+                              ? language === "en"
+                                ? "Critical"
+                                : "Kritis"
+                              : dev.status === "warning"
+                              ? language === "en"
+                                ? "Warning"
+                                : "Waspada"
+                              : dev.status === "normal"
+                              ? "Normal"
+                              : "Offline";
+
+                          return (
+                            <tr
+                              key={dev.deviceId}
+                              onClick={() =>
+                                setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId))
+                              }
+                              className={`cursor-pointer transition-colors ${
+                                isSel
+                                  ? "bg-[#e8f3ff] dark:bg-sky-950/40"
+                                  : "hover:bg-[#f4f9ff] dark:hover:bg-slate-900/60"
+                              }`}
+                            >
+                              <td className="py-2.5 pr-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                                  <div className="min-w-0">
+                                    <div className="font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                                      {dev.shortLocation}
+                                    </div>
+                                    <div className="text-[10px] font-semibold text-[#47729f] dark:text-slate-400 truncate">
+                                      {dev.sensorTag ? `${dev.sensorTag} • #${dev.deviceId}` : `#${dev.deviceId}`}
+                                    </div>
+                                  </div>
                                 </div>
-                                <div className="text-[10px] font-semibold text-[#47729f] dark:text-slate-400 truncate">
-                                  {dev.sensorTag || `#${dev.deviceId}`}
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                            {dev.suhu !== null ? formatNumId(dev.suhu, 1) : "—"}
-                          </td>
-                          <td className="py-2.5 px-1.5 text-right font-mono font-bold text-[#47729f] dark:text-slate-300 whitespace-nowrap">
-                            {dev.humi !== null ? formatNumId(dev.humi, 1) : "—"}
-                          </td>
-                          <td className="py-2.5 pl-1.5 text-right whitespace-nowrap">
-                            <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-extrabold ${badgeCls}`}>
-                              {statusTxt}
-                            </span>
+                              </td>
+                              <td className="py-2.5 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                                {dev.suhu !== null ? formatNumId(dev.suhu, 1) : "—"}
+                              </td>
+                              <td className="py-2.5 px-1.5 text-right font-mono font-bold text-[#47729f] dark:text-slate-300 whitespace-nowrap">
+                                {dev.humi !== null ? formatNumId(dev.humi, 1) : "—"}
+                              </td>
+                              <td className="py-2.5 pl-1.5 text-right whitespace-nowrap">
+                                <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-extrabold ${badgeCls}`}>
+                                  {statusTxt}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ) : (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-xs text-[#47729f] dark:text-slate-400">
+                            {language === "en" ? "No sensor data received" : "Belum ada data sensor masuk"}
                           </td>
                         </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={4} className="py-8 text-center text-xs text-[#47729f] dark:text-slate-400">
-                        {language === "en" ? "No sensor data received" : "Belum ada data sensor masuk"}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Bottom Summary Strip: Rata-rata | Maksimum | Minimum */}
+                <div className="mt-auto pt-3 border-t border-[#acd3ff]/50 dark:border-slate-800 grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
+                    <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Average" : "Rata-rata"}
+                    </div>
+                    <div className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100 mt-0.5">
+                      {roomTempStats.avg !== null ? `${formatNumId(roomTempStats.avg, 1)} °C` : "—"}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
+                    <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Maximum" : "Maksimum"}
+                    </div>
+                    <div className="text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400 mt-0.5">
+                      {roomTempStats.max !== null ? `${formatNumId(roomTempStats.max, 1)} °C` : "—"}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
+                    <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Minimum" : "Minimum"}
+                    </div>
+                    <div className="text-sm font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 mt-0.5">
+                      {roomTempStats.min !== null ? `${formatNumId(roomTempStats.min, 1)} °C` : "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Sub-Row: Simplified 24h Trend Chart (6) + Konsumsi Energi WH-7 PM226 (3) */}
+          <div className="grid grid-cols-1 lg:grid-cols-9 gap-4 items-stretch flex-1">
+            {/* Simplified 24h Temperature Trend Chart */}
+            <div className="lg:col-span-6">
+              <Warehouse7SimpleTrendChart
+                trend={trend24h}
+                selectedDeviceId={selectedDeviceId}
+                isDark={isDark}
+                minTemp={minTemp}
+                maxTemp={maxTemp}
+                language={language}
+              />
             </div>
 
-            {/* Bottom Summary Strip: Rata-rata | Maksimum | Minimum */}
-            <div className="mt-auto pt-3 border-t border-[#acd3ff]/50 dark:border-slate-800 grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
-                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Average" : "Rata-rata"}
+            {/* Konsumsi Energi HVAC WH-7 (PM226 Real-Time) */}
+            <div className="lg:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm flex flex-col h-full overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#f8fbff] dark:bg-slate-900/50">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400 border border-amber-500/25 flex items-center justify-center shrink-0">
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                  </span>
+                  <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                    {language === "en" ? "WH-7 HVAC Energy" : "Konsumsi Energi HVAC WH-7"}
+                  </h3>
                 </div>
-                <div className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100 mt-0.5">
-                  {roomTempStats.avg !== null ? `${formatNumId(roomTempStats.avg, 1)} °C` : "—"}
-                </div>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-extrabold bg-[#e8f3ff] dark:bg-sky-950/50 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 shrink-0">
+                  PM226
+                </span>
               </div>
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
-                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Maximum" : "Maksimum"}
-                </div>
-                <div className="text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400 mt-0.5">
-                  {roomTempStats.max !== null ? `${formatNumId(roomTempStats.max, 1)} °C` : "—"}
-                </div>
-              </div>
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
-                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Minimum" : "Minimum"}
-                </div>
-                <div className="text-sm font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 mt-0.5">
-                  {roomTempStats.min !== null ? `${formatNumId(roomTempStats.min, 1)} °C` : "—"}
+
+              <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+                <div className="space-y-2.5">
+                  {/* Row 1: Daya Aktif (kW) */}
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Active Power" : "Daya Aktif (kW)"}
+                    </span>
+                    {pm226Live.status === false ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-mono font-extrabold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                        PM OFF / MATI
+                      </span>
+                    ) : (
+                      <span className="text-sm font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
+                        {pm226Live.activePowerKw !== null ? `${formatNumId(pm226Live.activePowerKw, 1)} kW` : "— kW"}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Row 2: Energi Hari Ini */}
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Today's Energy" : "Energi Hari Ini"}
+                    </span>
+                    <span className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
+                      {todayKwh !== null ? `${formatNumId(todayKwh, 1)} kWh` : "— kWh"}
+                    </span>
+                  </div>
+
+                  {/* Row 3: Energi Bulan Ini */}
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Monthly Energy" : "Energi Bulan Ini"}
+                    </span>
+                    <span className="text-sm font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                      {monthKwh !== null ? `${formatNumId(monthKwh, 1)} kWh` : "— kWh"}
+                    </span>
+                  </div>
+
+                  {/* Row 4: Faktor Daya (PF) */}
+                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "Power Factor (PF)" : "Faktor Daya (PF)"}
+                    </span>
+                    {pm226Live.status === false ? (
+                      <span className="text-xs font-mono font-extrabold text-rose-500">OFF</span>
+                    ) : (
+                      <span className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
+                        {pm226Live.powerFactor !== null ? pm226Live.powerFactor.toFixed(3) : "—"}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Row 5: Biaya Energi Hari Ini */}
+                  <div className="rounded-lg bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/25 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                      {language === "en" ? "Today's Est. Cost" : "Biaya Energi Hari Ini"}
+                    </span>
+                    <span className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
+                      {todayCostRp !== null ? formatCurrencyRp(todayCostRp) : "—"}
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Right (3 cols): Sistem HVAC (6 Unit AHU) */}
+        {/* Right Full-Height Column (3/12): Sistem HVAC (6 Individual AHU Cards, Stretched to Bottom) */}
         <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm flex flex-col h-full overflow-hidden">
           <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#f8fbff] dark:bg-slate-900/50">
             <div className="flex items-center gap-2 min-w-0">
@@ -1208,389 +1118,171 @@ export default function Warehouse7Dashboard() {
                   <circle cx="12" cy="12" r="3" />
                 </svg>
               </span>
-              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-                {language === "en" ? "HVAC System (6 AHU)" : "Sistem HVAC (6 AHU)"}
-              </h3>
-            </div>
-            <span className="text-[10px] font-bold text-[#47729f] dark:text-slate-400 shrink-0">
-              8.000 CFM
-            </span>
-          </div>
-
-          <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-            {/* AHU Visual + Dual Indicator (ON/OFF + Live Value) */}
-            <div className="rounded-xl bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-              <div className="w-[108px] shrink-0">
-                <AhuUnitIllustration isDark={isDark} state={hvacState} />
-              </div>
-              <div className="flex flex-col items-end text-right min-w-0">
-                {/* Dual Indicator Capsule: ON/OFF (left) + Value (right) */}
-                <div className="inline-flex items-center rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden shadow-xs">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-extrabold tracking-wide ${
-                      hvacState === "running"
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        hvacState === "running" ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
-                      }`}
-                    />
-                    {hvacState === "running" ? "ON" : "OFF"}
-                  </span>
-                  <span className="h-4 w-px bg-[#acd3ff]/70 dark:bg-slate-700" />
-                  <span
-                    className={`px-2 py-1 text-[11px] font-mono font-extrabold whitespace-nowrap ${
-                      pm226Live.status === false
-                        ? "text-rose-600 dark:text-rose-400"
-                        : "text-[#002b5c] dark:text-slate-100"
-                    }`}
-                  >
-                    {pm226Live.status === false
-                      ? "PM OFF"
-                      : pm226Live.activePowerKw !== null
-                      ? `${formatNumId(pm226Live.activePowerKw, 1)} kW`
-                      : "0,0 kW"}
-                  </span>
-                </div>
-                <span className="text-[10px] font-bold text-[#47729f] dark:text-slate-400 mt-1.5 whitespace-nowrap">
-                  6 × 8.000 CFM · 200 Pa
-                </span>
-                <span className="text-[9.5px] font-semibold text-slate-400 whitespace-nowrap">
-                  {language === "en" ? "Status & Load via PM226" : "Status & Beban via PM226"}
-                </span>
-              </div>
-            </div>
-
-            {/* Structured Dual-Indicator Table: Parameter | ON/OFF | Value */}
-            <div className="overflow-x-auto scrollbar-thin flex-1">
-              <table className="w-full min-w-[270px] text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10px] font-extrabold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-                    <th className="py-1.5 pr-1.5">{language === "en" ? "Parameter" : "Parameter"}</th>
-                    <th className="py-1.5 px-1.5 text-center">On/Off</th>
-                    <th className="py-1.5 pl-1.5 text-right">{language === "en" ? "Value" : "Nilai"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {[
-                    {
-                      key: "fan",
-                      label: language === "en" ? "Fan & Load (PM226)" : "Fan & Beban (PM226)",
-                      isOn: hvacState === "running",
-                      valueText:
-                        pm226Live.status === false
-                          ? "PM OFF"
-                          : pm226Live.activePowerKw !== null
-                          ? `${formatNumId(pm226Live.activePowerKw, 1)} kW`
-                          : "0,0 kW",
-                      valueTone:
-                        pm226Live.status === false
-                          ? "rose"
-                          : hvacState === "running"
-                          ? "primary"
-                          : "muted"
-                    },
-                    {
-                      key: "sop",
-                      label: language === "en" ? "SOP Temp Limit" : "Batas SOP Suhu",
-                      isOn: Boolean(overview?.connected),
-                      valueText: `${minTemp}–${maxTemp} °C`,
-                      valueTone: "primary"
-                    },
-                    {
-                      key: "supply",
-                      label: language === "en" ? "Supply Air Temp" : "Supply Air Temp",
-                      isOn: false,
-                      valueText: apiUnavailableLabel,
-                      valueTone: "amber"
-                    },
-                    {
-                      key: "return",
-                      label: language === "en" ? "Return Air Temp" : "Return Air Temp",
-                      isOn: false,
-                      valueText: apiUnavailableLabel,
-                      valueTone: "amber"
-                    },
-                    {
-                      key: "valve",
-                      label: "Cooling Valve (CHW)",
-                      isOn: false,
-                      valueText: apiUnavailableLabel,
-                      valueTone: "amber"
-                    },
-                    {
-                      key: "filter",
-                      label: language === "en" ? "Filter Diff. Press." : "Diff. Press. Filter",
-                      isOn: false,
-                      valueText: apiUnavailableLabel,
-                      valueTone: "amber"
-                    },
-                    {
-                      key: "system",
-                      label: language === "en" ? "System Status" : "Status Sistem",
-                      isOn: systemHealthStatus !== "alarm" && Boolean(overview?.connected),
-                      valueText:
-                        systemHealthStatus === "alarm"
-                          ? language === "en"
-                            ? "Alarm"
-                            : "Alarm Aktif"
-                          : systemHealthStatus === "warning"
-                          ? language === "en"
-                            ? "Attention"
-                            : "Perhatian"
-                          : "Normal",
-                      valueTone:
-                        systemHealthStatus === "alarm"
-                          ? "rose"
-                          : systemHealthStatus === "warning"
-                          ? "amber"
-                          : "emerald"
-                    }
-                  ].map((row) => (
-                    <tr key={row.key} className="hover:bg-[#f4f9ff]/60 dark:hover:bg-slate-900/40 transition-colors">
-                      <td className="py-1.5 pr-1.5 text-[11px] font-semibold text-[#47729f] dark:text-slate-400 whitespace-nowrap">
-                        {row.label}
-                      </td>
-                      <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center justify-center gap-1 min-w-[46px] px-1.5 py-0.5 rounded text-[9.5px] font-extrabold border ${
-                            row.isOn
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                              : "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25"
-                          }`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              row.isOn ? "bg-emerald-500" : "bg-rose-500"
-                            }`}
-                          />
-                          {row.isOn ? "ON" : "OFF"}
-                        </span>
-                      </td>
-                      <td className="py-1.5 pl-1.5 text-right whitespace-nowrap">
-                        {row.valueTone === "amber" ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[9.5px] font-bold">
-                            {row.valueText}
-                          </span>
-                        ) : row.valueTone === "emerald" ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
-                            {row.valueText}
-                          </span>
-                        ) : row.valueTone === "rose" ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-mono font-extrabold">
-                            {row.valueText}
-                          </span>
-                        ) : row.valueTone === "muted" ? (
-                          <span className="font-mono font-bold text-[11px] text-slate-500 dark:text-slate-400">
-                            {row.valueText}
-                          </span>
-                        ) : (
-                          <span className="font-mono font-extrabold text-[11px] text-[#002b5c] dark:text-slate-100">
-                            {row.valueText}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ═══════════ ROW 3: SIMPLE 24H TEMP TREND + ENERGY WH-7 (PM226) + ALARM & EVENT ═══════════ */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        {/* Left (6 cols): Simplified 24h Temperature Trend Chart */}
-        <div className="xl:col-span-6">
-          <Warehouse7SimpleTrendChart
-            trend={trend24h}
-            selectedDeviceId={selectedDeviceId}
-            isDark={isDark}
-            minTemp={minTemp}
-            maxTemp={maxTemp}
-            language={language}
-          />
-        </div>
-
-        {/* Middle (3 cols): Konsumsi Energi HVAC WH-7 (PM226 Real-Time) */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm flex flex-col h-full overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#f8fbff] dark:bg-slate-900/50">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400 border border-amber-500/25 flex items-center justify-center shrink-0">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </span>
-              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-                {language === "en" ? "WH-7 HVAC Energy" : "Konsumsi Energi HVAC WH-7"}
-              </h3>
-            </div>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-extrabold bg-[#e8f3ff] dark:bg-sky-950/50 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 shrink-0">
-              PM226
-            </span>
-          </div>
-
-          <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
-            <div className="space-y-2.5">
-              {/* Row 1: Daya Aktif (kW) */}
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Active Power" : "Daya Aktif (kW)"}
-                </span>
-                {pm226Live.status === false ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-mono font-extrabold">
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                    PM OFF / MATI
-                  </span>
-                ) : (
-                  <span className="text-sm font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
-                    {pm226Live.activePowerKw !== null ? `${formatNumId(pm226Live.activePowerKw, 1)} kW` : "— kW"}
-                  </span>
-                )}
-              </div>
-
-              {/* Row 2: Energi Hari Ini */}
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Today's Energy" : "Energi Hari Ini"}
-                </span>
-                <span className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
-                  {todayKwh !== null ? `${formatNumId(todayKwh, 1)} kWh` : "— kWh"}
-                </span>
-              </div>
-
-              {/* Row 3: Energi Bulan Ini */}
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Monthly Energy" : "Energi Bulan Ini"}
-                </span>
-                <span className="text-sm font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                  {monthKwh !== null ? `${formatNumId(monthKwh, 1)} kWh` : "— kWh"}
-                </span>
-              </div>
-
-              {/* Row 4: Faktor Daya (PF) */}
-              <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                  {language === "en" ? "Power Factor (PF)" : "Faktor Daya (PF)"}
-                </span>
-                {pm226Live.status === false ? (
-                  <span className="text-xs font-mono font-extrabold text-rose-500">OFF</span>
-                ) : (
-                  <span className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
-                    {pm226Live.powerFactor !== null ? pm226Live.powerFactor.toFixed(3) : "—"}
-                  </span>
-                )}
-              </div>
-
-              {/* Row 5: Biaya Energi Hari Ini */}
-              <div className="rounded-lg bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/25 px-3 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                  {language === "en" ? "Today's Est. Cost" : "Biaya Energi Hari Ini"}
-                </span>
-                <span className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
-                  {todayCostRp !== null ? formatCurrencyRp(todayCostRp) : "—"}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right (3 cols): Alarm & Event */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm flex flex-col h-full overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#f8fbff] dark:bg-slate-900/50">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${
-                  activeAlarms.length > 0
-                    ? "bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/30"
-                    : "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/25"
-                }`}
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-                </svg>
-              </span>
-              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-                Alarm &amp; Event
-              </h3>
-            </div>
-            <Link
-              to="alarm"
-              className="text-[11px] font-bold text-[#1f6fb5] dark:text-sky-400 hover:underline shrink-0"
-            >
-              {language === "en" ? "History →" : "Riwayat →"}
-            </Link>
-          </div>
-
-          <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-            {/* Status Centerpiece */}
-            {activeAlarms.length === 0 ? (
-              <div className="flex-1 rounded-xl bg-emerald-500/8 dark:bg-emerald-950/25 border border-emerald-500/25 p-4 flex flex-col items-center justify-center text-center">
-                <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-2">
-                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                </div>
-                <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
-                  {language === "en" ? "No Active Alarms" : "Tidak Ada Alarm Aktif"}
-                </div>
-                <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 mt-0.5">
-                  {language === "en"
-                    ? "All monitored sensors within SOP limits"
-                    : "Seluruh sensor terpantau dalam batas SOP"}
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                  {language === "en" ? "HVAC System (6 AHU)" : "Sistem HVAC (6 AHU)"}
+                </h3>
+                <p className="text-[10px] font-semibold text-[#47729f] dark:text-slate-400 truncate">
+                  6 × 8.000 CFM · ESP 200 Pa
                 </p>
               </div>
-            ) : (
-              <div className="flex-1 rounded-xl bg-rose-500/10 dark:bg-rose-950/35 border border-rose-500/30 p-3.5 flex flex-col justify-center">
-                <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300 font-extrabold text-xs uppercase">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
-                  {activeAlarms.length} {language === "en" ? "Active Alarm(s)" : "Alarm Aktif"}
-                </div>
-                <ul className="mt-2 space-y-1 text-[11px] font-semibold text-rose-800 dark:text-rose-200 max-h-24 overflow-y-auto">
-                  {activeAlarms.map((a) => (
-                    <li key={a.alarmKey} className="leading-snug">
-                      • {a.message}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            </div>
 
-            {/* Bottom Summary Rows */}
-            <div className="mt-auto divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-              <div className="py-1.5 flex items-center justify-between gap-2">
-                <span className="text-[#47729f] dark:text-slate-400 font-semibold">
-                  {language === "en" ? "Temp Deviations (24h)" : "Deviasi Temperatur (24 Jam)"}
-                </span>
+            {/* Overall Dual Status Capsule (ON/OFF + PM226 kW) */}
+            <div className="inline-flex items-center rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden shrink-0">
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[9.5px] font-extrabold ${
+                  hvacState === "running"
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                }`}
+              >
                 <span
-                  className={`font-mono font-extrabold ${
-                    deviationCount24h > 0 ? "text-rose-600 dark:text-rose-400" : "text-[#002b5c] dark:text-slate-100"
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    hvacState === "running" ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
                   }`}
-                >
-                  {deviationCount24h}
-                </span>
-              </div>
-              <div className="py-1.5 flex items-center justify-between gap-2">
-                <span className="text-[#47729f] dark:text-slate-400 font-semibold">
-                  {language === "en" ? "Total Alarms (This Month)" : "Total Alarm (Bulan Ini)"}
-                </span>
-                <span className="font-mono font-extrabold text-[#002b5c] dark:text-slate-100">
-                  {monthAlarmCount}
-                </span>
-              </div>
-              <div className="pt-1.5 flex items-center justify-between gap-2">
-                <span className="text-[#47729f] dark:text-slate-400 font-semibold">
-                  {language === "en" ? "Last Alarm" : "Alarm Terakhir"}
-                </span>
-                <span className="font-mono font-bold text-[11px] text-[#002b5c] dark:text-slate-200">
-                  {formatShortWibTimestamp(lastAlarmTs, language)}
-                </span>
-              </div>
+                />
+                {hvacState === "running" ? "ON" : "OFF"}
+              </span>
+              <span className="h-3.5 w-px bg-[#acd3ff]/70 dark:bg-slate-700" />
+              <span
+                className={`px-1.5 py-0.5 text-[10px] font-mono font-extrabold whitespace-nowrap ${
+                  pm226Live.status === false
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-[#002b5c] dark:text-slate-100"
+                }`}
+              >
+                {pm226Live.status === false
+                  ? "PM OFF"
+                  : pm226Live.activePowerKw !== null
+                  ? `${formatNumId(pm226Live.activePowerKw, 1)} kW`
+                  : "0,0 kW"}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-3.5 flex-1 flex flex-col gap-2.5">
+            {/* Subtle PLC Integration Note */}
+            <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-between gap-2 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+              <span>{language === "en" ? "Per-AHU PLC Telemetry" : "Telemetri PLC per Unit AHU"}</span>
+              <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-[9.5px] font-extrabold shrink-0">
+                {apiUnavailableLabel}
+              </span>
+            </div>
+
+            {/* 6 Individual AHU Cards (AHU-01 .. AHU-06) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2.5 flex-1">
+              {ahuUnits.map((ahu) => {
+                const ahuOn = ahu.isOn === true;
+                const cu1On = ahu.cu1On === true;
+                const cu2On = ahu.cu2On === true;
+
+                return (
+                  <div
+                    key={ahu.id}
+                    className={`rounded-xl border p-2.5 flex flex-col justify-between transition-all ${
+                      ahuOn
+                        ? "bg-emerald-500/5 dark:bg-emerald-950/15 border-emerald-500/35"
+                        : "bg-[#f8fbff] dark:bg-slate-900/70 border-[#acd3ff]/70 dark:border-slate-800 hover:border-[#1f6fb5]/60 dark:hover:border-sky-600/60"
+                    }`}
+                  >
+                    {/* Card Top Row: AHU Name + Location (Left) & Main AHU ON/OFF Badge (Right) */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              ahuOn ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+                            }`}
+                          />
+                          <span className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight">
+                            {ahu.name}
+                          </span>
+                        </div>
+                        <div className="text-[10px] font-semibold text-[#47729f] dark:text-slate-400 truncate pl-3.5">
+                          {language === "en" ? ahu.positionEn : ahu.positionId}
+                        </div>
+                      </div>
+
+                      <span
+                        title={ahu.isOn === null ? apiUnavailableLabel : undefined}
+                        className={`inline-flex items-center justify-center gap-1 min-w-[50px] px-2 py-0.5 rounded-md text-[10px] font-extrabold border shrink-0 ${
+                          ahuOn
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                            : "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            ahuOn ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+                          }`}
+                        />
+                        {ahuOn ? "ON" : "OFF"}
+                      </span>
+                    </div>
+
+                    {/* Card Bottom Row: 3 Symmetrical Sub-Indicators (Temperature | CU-1 | CU-2) */}
+                    <div className="mt-2 pt-2 border-t border-[#acd3ff]/40 dark:border-slate-800/90 grid grid-cols-3 gap-1.5">
+                      {/* Temperature */}
+                      <div
+                        title={ahu.temperature === null ? apiUnavailableLabel : undefined}
+                        className="rounded-lg bg-white dark:bg-slate-950/90 border border-[#acd3ff]/50 dark:border-slate-800 px-2 py-1 text-center"
+                      >
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                          Temp
+                        </div>
+                        <div className="text-[11px] font-mono font-extrabold text-[#002b5c] dark:text-slate-100 mt-0.5">
+                          {ahu.temperature !== null ? `${formatNumId(ahu.temperature, 1)} °C` : "— °C"}
+                        </div>
+                      </div>
+
+                      {/* CU-1 Status ON/OFF */}
+                      <div
+                        title={ahu.cu1On === null ? apiUnavailableLabel : undefined}
+                        className="rounded-lg bg-white dark:bg-slate-950/90 border border-[#acd3ff]/50 dark:border-slate-800 px-2 py-1 text-center"
+                      >
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                          CU-1
+                        </div>
+                        <div className="mt-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9.5px] font-extrabold ${
+                              cu1On
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${cu1On ? "bg-emerald-500" : "bg-rose-500"}`} />
+                            {cu1On ? "ON" : "OFF"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* CU-2 Status ON/OFF */}
+                      <div
+                        title={ahu.cu2On === null ? apiUnavailableLabel : undefined}
+                        className="rounded-lg bg-white dark:bg-slate-950/90 border border-[#acd3ff]/50 dark:border-slate-800 px-2 py-1 text-center"
+                      >
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                          CU-2
+                        </div>
+                        <div className="mt-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9.5px] font-extrabold ${
+                              cu2On
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${cu2On ? "bg-emerald-500" : "bg-rose-500"}`} />
+                            {cu2On ? "ON" : "OFF"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1657,203 +1349,6 @@ export default function Warehouse7Dashboard() {
             </strong>
           </span>
         </div>
-      </div>
-
-      {/* ═══════════ ROW 5: DETAIL PERANGKAT SENSOR (SEARCH, FILTER PILLS & CARDS) ═══════════ */}
-      <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-[#002b5c] dark:text-slate-100">
-              {language === "en" ? "WH-7 Sensor Devices Detail" : "Detail Perangkat Sensor WH-7"}
-            </h3>
-            <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400">
-              {language === "en"
-                ? "Battery health, real-time temperature/RH, and last communication timestamp per sensor"
-                : "Status baterai, pembacaan suhu/RH real-time, dan waktu komunikasi terakhir per sensor"}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t("warehouse7.searchPlaceholder", "Cari ID Perangkat atau Lokasi...")}
-              className="w-full sm:w-64 px-3 py-1.5 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
-            />
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { id: "all", label: t("warehouse7.all", "Semua"), count: counts.all },
-                { id: "critical", label: t("warehouse7.critical", "Kritis"), count: counts.critical },
-                { id: "warning", label: t("warehouse7.warning", "Peringatan"), count: counts.warning },
-                { id: "offline", label: t("warehouse7.offline", "Offline"), count: counts.offline },
-                { id: "low_battery", label: t("warehouse7.lowBattery", "Baterai Lemah"), count: counts.lowBattery }
-              ].map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setStatusFilter(pill.id as any)}
-                  className={`px-3 py-1 rounded-full border text-xs font-bold transition inline-flex items-center gap-1.5 cursor-pointer ${
-                    statusFilter === pill.id
-                      ? "bg-[#1f6fb5] text-white border-[#1f6fb5] shadow-sm"
-                      : "bg-white dark:bg-slate-900 text-[#47729f] dark:text-slate-300 border-[#acd3ff] dark:border-slate-800 hover:bg-[#1f6fb5]/10"
-                  }`}
-                >
-                  <span>{pill.label}</span>
-                  <span className="px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10 text-[10px]">
-                    {pill.count}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {filteredDevices.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {filteredDevices.map((dev) => {
-              const isSelected = selectedDeviceId === dev.deviceId;
-              const borderAccent =
-                dev.status === "critical"
-                  ? "border-l-4 border-l-rose-500"
-                  : dev.status === "warning"
-                  ? "border-l-4 border-l-amber-500"
-                  : dev.status === "normal"
-                  ? "border-l-4 border-l-emerald-500"
-                  : "border-l-4 border-l-slate-300 dark:border-l-slate-700";
-
-              const badgeStyle =
-                dev.status === "critical"
-                  ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                  : dev.status === "warning"
-                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                  : dev.status === "normal"
-                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400";
-
-              const localizedStatus =
-                dev.status === "critical"
-                  ? t("warehouse7.critical", "KRITIS")
-                  : dev.status === "warning"
-                  ? t("warehouse7.warning", "PERINGATAN")
-                  : dev.status === "normal"
-                  ? t("warehouse7.statusNormal", "NORMAL")
-                  : t("warehouse7.offline", "OFFLINE");
-
-              return (
-                <div
-                  key={dev.deviceId}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() =>
-                    setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId));
-                    }
-                  }}
-                  className={`group rounded-xl border bg-[#fafdff] dark:bg-slate-900/60 p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md hover:border-[#1f6fb5] dark:hover:border-sky-500 cursor-pointer flex flex-col justify-between ${borderAccent} ${
-                    isSelected
-                      ? "border-[#1f6fb5] ring-2 ring-[#1f6fb5]/30 dark:border-sky-400 dark:ring-sky-400/25"
-                      : "border-[#acd3ff] dark:border-slate-800"
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-base font-extrabold text-[#002b5c] dark:text-slate-100 group-hover:text-[#1f6fb5] dark:group-hover:text-sky-400 transition-colors truncate">
-                          {dev.shortLocation}
-                        </div>
-                        <div className="text-xs font-bold text-[#47729f] dark:text-slate-400 truncate">
-                          {dev.sensorTag || dev.fullLocation}
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 bg-[#e8f3ff] dark:bg-sky-950/50 border border-[#acd3ff] dark:border-sky-800/50 px-2 py-0.5 rounded shrink-0">
-                        #{dev.deviceId}
-                      </span>
-                    </div>
-
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${badgeStyle}`}>
-                        {localizedStatus}
-                      </span>
-                      <span className="text-[10px] font-bold text-[#1f6fb5] dark:text-sky-400 opacity-0 group-hover:opacity-100 transition-opacity">
-                        {isSelected
-                          ? language === "en"
-                            ? "Highlighted on map"
-                            : "Disorot di denah"
-                          : language === "en"
-                          ? "Click to highlight"
-                          : "Klik untuk sorot"}
-                      </span>
-                    </div>
-
-                    <div className="mt-3 grid grid-cols-2 gap-2">
-                      <div>
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-                          {t("warehouse7.tempLabel", "SUHU")}
-                        </div>
-                        <div
-                          className={`text-2xl font-extrabold font-mono mt-0.5 ${
-                            dev.status === "critical"
-                              ? "text-rose-600 dark:text-rose-400"
-                              : "text-[#002b5c] dark:text-slate-100"
-                          }`}
-                        >
-                          {dev.suhu !== null ? `${formatNumId(dev.suhu, 1)}°C` : "— °C"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-                          RH
-                        </div>
-                        <div className="text-xl font-extrabold font-mono mt-1 text-[#1f6fb5] dark:text-sky-400">
-                          {dev.humi !== null ? `${formatNumId(dev.humi, 1)}%` : "— %"}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 pt-2.5 border-t border-[#acd3ff]/40 dark:border-slate-800 flex items-center justify-between text-xs text-[#47729f] dark:text-slate-400 font-semibold">
-                    <BatteryIndicator level={dev.baterai} />
-                    <span>{formatRelativeTime(dev.lastSeen, language)}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : devices.length > 0 ? (
-          <div className="rounded-xl border border-dashed border-[#acd3ff] dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/40 p-6 text-center space-y-2">
-            <div className="text-sm font-extrabold text-[#002b5c] dark:text-slate-100">
-              {t("warehouse7.notFoundTitle", "Not Found")}
-            </div>
-            <p className="text-xs text-[#47729f] dark:text-slate-400 max-w-md mx-auto">
-              {t("warehouse7.notFoundDesc", "Tidak ada perangkat yang sesuai dengan filter atau pencarian saat ini.")}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter("all");
-                setSearchQuery("");
-              }}
-              className="mt-1 px-3.5 py-1.5 rounded-lg bg-[#1f6fb5] hover:bg-[#195a94] text-white text-xs font-bold transition shadow-sm cursor-pointer"
-            >
-              {t("warehouse7.resetFilterBtn", "Tampilkan Semua")}
-            </button>
-          </div>
-        ) : (
-          <div className="rounded-xl border border-dashed border-[#acd3ff] dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/40 p-6 text-center">
-            <div className="text-sm font-bold text-[#002b5c] dark:text-slate-200">
-              {t("warehouse7.noDevicesTitle", "Belum Ada Perangkat Warehouse 7")}
-            </div>
-            <p className="mt-1 text-xs text-[#47729f] dark:text-slate-400 max-w-md mx-auto">
-              {t("warehouse7.noDevicesDesc", "Hubungkan API di tab Konfigurasi.")}
-            </p>
-          </div>
-        )}
       </div>
     </div>
   );
