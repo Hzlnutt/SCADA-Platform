@@ -469,12 +469,14 @@ export async function getElectricityExportData(params: ElectricityExportParams):
     wbp: number;
     estCostRaw: number;
     estSavingRaw: number;
+    avoidedCostRaw: number;
     pfWeightedSum: number;
     pfTotalKwh: number;
     pfList: number[];
   }
 
   const allBucketsMap = new Map<string, Map<string, BucketAcc>>();
+  const seenTariffKeys = new Set<string>();
 
   const addPointsToBuckets = (points: HourlyPoint[], itemName: string, isSolar: boolean) => {
     for (const p of points) {
@@ -489,6 +491,7 @@ export async function getElectricityExportData(params: ElectricityExportParams):
           wbp: 0,
           estCostRaw: 0,
           estSavingRaw: 0,
+          avoidedCostRaw: 0,
           pfWeightedSum: 0,
           pfTotalKwh: 0,
           pfList: []
@@ -498,10 +501,12 @@ export async function getElectricityExportData(params: ElectricityExportParams):
       const kwh = p.lwbp + p.wbp;
       const pointDateStr = p.timeStr.substring(0, 10);
       const pointTariff = getTariffForDate(pointDateStr, tariffs);
+      seenTariffKeys.add(`${pointTariff.lwbpRate}_${pointTariff.wbpRate}`);
       const avoidedPlnCost = p.lwbp * pointTariff.lwbpRate + p.wbp * pointTariff.wbpRate;
 
       acc.lwbp += p.lwbp;
       acc.wbp += p.wbp;
+      acc.avoidedCostRaw += avoidedPlnCost;
       if (isSolar) {
         const pvCost = kwh * pvRate;
         acc.estCostRaw += pvCost;
@@ -524,6 +529,7 @@ export async function getElectricityExportData(params: ElectricityExportParams):
   addPointsToBuckets(poi1Points, "POI-1", true);
   addPointsToBuckets(poi2Points, "POI-2", true);
 
+  const hasSingleTariff = seenTariffKeys.size <= 1;
   const sortedBucketKeys = Array.from(allBucketsMap.keys()).sort();
 
   const exportRows: ElectricityExportDataRow[] = [];
@@ -536,12 +542,13 @@ export async function getElectricityExportData(params: ElectricityExportParams):
     pfList: number[];
     estCostRaw: number;
     estSavingRaw: number;
+    avoidedCostRaw: number;
   }> = {
-    "Incoming PLN": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0 },
-    "Fact-1": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0 },
-    "Fact-2": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0 },
-    "POI-1": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0 },
-    "POI-2": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0 }
+    "Incoming PLN": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0, avoidedCostRaw: 0 },
+    "Fact-1": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0, avoidedCostRaw: 0 },
+    "Fact-2": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0, avoidedCostRaw: 0 },
+    "POI-1": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0, avoidedCostRaw: 0 },
+    "POI-2": { lwbp: 0, wbp: 0, pfWeightedSum: 0, pfTotalKwh: 0, pfList: [], estCostRaw: 0, estSavingRaw: 0, avoidedCostRaw: 0 }
   };
 
   const ITEM_NAMES = ["Incoming PLN", "Fact-1", "Fact-2", "POI-1", "POI-2"] as const;
@@ -556,6 +563,7 @@ export async function getElectricityExportData(params: ElectricityExportParams):
         wbp: 0,
         estCostRaw: 0,
         estSavingRaw: 0,
+        avoidedCostRaw: 0,
         pfWeightedSum: 0,
         pfTotalKwh: 0,
         pfList: []
@@ -574,12 +582,13 @@ export async function getElectricityExportData(params: ElectricityExportParams):
       const estCost = Number(acc.estCostRaw.toFixed(2));
       const estPenghematan = Number(acc.estSavingRaw.toFixed(2));
 
-      // Accumulate exact unrounded values into period summary so totals match DB 100%
+      // Accumulate exact values into period summary
       const s = summaryMap[itemName];
       s.lwbp += lwbp;
       s.wbp += wbp;
       s.estCostRaw += acc.estCostRaw;
       s.estSavingRaw += acc.estSavingRaw;
+      s.avoidedCostRaw += acc.avoidedCostRaw;
       if (acc.pfTotalKwh > 0) {
         s.pfWeightedSum += acc.pfWeightedSum;
         s.pfTotalKwh += acc.pfTotalKwh;
@@ -655,9 +664,14 @@ export async function getElectricityExportData(params: ElectricityExportParams):
     });
   }
 
+  // Standar Tagihan / Kalkulator (Opsi 1):
+  // Biaya dan penghematan per item dihitung dari angka kWh tampil 2 desimal (LWBP + WBP = Total kWh)
+  // sehingga 100% cocok dengan kartu Dashboard Kelistrikan maupun pengecekan kalkulator manual tanpa selisih 1 sen.
   const summaryItems: ElectricityExportItemSummary[] = ITEM_NAMES.map((itemName, i) => {
     const s = summaryMap[itemName];
-    const totalKwh = Number((s.lwbp + s.wbp).toFixed(2));
+    const lwbp = Number(s.lwbp.toFixed(2));
+    const wbp = Number(s.wbp.toFixed(2));
+    const totalKwh = Number((lwbp + wbp).toFixed(2));
     let avgPf: number | null = null;
     if (s.pfTotalKwh > 0) {
       avgPf = Math.min(1.0, Number((s.pfWeightedSum / s.pfTotalKwh).toFixed(3)));
@@ -665,16 +679,29 @@ export async function getElectricityExportData(params: ElectricityExportParams):
       avgPf = Math.min(1.0, Number((s.pfList.reduce((a, b) => a + b, 0) / s.pfList.length).toFixed(3)));
     }
 
-    const estCost = Number(s.estCostRaw.toFixed(2));
-    const estPenghematan = Number(s.estSavingRaw.toFixed(2));
+    const isSolar = itemName === "POI-1" || itemName === "POI-2";
+    let estCost = 0;
+    let estPenghematan = 0;
+
+    if (isSolar) {
+      estCost = Number((totalKwh * pvRate).toFixed(2));
+      const avoidedPln = hasSingleTariff
+        ? Number((Number((lwbp * lwbpRate).toFixed(2)) + Number((wbp * wbpRate).toFixed(2))).toFixed(2))
+        : Number(s.avoidedCostRaw.toFixed(2));
+      estPenghematan = Number(Math.max(0, avoidedPln - estCost).toFixed(2));
+    } else {
+      estCost = hasSingleTariff
+        ? Number((Number((lwbp * lwbpRate).toFixed(2)) + Number((wbp * wbpRate).toFixed(2))).toFixed(2))
+        : Number(s.estCostRaw.toFixed(2));
+    }
 
     return {
       no: i + 1,
       name: itemName,
       itemName: itemName,
       isSubFeeder: itemName === "Fact-1" || itemName === "Fact-2",
-      lwbp: Number(s.lwbp.toFixed(2)),
-      wbp: Number(s.wbp.toFixed(2)),
+      lwbp,
+      wbp,
       totalKwh,
       avgPowerFactor: avgPf,
       estCost,
@@ -684,21 +711,26 @@ export async function getElectricityExportData(params: ElectricityExportParams):
   });
 
   // Total Plant Consumption & Cost = Incoming PLN + POI-1 + POI-2
-  // (Fact-1 and Fact-2 are sub-feeders of Incoming PLN and must NOT be double-counted in plant totals)
-  const totalPlnKwh = summaryMap["Incoming PLN"].lwbp + summaryMap["Incoming PLN"].wbp;
-  const totalWf1Kwh = summaryMap["Fact-1"].lwbp + summaryMap["Fact-1"].wbp;
-  const totalWf2Kwh = summaryMap["Fact-2"].lwbp + summaryMap["Fact-2"].wbp;
-  const totalSolarKwh =
-    (summaryMap["POI-1"].lwbp + summaryMap["POI-1"].wbp) +
-    (summaryMap["POI-2"].lwbp + summaryMap["POI-2"].wbp);
-  const totalPlantLwbp = PLANT_SOURCE_ITEMS.reduce((acc, name) => acc + summaryMap[name].lwbp, 0);
-  const totalPlantWbp = PLANT_SOURCE_ITEMS.reduce((acc, name) => acc + summaryMap[name].wbp, 0);
-  const totalPlantKwh = totalPlnKwh + totalSolarKwh;
+  // Dijumlahkan langsung dari summaryItems primer agar baris TOTAL selalu 100% cocok dengan penjumlahan baris tampil.
+  const plnSummaryItem = summaryItems.find((x) => x.name === "Incoming PLN")!;
+  const wf1SummaryItem = summaryItems.find((x) => x.name === "Fact-1")!;
+  const wf2SummaryItem = summaryItems.find((x) => x.name === "Fact-2")!;
+  const poi1SummaryItem = summaryItems.find((x) => x.name === "POI-1")!;
+  const poi2SummaryItem = summaryItems.find((x) => x.name === "POI-2")!;
+  const primarySummaryItems = [plnSummaryItem, poi1SummaryItem, poi2SummaryItem];
 
-  const totalPlnCost = Number(summaryMap["Incoming PLN"].estCostRaw.toFixed(2));
-  const totalSolarCost = Number((summaryMap["POI-1"].estCostRaw + summaryMap["POI-2"].estCostRaw).toFixed(2));
-  const totalCost = Number(PLANT_SOURCE_ITEMS.reduce((acc, name) => acc + summaryMap[name].estCostRaw, 0).toFixed(2));
-  const totalPenghematan = Number(PLANT_SOURCE_ITEMS.reduce((acc, name) => acc + summaryMap[name].estSavingRaw, 0).toFixed(2));
+  const totalPlnKwh = plnSummaryItem.totalKwh;
+  const totalWf1Kwh = wf1SummaryItem.totalKwh;
+  const totalWf2Kwh = wf2SummaryItem.totalKwh;
+  const totalSolarKwh = Number((poi1SummaryItem.totalKwh + poi2SummaryItem.totalKwh).toFixed(2));
+  const totalPlantLwbp = Number(primarySummaryItems.reduce((acc, it) => acc + it.lwbp, 0).toFixed(2));
+  const totalPlantWbp = Number(primarySummaryItems.reduce((acc, it) => acc + it.wbp, 0).toFixed(2));
+  const totalPlantKwh = Number(primarySummaryItems.reduce((acc, it) => acc + it.totalKwh, 0).toFixed(2));
+
+  const totalPlnCost = plnSummaryItem.estCost;
+  const totalSolarCost = Number((poi1SummaryItem.estCost + poi2SummaryItem.estCost).toFixed(2));
+  const totalCost = Number(primarySummaryItems.reduce((acc, it) => acc + it.estCost, 0).toFixed(2));
+  const totalPenghematan = Number(primarySummaryItems.reduce((acc, it) => acc + it.estPenghematan, 0).toFixed(2));
   const totalNetCost = totalCost;
 
   // Energy-weighted overall plant Power Factor across Incoming PLN + POI-1 + POI-2

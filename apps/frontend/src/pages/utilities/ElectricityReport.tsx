@@ -419,12 +419,8 @@ export default function ElectricityReport() {
       const res = await getJson<{ data: Record<string, any>[] }>(`/analytics/electricity/report?${q}`);
       if (res && Array.isArray(res.data)) {
         const mapped = res.data.map((row) => {
-          const kvarh =
-            row.kvarh !== null && row.kvarh !== undefined
-              ? row.kvarh
-              : row.kvar !== null && row.kvar !== undefined
-              ? Math.abs(row.kvar)
-              : null;
+          const kvar = row.kvar !== null && row.kvar !== undefined ? row.kvar : null;
+          const kvarh = row.kvarh !== null && row.kvarh !== undefined ? row.kvarh : null;
           const kvah = row.kvah !== null && row.kvah !== undefined ? row.kvah : null;
           const { date: formattedDate, timestamp: formattedTimestamp } = formatReportDateAndTimestamp(
             row.date,
@@ -436,9 +432,9 @@ export default function ElectricityReport() {
             ...row,
             date: formattedDate,
             timestamp: formattedTimestamp,
-            kvar: kvarh,
-            kvarh: kvarh,
-            kvah: kvah,
+            kvar,
+            kvarh,
+            kvah,
             vr: row.vr ?? null,
             vs: row.vs ?? null,
             vt: row.vt ?? null,
@@ -472,10 +468,10 @@ export default function ElectricityReport() {
   const activeFactoryBadge = effectiveTag ? getFactoryBadgeMeta(effectiveTag.factory) : null;
   const intervalHintText =
     selectedGranularity === "hour"
-      ? t("electricity.consumptionIntervalHour", "Interval per jam (cth. 07:00 - 07:59 WIB)")
+      ? t("electricity.consumptionIntervalHour", "Interval per jam sesuai data aktual DB (WIB)")
       : selectedGranularity === "day"
-      ? t("electricity.consumptionIntervalDay", "Interval harian (00:00 - 23:59 WIB)")
-      : t("electricity.consumptionIntervalMonth", "Interval bulanan (tgl 01 - akhir bulan)");
+      ? t("electricity.consumptionIntervalDay", "Interval harian sesuai data aktual DB (WIB)")
+      : t("electricity.consumptionIntervalMonth", "Interval bulanan sesuai data aktual DB (WIB)");
 
   // Styling helpers
   const sidebarItemClass = (active: boolean) =>

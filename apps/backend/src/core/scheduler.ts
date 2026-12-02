@@ -148,12 +148,45 @@ export const parseStatusBool = (val: any): boolean | null => {
   return null;
 };
 
+const pickRawFiniteNum = (obj: any, keys: string[], regexFallback?: RegExp): number | null => {
+  if (!obj || typeof obj !== "object") return null;
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null && obj[k] !== "") {
+      const n = Number(obj[k]);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  if (regexFallback) {
+    for (const k of Object.keys(obj)) {
+      if (regexFallback.test(k) && obj[k] !== undefined && obj[k] !== null && obj[k] !== "") {
+        const n = Number(obj[k]);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+  }
+  return null;
+};
+
+const KVARH_KEY_CANDIDATES = [
+  "KVARH", "kvarh", "KVarh", "Kvarh",
+  "ReactiveEnergy", "Reactive_Energy", "Total_Reactive_Energy", "Total_KVARH"
+];
+const KVARH_KEY_REGEX = /^(total_)?(kvarh|reactive_?energy)(_|$)/i;
+
+const KVAH_KEY_CANDIDATES = [
+  "KVAH", "kvah", "KVAh", "Kvah",
+  "ApparentEnergy", "Apparent_Energy", "Total_Apparent_Energy", "Total_KVAH"
+];
+const KVAH_KEY_REGEX = /^(total_)?(kvah|apparent_?energy)(_|$)/i;
+
 const parsePlnApi = (data: any, ts: Date) => {
   const rawStatus = data.Status_PM8000 ?? data.status_pm8000 ?? data.Status_PLN ?? data.Status;
   const isOnline = parseStatusBool(rawStatus);
-  const rawActiveEnergy = data.ActiveEnergy !== undefined && data.ActiveEnergy !== null && !isNaN(Number(data.ActiveEnergy))
+  const rawActiveEnergy = data.ActiveEnergy !== undefined && data.ActiveEnergy !== null && data.ActiveEnergy !== "" && Number.isFinite(Number(data.ActiveEnergy))
     ? Number(data.ActiveEnergy)
     : null;
+  const rawKvarh = pickRawFiniteNum(data, KVARH_KEY_CANDIDATES, KVARH_KEY_REGEX);
+  const rawKvah = pickRawFiniteNum(data, KVAH_KEY_CANDIDATES, KVAH_KEY_REGEX);
   const rawExportPln = data.Export_PLN ?? data.export_pln ?? data.ExportPLN ?? data.Export_Pln;
   const exportPln = (rawExportPln !== undefined && rawExportPln !== null && !isNaN(Number(rawExportPln)))
     ? Number(rawExportPln)
@@ -188,6 +221,8 @@ const parsePlnApi = (data: any, ts: Date) => {
     thd_current_b: typeof data.THD_Current_B === "number" ? data.THD_Current_B : null,
     thd_current_c: typeof data.THD_Current_C === "number" ? data.THD_Current_C : null,
     active_energy: rawActiveEnergy,
+    kvarh: rawKvarh,
+    kvah: rawKvah,
     peak_demand: peakDemand,
     export_pln: exportPln,
   };
@@ -196,9 +231,11 @@ const parsePlnApi = (data: any, ts: Date) => {
 const parseWfApi = (data: any, ts: Date) => {
   const rawStatus = data.Status_PM5500_WF1 ?? data.Status_PM5500_WF2 ?? data.Status_PM5560 ?? data.Status_PM5500 ?? data.Status;
   const isOnline = parseStatusBool(rawStatus);
-  const rawActiveEnergy = data.ActiveEnergy !== undefined && data.ActiveEnergy !== null && !isNaN(Number(data.ActiveEnergy))
+  const rawActiveEnergy = data.ActiveEnergy !== undefined && data.ActiveEnergy !== null && data.ActiveEnergy !== "" && Number.isFinite(Number(data.ActiveEnergy))
     ? Number(data.ActiveEnergy)
     : null;
+  const rawKvarh = pickRawFiniteNum(data, KVARH_KEY_CANDIDATES, KVARH_KEY_REGEX);
+  const rawKvah = pickRawFiniteNum(data, KVAH_KEY_CANDIDATES, KVAH_KEY_REGEX);
 
   return {
     t_stamp: ts,
@@ -224,6 +261,8 @@ const parseWfApi = (data: any, ts: Date) => {
     thd_current_b: typeof data.THD_Current_B === "number" ? data.THD_Current_B : null,
     thd_current_c: typeof data.THD_Current_C === "number" ? data.THD_Current_C : null,
     active_energy: rawActiveEnergy,
+    kvarh: rawKvarh,
+    kvah: rawKvah,
   };
 };
 
@@ -236,7 +275,7 @@ const getNullPlnRecord = (ts: Date) => ({
   apparent_power_total: 0 as number | null, power_factor: null as number | null, voltage_unbalance: null as number | null,
   current_unbalance: null as number | null, thd_volt_a: null as number | null, thd_volt_b: null as number | null,
   thd_volt_c: null as number | null, thd_current_a: null as number | null, thd_current_b: null as number | null,
-  thd_current_c: null as number | null, active_energy: null as number | null, peak_demand: null as number | null, export_pln: null as number | null
+  thd_current_c: null as number | null, active_energy: null as number | null, kvarh: null as number | null, kvah: null as number | null, peak_demand: null as number | null, export_pln: null as number | null
 });
 
 const getNullWfRecord = (ts: Date) => ({
@@ -248,7 +287,7 @@ const getNullWfRecord = (ts: Date) => ({
   apparent_power_total: 0 as number | null, power_factor: null as number | null, voltage_unbalance: null as number | null,
   current_unbalance: null as number | null, thd_volt_a: null as number | null, thd_volt_b: null as number | null,
   thd_volt_c: null as number | null, thd_current_a: null as number | null, thd_current_b: null as number | null,
-  thd_current_c: null as number | null, active_energy: null as number | null
+  thd_current_c: null as number | null, active_energy: null as number | null, kvarh: null as number | null, kvah: null as number | null
 });
 
 const EW_GROUP_PMS: Record<string, string[]> = {
@@ -285,7 +324,7 @@ const getNullEwRecords = (ts: Date, groupId: string): ElectricPmRecord[] => {
     apparent_power_total: null, power_factor: null, voltage_unbalance: null,
     current_unbalance: null, thd_volt_a: null, thd_volt_b: null,
     thd_volt_c: null, thd_current_a: null, thd_current_b: null,
-    thd_current_c: null, active_energy: null
+    thd_current_c: null, active_energy: null, kvarh: null, kvah: null
   }));
 };
 
@@ -400,10 +439,10 @@ const insertPlnMinuteTelemetry = async (payload: any, minuteTs: Date) => {
       current_a, current_b, current_c, frequency, active_power,
       reactive_power_total, apparent_power_total, power_factor,
       voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-      thd_current_a, thd_current_b, thd_current_c, active_energy, export_pln, peak_demand
+      thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah, export_pln, peak_demand
     ) VALUES (
       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-      $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
+      $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
     )
     ON CONFLICT (t_stamp) DO UPDATE SET
       status_pm8000 = EXCLUDED.status_pm8000,
@@ -428,6 +467,8 @@ const insertPlnMinuteTelemetry = async (payload: any, minuteTs: Date) => {
       thd_current_b = EXCLUDED.thd_current_b,
       thd_current_c = EXCLUDED.thd_current_c,
       active_energy = EXCLUDED.active_energy,
+      kvarh = EXCLUDED.kvarh,
+      kvah = EXCLUDED.kvah,
       export_pln = EXCLUDED.export_pln,
       peak_demand = EXCLUDED.peak_demand;
   `, [
@@ -435,8 +476,8 @@ const insertPlnMinuteTelemetry = async (payload: any, minuteTs: Date) => {
     payload.current_a, payload.current_b, payload.current_c, payload.frequency, payload.active_power,
     payload.reactive_power_total, payload.apparent_power_total, payload.power_factor,
     payload.voltage_unbalance, payload.current_unbalance, payload.thd_volt_a, payload.thd_volt_b, payload.thd_volt_c,
-    payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy, payload.export_pln,
-    payload.peak_demand
+    payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy,
+    payload.kvarh ?? null, payload.kvah ?? null, payload.export_pln, payload.peak_demand
   ]).catch((err) => {
     logger.warn(`Failed to insert PLN minute telemetry: ${err.message}`);
   });
@@ -450,10 +491,10 @@ const insertPlnMinuteTelemetry = async (payload: any, minuteTs: Date) => {
           current_a, current_b, current_c, frequency, active_power,
           reactive_power_total, apparent_power_total, power_factor,
           voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-          thd_current_a, thd_current_b, thd_current_c, active_energy,
+          thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah,
           export_pln, peak_demand
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
         )
         ON CONFLICT (t_stamp) DO UPDATE SET
           status_pm8000 = EXCLUDED.status_pm8000,
@@ -477,17 +518,22 @@ const insertPlnMinuteTelemetry = async (payload: any, minuteTs: Date) => {
           thd_current_a = EXCLUDED.thd_current_a,
           thd_current_b = EXCLUDED.thd_current_b,
           thd_current_c = EXCLUDED.thd_current_c,
-          active_energy = EXCLUDED.active_energy,
+          active_energy = COALESCE(NULLIF(electric_pln_telemetry.active_energy, 0), EXCLUDED.active_energy),
+          kvarh = COALESCE(electric_pln_telemetry.kvarh, EXCLUDED.kvarh),
+          kvah = COALESCE(electric_pln_telemetry.kvah, EXCLUDED.kvah),
           export_pln = EXCLUDED.export_pln,
           peak_demand = EXCLUDED.peak_demand
-        WHERE electric_pln_telemetry.active_energy IS NULL OR electric_pln_telemetry.active_energy <= 0
+        WHERE electric_pln_telemetry.active_energy IS NULL
+           OR electric_pln_telemetry.active_energy <= 0
+           OR electric_pln_telemetry.kvarh IS NULL
+           OR electric_pln_telemetry.kvah IS NULL
       `, [
         minuteTs, payload.status_pm8000, payload.volt_ab, payload.volt_bc, payload.volt_ca, payload.volt_ll,
         payload.current_a, payload.current_b, payload.current_c, payload.frequency, payload.active_power,
         payload.reactive_power_total, payload.apparent_power_total, payload.power_factor,
         payload.voltage_unbalance, payload.current_unbalance, payload.thd_volt_a, payload.thd_volt_b, payload.thd_volt_c,
         payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy,
-        payload.export_pln, payload.peak_demand
+        payload.kvarh ?? null, payload.kvah ?? null, payload.export_pln, payload.peak_demand
       ]);
     } catch (err: any) {
       logger.warn(`Failed to save hourly PLN telemetry to main table: ${err.message}`);
@@ -507,10 +553,10 @@ const insertWfMinuteTelemetry = async (table: "electric_wf1_telemetry_minute" | 
       current_a, current_b, current_c, frequency, active_power_total,
       reactive_power_total, apparent_power_total, power_factor,
       voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-      thd_current_a, thd_current_b, thd_current_c, active_energy
+      thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
     ) VALUES (
       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-      $15, $16, $17, $18, $19, $20, $21, $22, $23
+      $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
     )
     ON CONFLICT (t_stamp) DO UPDATE SET
       status_pm5500 = EXCLUDED.status_pm5500,
@@ -534,13 +580,16 @@ const insertWfMinuteTelemetry = async (table: "electric_wf1_telemetry_minute" | 
       thd_current_a = EXCLUDED.thd_current_a,
       thd_current_b = EXCLUDED.thd_current_b,
       thd_current_c = EXCLUDED.thd_current_c,
-      active_energy = EXCLUDED.active_energy;
+      active_energy = EXCLUDED.active_energy,
+      kvarh = EXCLUDED.kvarh,
+      kvah = EXCLUDED.kvah;
   `, [
     minuteTs, payload.status_pm5500, payload.volt_ab, payload.volt_bc, payload.volt_ca, payload.volt_ll,
     payload.current_a, payload.current_b, payload.current_c, payload.frequency, payload.active_power_total,
     payload.reactive_power_total, payload.apparent_power_total, payload.power_factor,
     payload.voltage_unbalance, payload.current_unbalance, payload.thd_volt_a, payload.thd_volt_b, payload.thd_volt_c,
-    payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy
+    payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy,
+    payload.kvarh ?? null, payload.kvah ?? null
   ]).catch((err) => {
     logger.warn(`Failed to insert WF minute telemetry to ${table}: ${err.message}`);
   });
@@ -554,9 +603,9 @@ const insertWfMinuteTelemetry = async (table: "electric_wf1_telemetry_minute" | 
           current_a, current_b, current_c, frequency, active_power_total,
           reactive_power_total, apparent_power_total, power_factor,
           voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-          thd_current_a, thd_current_b, thd_current_c, active_energy
+          thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
         )
         ON CONFLICT (t_stamp) DO UPDATE SET
           status_pm5500 = EXCLUDED.status_pm5500,
@@ -580,14 +629,20 @@ const insertWfMinuteTelemetry = async (table: "electric_wf1_telemetry_minute" | 
           thd_current_a = EXCLUDED.thd_current_a,
           thd_current_b = EXCLUDED.thd_current_b,
           thd_current_c = EXCLUDED.thd_current_c,
-          active_energy = EXCLUDED.active_energy
-        WHERE ${mainTable}.active_energy IS NULL OR ${mainTable}.active_energy <= 0
+          active_energy = COALESCE(NULLIF(${mainTable}.active_energy, 0), EXCLUDED.active_energy),
+          kvarh = COALESCE(${mainTable}.kvarh, EXCLUDED.kvarh),
+          kvah = COALESCE(${mainTable}.kvah, EXCLUDED.kvah)
+        WHERE ${mainTable}.active_energy IS NULL
+           OR ${mainTable}.active_energy <= 0
+           OR ${mainTable}.kvarh IS NULL
+           OR ${mainTable}.kvah IS NULL
       `, [
         minuteTs, payload.status_pm5500, payload.volt_ab, payload.volt_bc, payload.volt_ca, payload.volt_ll,
         payload.current_a, payload.current_b, payload.current_c, payload.frequency, payload.active_power_total,
         payload.reactive_power_total, payload.apparent_power_total, payload.power_factor,
         payload.voltage_unbalance, payload.current_unbalance, payload.thd_volt_a, payload.thd_volt_b, payload.thd_volt_c,
-        payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy
+        payload.thd_current_a, payload.thd_current_b, payload.thd_current_c, payload.active_energy,
+        payload.kvarh ?? null, payload.kvah ?? null
       ]);
     } catch (err: any) {
       logger.warn(`Failed to save hourly WF telemetry to ${mainTable}: ${err.message}`);
@@ -796,6 +851,8 @@ export interface ElectricPmRecord {
   thd_current_b: number | null;
   thd_current_c: number | null;
   active_energy: number | null;
+  kvarh?: number | null;
+  kvah?: number | null;
 }
 
 export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmRecord[] => {
@@ -811,12 +868,12 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
     }
     const cleanNum = pmId.replace(/\D/g, "");
 
-    const getVal = (prefixList: string[]): number | null => {
+    const getVal = (prefixList: string[], regexFallback?: RegExp): number | null => {
       for (const p of prefixList) {
         // Direct key
-        if (obj[p] !== undefined && obj[p] !== null) {
+        if (obj[p] !== undefined && obj[p] !== null && obj[p] !== "") {
           const num = Number(obj[p]);
-          return isNaN(num) ? null : num;
+          return Number.isFinite(num) ? num : null;
         }
         // With PM suffix e.g. Active_Power_Total_PM327, Active_Power_Total_pm327, Active_Power_Total_327
         const candidateKeys = [
@@ -829,9 +886,17 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
           `${p}__pm${cleanNum}`
         ];
         for (const ck of candidateKeys) {
-          if (obj[ck] !== undefined && obj[ck] !== null) {
+          if (obj[ck] !== undefined && obj[ck] !== null && obj[ck] !== "") {
             const num = Number(obj[ck]);
-            return isNaN(num) ? null : num;
+            return Number.isFinite(num) ? num : null;
+          }
+        }
+      }
+      if (regexFallback) {
+        for (const k of Object.keys(obj)) {
+          if (regexFallback.test(k) && obj[k] !== undefined && obj[k] !== null && obj[k] !== "") {
+            const num = Number(obj[k]);
+            if (Number.isFinite(num)) return num;
           }
         }
       }
@@ -891,11 +956,13 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
 
     let pf = normalizePowerFactor(getVal(["Power_Factor", "PF"]));
 
-    let ae = getVal(["ActiveEnergy", "Active_Energy", "Total_Active_Energy", "Energy_Active_Total", "KWh", "kWh", "kwh"]);
-    // Guard against NaN / corrupt astronomical values without blocking Wh-scale meters such as PM209 (~1.25e9)
-    if (ae !== null && (!Number.isFinite(ae) || isNaN(ae) || ae < 0 || ae > 1e14)) {
-      ae = null;
-    }
+    // Ambil nilai energi aktual murni langsung dari endpoint tanpa perubahan/konversi sama sekali
+    const rawAe = getVal(["ActiveEnergy", "Active_Energy", "Total_Active_Energy", "Energy_Active_Total", "KWh", "kWh", "kwh"]);
+    const ae = rawAe !== null && Number.isFinite(rawAe) ? rawAe : null;
+    const rawKvarh = getVal(KVARH_KEY_CANDIDATES, KVARH_KEY_REGEX);
+    const kvarh = rawKvarh !== null && Number.isFinite(rawKvarh) ? rawKvarh : null;
+    const rawKvah = getVal(KVAH_KEY_CANDIDATES, KVAH_KEY_REGEX);
+    const kvah = rawKvah !== null && Number.isFinite(rawKvah) ? rawKvah : null;
 
     const isOffline = pmStatus === false;
 
@@ -931,7 +998,9 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
       thd_current_a: isOffline ? null : getVal(["THD_Current_A"]),
       thd_current_b: isOffline ? null : getVal(["THD_Current_B"]),
       thd_current_c: isOffline ? null : getVal(["THD_Current_C"]),
-      active_energy: ae
+      active_energy: ae,
+      kvarh,
+      kvah
     };
   };
 
@@ -1011,7 +1080,9 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
       r.volt_ll !== null ||
       r.current_a !== null ||
       r.active_power_total !== null ||
-      r.active_energy !== null
+      r.active_energy !== null ||
+      (r.kvarh !== null && r.kvarh !== undefined) ||
+      (r.kvah !== null && r.kvah !== undefined)
   );
   if (!validRecords.length) return;
   const pool = getPostgresPool();
@@ -1022,7 +1093,7 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
 
     for (const r of validRecords) {
       valueClauses.push(
-        `($${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++})`
+        `($${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++})`
       );
       params.push(
         minuteTs, r.group_id, r.pm_id, r.status, r.volt_ab, r.volt_bc, r.volt_ca, r.volt_ll,
@@ -1030,7 +1101,8 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
         r.current_a, r.current_b, r.current_c, r.frequency, r.active_power_total,
         r.reactive_power_total, r.apparent_power_total, r.power_factor,
         r.voltage_unbalance, r.current_unbalance, r.thd_volt_a, r.thd_volt_b, r.thd_volt_c,
-        r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy
+        r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy,
+        r.kvarh ?? null, r.kvah ?? null
       );
     }
 
@@ -1042,7 +1114,7 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
         current_a, current_b, current_c, frequency, active_power_total,
         reactive_power_total, apparent_power_total, power_factor,
         voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-        thd_current_a, thd_current_b, thd_current_c, active_energy
+        thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
       ) VALUES ${valueClauses.join(", ")}
       ON CONFLICT (t_stamp, pm_id) DO UPDATE SET
         group_id = EXCLUDED.group_id,
@@ -1071,7 +1143,9 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
         thd_current_a = EXCLUDED.thd_current_a,
         thd_current_b = EXCLUDED.thd_current_b,
         thd_current_c = EXCLUDED.thd_current_c,
-        active_energy = EXCLUDED.active_energy;
+        active_energy = EXCLUDED.active_energy,
+        kvarh = EXCLUDED.kvarh,
+        kvah = EXCLUDED.kvah;
     `, params);
 
     // 2. Pada jam tepat (:00:00), simpan juga data aktual murni yang sama ke tabel per jam electric_pm_telemetry secara atomik
@@ -1083,7 +1157,7 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
           current_a, current_b, current_c, frequency, active_power_total,
           reactive_power_total, apparent_power_total, power_factor,
           voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-          thd_current_a, thd_current_b, thd_current_c, active_energy
+          thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
         ) VALUES ${valueClauses.join(", ")}
         ON CONFLICT (t_stamp, pm_id) DO UPDATE SET
           group_id = EXCLUDED.group_id,
@@ -1112,8 +1186,13 @@ const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteT
           thd_current_a = EXCLUDED.thd_current_a,
           thd_current_b = EXCLUDED.thd_current_b,
           thd_current_c = EXCLUDED.thd_current_c,
-          active_energy = EXCLUDED.active_energy
-        WHERE electric_pm_telemetry.active_energy IS NULL OR electric_pm_telemetry.active_energy <= 0
+          active_energy = COALESCE(NULLIF(electric_pm_telemetry.active_energy, 0), EXCLUDED.active_energy),
+          kvarh = COALESCE(electric_pm_telemetry.kvarh, EXCLUDED.kvarh),
+          kvah = COALESCE(electric_pm_telemetry.kvah, EXCLUDED.kvah)
+        WHERE electric_pm_telemetry.active_energy IS NULL
+           OR electric_pm_telemetry.active_energy <= 0
+           OR electric_pm_telemetry.kvarh IS NULL
+           OR electric_pm_telemetry.kvah IS NULL
       `, params).catch((err: any) => {
         logger.warn(`Failed to save hourly PM telemetry batch: ${err.message}`);
       });
@@ -1148,6 +1227,8 @@ function hasAnyNumericPmReading(rec: ElectricPmRecord | undefined | null): boole
   if (!rec) return false;
   const fields: Array<number | null | undefined> = [
     rec.active_energy,
+    rec.kvarh,
+    rec.kvah,
     rec.active_power_total,
     rec.reactive_power_total,
     rec.apparent_power_total,
@@ -2761,11 +2842,15 @@ export const startIncomingElectricityPolling = () => {
 
             const isOnline = getStatus();
             const rawActiveEnergy = getNum(["Active_Energy", "ActiveEnergy", "Energy", "total_kwh", "kWh", "Total_kWh"]);
+            const rawKvarh = getNum(KVARH_KEY_CANDIDATES);
+            const rawKvah = getNum(KVAH_KEY_CANDIDATES);
             const directVal = customPm.json_key && typeof subObj[customPm.json_key] === "number" ? subObj[customPm.json_key] : null;
             const activePower = directVal ?? getNum(["Active_Power_Total", "Active_Power", "Power", "kW", "ActivePower", "Scale_Total_KW"]);
-            const activeEnergy = (rawActiveEnergy !== null && !isNaN(rawActiveEnergy))
+            const activeEnergy = (rawActiveEnergy !== null && Number.isFinite(rawActiveEnergy))
               ? rawActiveEnergy
               : null;
+            const kvarh = (rawKvarh !== null && Number.isFinite(rawKvarh)) ? rawKvarh : null;
+            const kvah = (rawKvah !== null && Number.isFinite(rawKvah)) ? rawKvah : null;
 
             rec = {
               t_stamp: ts,
@@ -2792,7 +2877,9 @@ export const startIncomingElectricityPolling = () => {
               thd_current_a: getNum(["THD_Current_A"]),
               thd_current_b: getNum(["THD_Current_B"]),
               thd_current_c: getNum(["THD_Current_C"]),
-              active_energy: activeEnergy
+              active_energy: activeEnergy,
+              kvarh,
+              kvah
             };
           }
 
@@ -3067,6 +3154,16 @@ const backfillMissingWfHours = async (
             (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1],
             MIN(active_energy)
           ) as active_energy,
+          COALESCE(
+            (SELECT kvarh FROM ${mainTable} WHERE t_stamp = $1::timestamp AND kvarh IS NOT NULL),
+            (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1],
+            (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1]
+          ) as kvarh,
+          COALESCE(
+            (SELECT kvah FROM ${mainTable} WHERE t_stamp = $1::timestamp AND kvah IS NOT NULL),
+            (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1],
+            (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1]
+          ) as kvah,
           bool_or(status_pm5500) as status_pm5500
         FROM ${minuteTable}
         WHERE t_stamp >= $1 AND t_stamp < $1::timestamp + INTERVAL '1 hour'
@@ -3080,9 +3177,9 @@ const backfillMissingWfHours = async (
             current_a, current_b, current_c, frequency, active_power_total,
             reactive_power_total, apparent_power_total, power_factor,
             voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-            thd_current_a, thd_current_b, thd_current_c, active_energy
+            thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
           )
           ON CONFLICT (t_stamp) DO UPDATE SET
             status_pm5500 = EXCLUDED.status_pm5500,
@@ -3106,14 +3203,20 @@ const backfillMissingWfHours = async (
             thd_current_a = EXCLUDED.thd_current_a,
             thd_current_b = EXCLUDED.thd_current_b,
             thd_current_c = EXCLUDED.thd_current_c,
-            active_energy = EXCLUDED.active_energy
-          WHERE ${mainTable}.active_energy IS NULL OR ${mainTable}.active_energy <= 0
+            active_energy = COALESCE(NULLIF(${mainTable}.active_energy, 0), EXCLUDED.active_energy),
+            kvarh = COALESCE(${mainTable}.kvarh, EXCLUDED.kvarh),
+            kvah = COALESCE(${mainTable}.kvah, EXCLUDED.kvah)
+          WHERE ${mainTable}.active_energy IS NULL
+             OR ${mainTable}.active_energy <= 0
+             OR ${mainTable}.kvarh IS NULL
+             OR ${mainTable}.kvah IS NULL
         `, [
           hourStartStr, r.status_pm5500 ?? false, r.volt_ab, r.volt_bc, r.volt_ca, r.volt_ll,
           r.current_a, r.current_b, r.current_c, r.frequency, r.active_power_total,
           r.reactive_power_total, r.apparent_power_total, r.power_factor,
           r.voltage_unbalance, r.current_unbalance, r.thd_volt_a, r.thd_volt_b, r.thd_volt_c,
-          r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy
+          r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy,
+          r.kvarh ?? null, r.kvah ?? null
         ]);
       }
 
@@ -3182,6 +3285,16 @@ export const runElectricityRollupAndCleanup = async () => {
               (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1],
               MIN(active_energy)
             ) as active_energy,
+            COALESCE(
+              (SELECT kvarh FROM electric_pln_telemetry WHERE t_stamp = $1::timestamp AND kvarh IS NOT NULL),
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1],
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1]
+            ) as kvarh,
+            COALESCE(
+              (SELECT kvah FROM electric_pln_telemetry WHERE t_stamp = $1::timestamp AND kvah IS NOT NULL),
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1],
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1]
+            ) as kvah,
             bool_or(status_pm8000) as status_pm8000,
             COALESCE(
               (SELECT export_pln FROM electric_pln_telemetry WHERE t_stamp = $1::timestamp),
@@ -3201,10 +3314,10 @@ export const runElectricityRollupAndCleanup = async () => {
               current_a, current_b, current_c, frequency, active_power,
               reactive_power_total, apparent_power_total, power_factor,
               voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-              thd_current_a, thd_current_b, thd_current_c, active_energy,
+              thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah,
               export_pln
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26
             )
             ON CONFLICT (t_stamp) DO UPDATE SET
               status_pm8000 = EXCLUDED.status_pm8000,
@@ -3228,16 +3341,21 @@ export const runElectricityRollupAndCleanup = async () => {
               thd_current_a = EXCLUDED.thd_current_a,
               thd_current_b = EXCLUDED.thd_current_b,
               thd_current_c = EXCLUDED.thd_current_c,
-              active_energy = EXCLUDED.active_energy,
+              active_energy = COALESCE(NULLIF(electric_pln_telemetry.active_energy, 0), EXCLUDED.active_energy),
+              kvarh = COALESCE(electric_pln_telemetry.kvarh, EXCLUDED.kvarh),
+              kvah = COALESCE(electric_pln_telemetry.kvah, EXCLUDED.kvah),
               export_pln = EXCLUDED.export_pln
-            WHERE electric_pln_telemetry.active_energy IS NULL OR electric_pln_telemetry.active_energy <= 0
+            WHERE electric_pln_telemetry.active_energy IS NULL
+               OR electric_pln_telemetry.active_energy <= 0
+               OR electric_pln_telemetry.kvarh IS NULL
+               OR electric_pln_telemetry.kvah IS NULL
           `, [
             hourStartStr, r.status_pm8000 ?? false, r.volt_ab, r.volt_bc, r.volt_ca, r.volt_ll,
             r.current_a, r.current_b, r.current_c, r.frequency, r.active_power,
             r.reactive_power_total, r.apparent_power_total, r.power_factor,
             r.voltage_unbalance, r.current_unbalance, r.thd_volt_a, r.thd_volt_b, r.thd_volt_c,
             r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy,
-            preservedExportPln
+            r.kvarh ?? null, r.kvah ?? null, preservedExportPln
           ]);
         }
 
@@ -3307,10 +3425,18 @@ export const runElectricityRollupAndCleanup = async () => {
             COALESCE(
               (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1],
               MIN(active_energy)
-            ) as active_energy
+            ) as active_energy,
+            COALESCE(
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1],
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1]
+            ) as kvarh,
+            COALESCE(
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1],
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1]
+            ) as kvah
           FROM electric_pm_telemetry_minute
           WHERE t_stamp >= $1 AND t_stamp < $1::timestamp + INTERVAL '1 hour'
-            AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
+            AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
           GROUP BY group_id, pm_id
         `, [hourStartStr]);
 
@@ -3322,9 +3448,9 @@ export const runElectricityRollupAndCleanup = async () => {
               current_a, current_b, current_c, frequency, active_power_total,
               reactive_power_total, apparent_power_total, power_factor,
               voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-              thd_current_a, thd_current_b, thd_current_c, active_energy
+              thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31
             )
             ON CONFLICT (t_stamp, pm_id) DO UPDATE SET
               group_id = EXCLUDED.group_id,
@@ -3353,15 +3479,21 @@ export const runElectricityRollupAndCleanup = async () => {
               thd_current_a = EXCLUDED.thd_current_a,
               thd_current_b = EXCLUDED.thd_current_b,
               thd_current_c = EXCLUDED.thd_current_c,
-              active_energy = EXCLUDED.active_energy
-            WHERE electric_pm_telemetry.active_energy IS NULL OR electric_pm_telemetry.active_energy <= 0
+              active_energy = COALESCE(NULLIF(electric_pm_telemetry.active_energy, 0), EXCLUDED.active_energy),
+              kvarh = COALESCE(electric_pm_telemetry.kvarh, EXCLUDED.kvarh),
+              kvah = COALESCE(electric_pm_telemetry.kvah, EXCLUDED.kvah)
+            WHERE electric_pm_telemetry.active_energy IS NULL
+               OR electric_pm_telemetry.active_energy <= 0
+               OR electric_pm_telemetry.kvarh IS NULL
+               OR electric_pm_telemetry.kvah IS NULL
           `, [
             hourStartStr, r.group_id, r.pm_id, r.status, r.volt_ab, r.volt_bc, r.volt_ca, r.volt_ll,
             r.volt_an, r.volt_bn, r.volt_cn, r.volt_ln,
             r.current_a, r.current_b, r.current_c, r.frequency, r.active_power_total,
             r.reactive_power_total, r.apparent_power_total, r.power_factor,
             r.voltage_unbalance, r.current_unbalance, r.thd_volt_a, r.thd_volt_b, r.thd_volt_c,
-            r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy
+            r.thd_current_a, r.thd_current_b, r.thd_current_c, r.active_energy,
+            r.kvarh ?? null, r.kvah ?? null
           ]);
         }
 

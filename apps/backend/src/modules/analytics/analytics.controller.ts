@@ -1497,11 +1497,13 @@ export const getElectricityReportHandler = async (
                    CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
                    CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
                    CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy,
+                   CASE WHEN kvarh > 0 THEN kvarh::numeric ELSE NULL END AS kvarh,
+                   CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
             FROM electric_pm_telemetry
             WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
-              AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
+              AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
             UNION ALL
             SELECT UPPER(pm_id) AS pm_id_u, t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
                    volt_an, volt_bn, volt_cn, volt_ln,
@@ -1514,11 +1516,13 @@ export const getElectricityReportHandler = async (
                    CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
                    CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
                    CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy,
+                   CASE WHEN kvarh > 0 THEN kvarh::numeric ELSE NULL END AS kvarh,
+                   CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
             FROM electric_pm_telemetry_minute
             WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
-              AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
+              AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
           ),
           hourly_dedup AS (
             SELECT
@@ -1548,7 +1552,13 @@ export const getElectricityReportHandler = async (
               AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
               AVG(CASE WHEN frequency >= 40 AND frequency <= 65 THEN frequency ELSE NULL END) as freq,
               (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as first_e,
-              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e
+              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e,
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1] as first_kvarh,
+              (ARRAY_AGG(kvarh ORDER BY t_stamp DESC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1] as last_kvarh,
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1] as first_kvah,
+              (ARRAY_AGG(kvah ORDER BY t_stamp DESC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1] as last_kvah,
+              MIN(t_stamp) as h_min_ts,
+              MAX(t_stamp) as h_max_ts
             FROM raw_pm
             GROUP BY pm_id_u, date_trunc('hour', t_stamp)
           ),
@@ -1556,12 +1566,20 @@ export const getElectricityReportHandler = async (
             SELECT
               *,
               LEAD(first_e) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_e,
+              LEAD(first_kvarh) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_kvarh,
+              LEAD(first_kvah) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_kvah,
               LEAD(h_bucket) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_bucket
             FROM hourly_dedup
           ),
           hourly_energy AS (
             SELECT
               h_bucket,
+              h_min_ts as slot_start,
+              CASE
+                WHEN next_bucket = h_bucket + INTERVAL '1 hour'
+                  THEN GREATEST(h_max_ts, h_bucket + INTERVAL '59 minutes')
+                ELSE h_max_ts
+              END as slot_end,
               volt_ab, volt_bc, volt_ca, volt_ll,
               volt_an, volt_bn, volt_cn, volt_ln,
               current_a, current_b, current_c, current_unbalance,
@@ -1584,12 +1602,36 @@ export const getElectricityReportHandler = async (
                 ELSE 0
               END as h_kwh,
               CASE
-                WHEN kvar IS NOT NULL THEN ABS(kvar)
-                ELSE 0
+                WHEN first_kvarh IS NULL THEN NULL
+                WHEN next_first_kvarh IS NOT NULL
+                     AND next_bucket = h_bucket + INTERVAL '1 hour'
+                     AND (next_first_kvarh - first_kvarh) >= 0 AND (next_first_kvarh - first_kvarh) < 50000
+                  THEN (next_first_kvarh - first_kvarh)
+                WHEN next_first_kvarh IS NOT NULL
+                     AND next_bucket > h_bucket + INTERVAL '1 hour'
+                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
+                     AND (next_first_kvarh - first_kvarh) >= 0 AND (next_first_kvarh - first_kvarh) < 50000
+                  THEN (next_first_kvarh - first_kvarh) / GREATEST(1.0::numeric, (EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)::numeric)
+                WHEN last_kvarh IS NOT NULL
+                     AND (last_kvarh - first_kvarh) >= 0 AND (last_kvarh - first_kvarh) < 50000
+                  THEN (last_kvarh - first_kvarh)
+                ELSE 0::numeric
               END as h_kvarh,
               CASE
-                WHEN kva IS NOT NULL THEN ABS(kva)
-                ELSE 0
+                WHEN first_kvah IS NULL THEN NULL
+                WHEN next_first_kvah IS NOT NULL
+                     AND next_bucket = h_bucket + INTERVAL '1 hour'
+                     AND (next_first_kvah - first_kvah) >= 0 AND (next_first_kvah - first_kvah) < 50000
+                  THEN (next_first_kvah - first_kvah)
+                WHEN next_first_kvah IS NOT NULL
+                     AND next_bucket > h_bucket + INTERVAL '1 hour'
+                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
+                     AND (next_first_kvah - first_kvah) >= 0 AND (next_first_kvah - first_kvah) < 50000
+                  THEN (next_first_kvah - first_kvah) / GREATEST(1.0::numeric, (EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)::numeric)
+                WHEN last_kvah IS NOT NULL
+                     AND (last_kvah - first_kvah) >= 0 AND (last_kvah - first_kvah) < 50000
+                  THEN (last_kvah - first_kvah)
+                ELSE 0::numeric
               END as h_kvah
             FROM hourly_with_lead
             WHERE h_bucket >= $3::timestamp
@@ -1597,6 +1639,8 @@ export const getElectricityReportHandler = async (
           )
           SELECT
             to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
+            to_char(MIN(slot_start), 'YYYY-MM-DD HH24:MI') AS actual_min_ts,
+            to_char(MAX(slot_end), 'YYYY-MM-DD HH24:MI') AS actual_max_ts,
             ROUND(AVG(volt_an)::numeric, 1) AS vr,
             ROUND(AVG(volt_bn)::numeric, 1) AS vs,
             ROUND(AVG(volt_cn)::numeric, 1) AS vt,
@@ -1640,17 +1684,18 @@ export const getElectricityReportHandler = async (
       try {
         const isPlnTable = targetTable === "electric_pln_telemetry";
         const activePowerCol = isPlnTable ? "active_power" : "active_power_total";
-        const reactivePowerCol = isPlnTable ? "reactive_power" : "reactive_power_total";
-        const apparentPowerCol = isPlnTable ? "apparent_power" : "apparent_power_total";
+        const voltAnExpr = isPlnTable ? "NULL::float AS volt_an" : "volt_an";
+        const voltBnExpr = isPlnTable ? "NULL::float AS volt_bn" : "volt_bn";
+        const voltCnExpr = isPlnTable ? "NULL::float AS volt_cn" : "volt_cn";
 
         const feederSql = `
           WITH raw_feeder AS (
             SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
-                   volt_an, volt_bn, volt_cn,
+                   ${voltAnExpr}, ${voltBnExpr}, ${voltCnExpr},
                    current_a, current_b, current_c, current_unbalance,
                    ${activePowerCol} AS active_power_total,
-                   ${reactivePowerCol} AS reactive_power_total,
-                   ${apparentPowerCol} AS apparent_power_total,
+                   reactive_power_total,
+                   apparent_power_total,
                    power_factor, frequency,
                    CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
                    CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
@@ -1658,16 +1703,18 @@ export const getElectricityReportHandler = async (
                    CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
                    CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
                    CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy,
+                   CASE WHEN kvarh > 0 THEN kvarh::numeric ELSE NULL END AS kvarh,
+                   CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
             FROM ${targetTable}
             WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
             UNION ALL
             SELECT t_stamp, volt_ab, volt_bc, volt_ca, volt_ll,
-                   volt_an, volt_bn, volt_cn,
+                   ${voltAnExpr}, ${voltBnExpr}, ${voltCnExpr},
                    current_a, current_b, current_c, current_unbalance,
                    ${activePowerCol} AS active_power_total,
-                   ${reactivePowerCol} AS reactive_power_total,
-                   ${apparentPowerCol} AS apparent_power_total,
+                   reactive_power_total,
+                   apparent_power_total,
                    power_factor, frequency,
                    CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
                    CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
@@ -1675,7 +1722,9 @@ export const getElectricityReportHandler = async (
                    CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
                    CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
                    CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy
+                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy,
+                   CASE WHEN kvarh > 0 THEN kvarh::numeric ELSE NULL END AS kvarh,
+                   CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
             FROM ${targetTable}_minute
             WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
           ),
@@ -1705,7 +1754,13 @@ export const getElectricityReportHandler = async (
               AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
               AVG(frequency) as freq,
               (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as first_e,
-              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e
+              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e,
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1] as first_kvarh,
+              (ARRAY_AGG(kvarh ORDER BY t_stamp DESC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1] as last_kvarh,
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1] as first_kvah,
+              (ARRAY_AGG(kvah ORDER BY t_stamp DESC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1] as last_kvah,
+              MIN(t_stamp) as h_min_ts,
+              MAX(t_stamp) as h_max_ts
             FROM raw_feeder
             GROUP BY date_trunc('hour', t_stamp)
           ),
@@ -1713,12 +1768,20 @@ export const getElectricityReportHandler = async (
             SELECT
               *,
               LEAD(first_e) OVER (ORDER BY h_bucket) as next_first_e,
+              LEAD(first_kvarh) OVER (ORDER BY h_bucket) as next_first_kvarh,
+              LEAD(first_kvah) OVER (ORDER BY h_bucket) as next_first_kvah,
               LEAD(h_bucket) OVER (ORDER BY h_bucket) as next_bucket
             FROM hourly_feeder
           ),
           hourly_energy_feeder AS (
             SELECT
               h_bucket,
+              h_min_ts as slot_start,
+              CASE
+                WHEN next_bucket = h_bucket + INTERVAL '1 hour'
+                  THEN GREATEST(h_max_ts, h_bucket + INTERVAL '59 minutes')
+                ELSE h_max_ts
+              END as slot_end,
               vr, vs, vt,
               volt_ab, volt_bc, volt_ca, volt_ll,
               current_a, current_b, current_c, current_unbalance,
@@ -1741,12 +1804,36 @@ export const getElectricityReportHandler = async (
                 ELSE 0
               END as h_kwh,
               CASE
-                WHEN kvar IS NOT NULL THEN ABS(kvar)
-                ELSE 0
+                WHEN first_kvarh IS NULL THEN NULL
+                WHEN next_first_kvarh IS NOT NULL
+                     AND next_bucket = h_bucket + INTERVAL '1 hour'
+                     AND (next_first_kvarh - first_kvarh) >= 0 AND (next_first_kvarh - first_kvarh) < 50000
+                  THEN (next_first_kvarh - first_kvarh)
+                WHEN next_first_kvarh IS NOT NULL
+                     AND next_bucket > h_bucket + INTERVAL '1 hour'
+                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
+                     AND (next_first_kvarh - first_kvarh) >= 0 AND (next_first_kvarh - first_kvarh) < 50000
+                  THEN (next_first_kvarh - first_kvarh) / GREATEST(1.0::numeric, (EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)::numeric)
+                WHEN last_kvarh IS NOT NULL
+                     AND (last_kvarh - first_kvarh) >= 0 AND (last_kvarh - first_kvarh) < 50000
+                  THEN (last_kvarh - first_kvarh)
+                ELSE 0::numeric
               END as h_kvarh,
               CASE
-                WHEN kva IS NOT NULL THEN ABS(kva)
-                ELSE 0
+                WHEN first_kvah IS NULL THEN NULL
+                WHEN next_first_kvah IS NOT NULL
+                     AND next_bucket = h_bucket + INTERVAL '1 hour'
+                     AND (next_first_kvah - first_kvah) >= 0 AND (next_first_kvah - first_kvah) < 50000
+                  THEN (next_first_kvah - first_kvah)
+                WHEN next_first_kvah IS NOT NULL
+                     AND next_bucket > h_bucket + INTERVAL '1 hour'
+                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
+                     AND (next_first_kvah - first_kvah) >= 0 AND (next_first_kvah - first_kvah) < 50000
+                  THEN (next_first_kvah - first_kvah) / GREATEST(1.0::numeric, (EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)::numeric)
+                WHEN last_kvah IS NOT NULL
+                     AND (last_kvah - first_kvah) >= 0 AND (last_kvah - first_kvah) < 50000
+                  THEN (last_kvah - first_kvah)
+                ELSE 0::numeric
               END as h_kvah
             FROM hourly_feeder_lead
             WHERE h_bucket >= $1::timestamp
@@ -1754,6 +1841,8 @@ export const getElectricityReportHandler = async (
           )
           SELECT
             to_char(date_trunc('${truncUnit}', h_bucket), '${toCharFmt}') AS date_str,
+            to_char(MIN(slot_start), 'YYYY-MM-DD HH24:MI') AS actual_min_ts,
+            to_char(MAX(slot_end), 'YYYY-MM-DD HH24:MI') AS actual_max_ts,
             ROUND(AVG(vr)::numeric, 1) AS vr,
             ROUND(AVG(vs)::numeric, 1) AS vs,
             ROUND(AVG(vt)::numeric, 1) AS vt,
@@ -1791,27 +1880,51 @@ export const getElectricityReportHandler = async (
       ? (machine && machine !== "all" && machine.toUpperCase() !== targetPmId && !pmInfo.label.includes(machine) ? `${pmInfo.label} - ${machine}` : pmInfo.label)
       : (machine && machine !== "all" ? `${tag.toUpperCase()} - ${machine}` : tag.toUpperCase());
 
-    const buildTimestampRange = (dateStr: string): string => {
+    const buildTimestampRange = (dateStr: string, actualMinTs?: string | null, actualMaxTs?: string | null): string => {
       const trimmed = String(dateStr || "").trim();
+      const minStr = typeof actualMinTs === "string" ? actualMinTs.trim() : "";
+      const maxStr = typeof actualMaxTs === "string" ? actualMaxTs.trim() : "";
+      const minMatch = minStr.match(/^(\d{4}-\d{2}-(\d{2}))\s+(\d{2}:\d{2})$/);
+      const maxMatch = maxStr.match(/^(\d{4}-\d{2}-(\d{2}))\s+(\d{2}:\d{2})$/);
+
       const hourlyMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})(?::\d{2})?$/);
       if (hourlyMatch) {
+        if (minMatch && maxMatch) {
+          return `${minMatch[3]} - ${maxMatch[3]}`;
+        }
         const hh = hourlyMatch[2];
         return `${hh}:00 - ${hh}:59`;
       }
       if (truncUnit === "day" || /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        if (minMatch && maxMatch) {
+          return `${minMatch[3]} - ${maxMatch[3]}`;
+        }
         return "00:00 - 23:59";
       }
       const monthlyMatch = trimmed.match(/^(\d{4})-(\d{2})$/);
       if (monthlyMatch) {
-        const lastDay = new Date(Number(monthlyMatch[1]), Number(monthlyMatch[2]), 0).getDate();
-        return `01-${String(lastDay).padStart(2, "0")} (00:00 - 23:59)`;
+        const lastDay = String(new Date(Number(monthlyMatch[1]), Number(monthlyMatch[2]), 0).getDate()).padStart(2, "0");
+        if (minMatch && maxMatch) {
+          const minDay = minMatch[2];
+          const maxDay = maxMatch[2];
+          const minHm = minMatch[3];
+          const maxHm = maxMatch[3];
+          if (minDay === "01" && maxDay === lastDay && minHm === "00:00" && maxHm === "23:59") {
+            return `01-${lastDay} (00:00 - 23:59)`;
+          }
+          if (minDay === maxDay) {
+            return `${minDay} (${minHm} - ${maxHm})`;
+          }
+          return `${minDay} (${minHm}) - ${maxDay} (${maxHm})`;
+        }
+        return `01-${lastDay} (00:00 - 23:59)`;
       }
       return "-";
     };
 
     const result = queryRows.map((r: any) => {
       const dateStr = r.date_str || "";
-      const timestampRange = buildTimestampRange(dateStr);
+      const timestampRange = buildTimestampRange(dateStr, r.actual_min_ts, r.actual_max_ts);
 
       const kwVal = r.kw !== null ? Number(r.kw) : null;
       const kvarVal = r.kvar !== null ? Number(r.kvar) : null;

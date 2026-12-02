@@ -3118,7 +3118,9 @@ const extractPmTelemetryFromPayload = (apiData: any, pmId: string) => {
     thd_current_a: getVal(["THD_Current_A"]),
     thd_current_b: getVal(["THD_Current_B"]),
     thd_current_c: getVal(["THD_Current_C"]),
-    active_energy: getVal(["ActiveEnergy", "Active_Energy", "Energy", "total_kwh", "Total_KWH", "kWh", "Total_kWh"])
+    active_energy: getVal(["ActiveEnergy", "Active_Energy", "Energy", "total_kwh", "Total_KWH", "kWh", "Total_kWh"]),
+    kvarh: getVal(["KVARH", "kvarh", "KVarh", "Kvarh", "ReactiveEnergy", "Reactive_Energy", "Total_Reactive_Energy", "Total_KVARH"]),
+    kvah: getVal(["KVAH", "kvah", "KVAh", "Kvah", "ApparentEnergy", "Apparent_Energy", "Total_Apparent_Energy", "Total_KVAH"])
   };
 };
 
@@ -3402,7 +3404,9 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           thd_current_a: null,
           thd_current_b: null,
           thd_current_c: null,
-          active_energy: 0
+          active_energy: 0,
+          kvarh: null as number | null,
+          kvah: null as number | null
         };
     const detectedFields = extracted.detectedFields;
     const initialActivePower = extracted.active_power_total;
@@ -3506,7 +3510,7 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           voltage_unbalance, current_unbalance,
           thd_volt_a, thd_volt_b, thd_volt_c,
           thd_current_a, thd_current_b, thd_current_c,
-          active_energy
+          active_energy, kvarh, kvah
         ) VALUES (
           date_trunc('minute', $1::timestamp), $2, $3, $4,
           $5, $6, $7, $8,
@@ -3515,7 +3519,7 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           $17, $18,
           $19, $20, $21,
           $22, $23, $24,
-          $25
+          $25, $26, $27
         )`,
         [
           now, resolvedGroupId, resolvedPmId, extracted.status,
@@ -3525,7 +3529,7 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           extracted.voltage_unbalance, extracted.current_unbalance,
           extracted.thd_volt_a, extracted.thd_volt_b, extracted.thd_volt_c,
           extracted.thd_current_a, extracted.thd_current_b, extracted.thd_current_c,
-          extracted.active_energy
+          extracted.active_energy, extracted.kvarh ?? null, extracted.kvah ?? null
         ]
       );
 
@@ -3542,7 +3546,7 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           voltage_unbalance, current_unbalance,
           thd_volt_a, thd_volt_b, thd_volt_c,
           thd_current_a, thd_current_b, thd_current_c,
-          active_energy
+          active_energy, kvarh, kvah
         ) VALUES (
           date_trunc('hour', $1::timestamp), $2, $3, $4,
           $5, $6, $7, $8,
@@ -3551,7 +3555,7 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           $17, $18,
           $19, $20, $21,
           $22, $23, $24,
-          $25
+          $25, $26, $27
         )`,
         [
           now, resolvedGroupId, resolvedPmId, extracted.status,
@@ -3561,7 +3565,7 @@ export const verifyAndRegisterNewPmHandler = async (req: Request, res: Response,
           extracted.voltage_unbalance, extracted.current_unbalance,
           extracted.thd_volt_a, extracted.thd_volt_b, extracted.thd_volt_c,
           extracted.thd_current_a, extracted.thd_current_b, extracted.thd_current_c,
-          extracted.active_energy
+          extracted.active_energy, extracted.kvarh ?? null, extracted.kvah ?? null
         ]
       );
     } catch (err: any) {

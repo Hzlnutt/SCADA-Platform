@@ -1458,19 +1458,29 @@ export const getElectricityAnalytics = async (
   const voltageTrend: { hour: string; value: number }[] = [];
   const powerTrend: { hour: string; value: number }[] = [];
 
-  const summaryTariff = getTariffForDate(todayStr, tariffs);
+  const summaryTariff = getTariffForDate(toStr || todayStr, tariffs);
+  const fromTariff = getTariffForDate(fromStr || todayStr, tariffs);
+  const hasSingleSummaryTariff =
+    tariffs.length <= 1 ||
+    (fromTariff.lwbpRate === summaryTariff.lwbpRate && fromTariff.wbpRate === summaryTariff.wbpRate);
+
   const actualSummaryWbpKwh = Number(wbpKwh.toFixed(2));
   const actualSummaryLwbpKwh = Number(lwbpKwh.toFixed(2));
   const actualSummaryTotalKwh = Number((actualSummaryWbpKwh + actualSummaryLwbpKwh).toFixed(2));
-  const calculatedSummaryWbpCost = Number(totalWbpCost.toFixed(2));
-  const calculatedSummaryLwbpCost = Number(totalLwbpCost.toFixed(2));
+  const calculatedSummaryWbpCost = hasSingleSummaryTariff
+    ? Number((actualSummaryWbpKwh * summaryTariff.wbpRate).toFixed(2))
+    : Number(totalWbpCost.toFixed(2));
+  const calculatedSummaryLwbpCost = hasSingleSummaryTariff
+    ? Number((actualSummaryLwbpKwh * summaryTariff.lwbpRate).toFixed(2))
+    : Number(totalLwbpCost.toFixed(2));
   const calculatedSummaryTotalCost = Number((calculatedSummaryWbpCost + calculatedSummaryLwbpCost).toFixed(2));
 
+  const todayTariff = getTariffForDate(todayStr, tariffs);
   const actualTodayWbpKwh = Number(todayWbpKwh.toFixed(2));
   const actualTodayLwbpKwh = Number(todayLwbpKwh.toFixed(2));
   const actualTodayKwh = Number((actualTodayWbpKwh + actualTodayLwbpKwh).toFixed(2));
-  const calculatedTodayWbpCost = Number(todayWbpCost.toFixed(2));
-  const calculatedTodayLwbpCost = Number(todayLwbpCost.toFixed(2));
+  const calculatedTodayWbpCost = Number((actualTodayWbpKwh * todayTariff.wbpRate).toFixed(2));
+  const calculatedTodayLwbpCost = Number((actualTodayLwbpKwh * todayTariff.lwbpRate).toFixed(2));
   const calculatedTodayCost = Number((calculatedTodayWbpCost + calculatedTodayLwbpCost).toFixed(2));
 
   return {

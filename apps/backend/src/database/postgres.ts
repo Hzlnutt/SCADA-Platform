@@ -617,6 +617,8 @@ export const ensurePostgresTables = async () => {
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
         active_energy NUMERIC(15,3),
+        kvarh NUMERIC,
+        kvah NUMERIC,
         peak_demand NUMERIC,
         export_pln NUMERIC
       );
@@ -647,7 +649,9 @@ export const ensurePostgresTables = async () => {
         thd_current_a NUMERIC,
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
-        active_energy NUMERIC(15,3)
+        active_energy NUMERIC(15,3),
+        kvarh NUMERIC,
+        kvah NUMERIC
       );
     `);
 
@@ -676,7 +680,9 @@ export const ensurePostgresTables = async () => {
         thd_current_a NUMERIC,
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
-        active_energy NUMERIC(15,3)
+        active_energy NUMERIC(15,3),
+        kvarh NUMERIC,
+        kvah NUMERIC
       );
     `);
 
@@ -792,7 +798,9 @@ export const ensurePostgresTables = async () => {
         thd_current_a NUMERIC,
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
-        active_energy NUMERIC
+        active_energy NUMERIC,
+        kvarh NUMERIC,
+        kvah NUMERIC
       );
       CREATE INDEX IF NOT EXISTS idx_electric_pm_telemetry_pm_time ON electric_pm_telemetry (pm_id, t_stamp DESC);
       CREATE INDEX IF NOT EXISTS idx_electric_pm_telemetry_grp_time ON electric_pm_telemetry (group_id, t_stamp DESC);
@@ -829,6 +837,8 @@ export const ensurePostgresTables = async () => {
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
         active_energy NUMERIC,
+        kvarh NUMERIC,
+        kvah NUMERIC,
         export_pln NUMERIC
       );
       ALTER TABLE electric_pln_telemetry_minute ADD COLUMN IF NOT EXISTS export_pln NUMERIC;
@@ -859,7 +869,9 @@ export const ensurePostgresTables = async () => {
         thd_current_a NUMERIC,
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
-        active_energy NUMERIC
+        active_energy NUMERIC,
+        kvarh NUMERIC,
+        kvah NUMERIC
       );
       CREATE INDEX IF NOT EXISTS idx_electric_wf1_minute_tstamp ON electric_wf1_telemetry_minute (t_stamp DESC);
 
@@ -887,7 +899,9 @@ export const ensurePostgresTables = async () => {
         thd_current_a NUMERIC,
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
-        active_energy NUMERIC
+        active_energy NUMERIC,
+        kvarh NUMERIC,
+        kvah NUMERIC
       );
       CREATE INDEX IF NOT EXISTS idx_electric_wf2_minute_tstamp ON electric_wf2_telemetry_minute (t_stamp DESC);
 
@@ -960,7 +974,9 @@ export const ensurePostgresTables = async () => {
         thd_current_a NUMERIC,
         thd_current_b NUMERIC,
         thd_current_c NUMERIC,
-        active_energy NUMERIC
+        active_energy NUMERIC,
+        kvarh NUMERIC,
+        kvah NUMERIC
       );
       CREATE INDEX IF NOT EXISTS idx_electric_pm_minute_time ON electric_pm_telemetry_minute (pm_id, t_stamp DESC);
 
@@ -1292,6 +1308,40 @@ export const ensurePostgresTables = async () => {
     });
 
     // --- CREATE TRIGGERS TO ROUTE EXTERNAL / IGNITION PER-SECOND INSERTS TO BUFFER TABLES ---
+    // Auto-migration for 230V Phase-to-Neutral + kVARh & kVAh columns on all hourly & minute electricity tables
+    // (Executed BEFORE routing trigger creation so triggers always reference existing columns)
+    await pool.query(`
+      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_an NUMERIC;
+      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_bn NUMERIC;
+      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_cn NUMERIC;
+      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_ln NUMERIC;
+      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_an NUMERIC;
+      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_bn NUMERIC;
+      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_cn NUMERIC;
+      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_ln NUMERIC;
+      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_an NUMERIC;
+      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_bn NUMERIC;
+      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_cn NUMERIC;
+      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_ln NUMERIC;
+
+      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_pln_telemetry ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_pln_telemetry ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_pln_telemetry_minute ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_pln_telemetry_minute ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_wf1_telemetry ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_wf1_telemetry ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_wf1_telemetry_minute ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_wf1_telemetry_minute ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_wf2_telemetry ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_wf2_telemetry ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+      ALTER TABLE electric_wf2_telemetry_minute ADD COLUMN IF NOT EXISTS kvarh NUMERIC;
+      ALTER TABLE electric_wf2_telemetry_minute ADD COLUMN IF NOT EXISTS kvah NUMERIC;
+    `).catch(err => logger.warn({ err }, "Electricity column migrations check skipped or already exists"));
+
     await pool.query(`
       -- 1. PLN Routing Trigger
       CREATE OR REPLACE FUNCTION trg_route_pln_telemetry()
@@ -1308,13 +1358,13 @@ export const ensurePostgresTables = async () => {
                       current_a, current_b, current_c, frequency, active_power,
                       reactive_power_total, apparent_power_total, power_factor,
                       voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-                      thd_current_a, thd_current_b, thd_current_c, active_energy, export_pln
+                      thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah, export_pln
                   ) VALUES (
                       date_trunc('minute', NEW.t_stamp), NEW.status_pm8000, NEW.volt_ab, NEW.volt_bc, NEW.volt_ca, NEW.volt_ll,
                       NEW.current_a, NEW.current_b, NEW.current_c, NEW.frequency, NEW.active_power,
                       NEW.reactive_power_total, NEW.apparent_power_total, NEW.power_factor,
                       NEW.voltage_unbalance, NEW.current_unbalance, NEW.thd_volt_a, NEW.thd_volt_b, NEW.thd_volt_c,
-                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy, NEW.export_pln
+                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy, NEW.kvarh, NEW.kvah, NEW.export_pln
                   );
               END IF;
               RETURN NULL;
@@ -1344,13 +1394,13 @@ export const ensurePostgresTables = async () => {
                       current_a, current_b, current_c, frequency, active_power_total,
                       reactive_power_total, apparent_power_total, power_factor,
                       voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-                      thd_current_a, thd_current_b, thd_current_c, active_energy
+                      thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
                   ) VALUES (
                       date_trunc('minute', NEW.t_stamp), NEW.status_pm5500, NEW.volt_ab, NEW.volt_bc, NEW.volt_ca, NEW.volt_ll,
                       NEW.current_a, NEW.current_b, NEW.current_c, NEW.frequency, NEW.active_power_total,
                       NEW.reactive_power_total, NEW.apparent_power_total, NEW.power_factor,
                       NEW.voltage_unbalance, NEW.current_unbalance, NEW.thd_volt_a, NEW.thd_volt_b, NEW.thd_volt_c,
-                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy
+                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy, NEW.kvarh, NEW.kvah
                   );
               END IF;
               RETURN NULL;
@@ -1380,13 +1430,13 @@ export const ensurePostgresTables = async () => {
                       current_a, current_b, current_c, frequency, active_power_total,
                       reactive_power_total, apparent_power_total, power_factor,
                       voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-                      thd_current_a, thd_current_b, thd_current_c, active_energy
+                      thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
                   ) VALUES (
                       date_trunc('minute', NEW.t_stamp), NEW.status_pm5500, NEW.volt_ab, NEW.volt_bc, NEW.volt_ca, NEW.volt_ll,
                       NEW.current_a, NEW.current_b, NEW.current_c, NEW.frequency, NEW.active_power_total,
                       NEW.reactive_power_total, NEW.apparent_power_total, NEW.power_factor,
                       NEW.voltage_unbalance, NEW.current_unbalance, NEW.thd_volt_a, NEW.thd_volt_b, NEW.thd_volt_c,
-                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy
+                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy, NEW.kvarh, NEW.kvah
                   );
               END IF;
               RETURN NULL;
@@ -1415,16 +1465,18 @@ export const ensurePostgresTables = async () => {
               ) THEN
                   INSERT INTO public.electric_pm_telemetry_minute (
                       t_stamp, group_id, pm_id, status, volt_ab, volt_bc, volt_ca, volt_ll,
+                      volt_an, volt_bn, volt_cn, volt_ln,
                       current_a, current_b, current_c, frequency, active_power_total,
                       reactive_power_total, apparent_power_total, power_factor,
                       voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
-                      thd_current_a, thd_current_b, thd_current_c, active_energy
+                      thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
                   ) VALUES (
                       date_trunc('minute', NEW.t_stamp), NEW.group_id, NEW.pm_id, NEW.status, NEW.volt_ab, NEW.volt_bc, NEW.volt_ca, NEW.volt_ll,
+                      NEW.volt_an, NEW.volt_bn, NEW.volt_cn, NEW.volt_ln,
                       NEW.current_a, NEW.current_b, NEW.current_c, NEW.frequency, NEW.active_power_total,
                       NEW.reactive_power_total, NEW.apparent_power_total, NEW.power_factor,
                       NEW.voltage_unbalance, NEW.current_unbalance, NEW.thd_volt_a, NEW.thd_volt_b, NEW.thd_volt_c,
-                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy
+                      NEW.thd_current_a, NEW.thd_current_b, NEW.thd_current_c, NEW.active_energy, NEW.kvarh, NEW.kvah
                   );
               END IF;
               RETURN NULL;
@@ -1441,22 +1493,6 @@ export const ensurePostgresTables = async () => {
     `).catch((err) => {
       logger.warn({ err }, "Failed to create electricity routing triggers");
     });
-
-        // Auto-migration for 230V Phase-to-Neutral columns
-    await pool.query(`
-      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_an NUMERIC;
-      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_bn NUMERIC;
-      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_cn NUMERIC;
-      ALTER TABLE electric_pm_telemetry ADD COLUMN IF NOT EXISTS volt_ln NUMERIC;
-      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_an NUMERIC;
-      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_bn NUMERIC;
-      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_cn NUMERIC;
-      ALTER TABLE electric_pm_telemetry_minute ADD COLUMN IF NOT EXISTS volt_ln NUMERIC;
-      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_an NUMERIC;
-      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_bn NUMERIC;
-      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_cn NUMERIC;
-      ALTER TABLE electric_trafo_rolling_3s ADD COLUMN IF NOT EXISTS volt_ln NUMERIC;
-    `).catch(err => logger.warn({ err }, "230V column migrations check skipped or already exists"));
 
     // 5. Fill any historical missing hourly gaps with NULL values
     try {

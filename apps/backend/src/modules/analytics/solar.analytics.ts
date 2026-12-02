@@ -1021,19 +1021,21 @@ export const getSolarAnalytics = async (
       mLwbp = Math.max(0, tot - mWbp);
     }
     const mTariff = getTariffForDate(`${mStr}-01`, tariffs);
-    const mAvoided = (mWbp * mTariff.wbpRate) + (mLwbp * mTariff.lwbpRate);
-    const mPvCost = tot * pvRate;
     const mPoi1 = Number(p1.toFixed(2));
     const mPoi2 = Number(p2.toFixed(2));
     const mTot = Number((mPoi1 + mPoi2).toFixed(2));
+    const mWbpFixed = Number(mWbp.toFixed(2));
+    const mLwbpFixed = Number(Math.max(0, mTot - mWbpFixed).toFixed(2));
+    const mAvoided = Number((Number((mWbpFixed * mTariff.wbpRate).toFixed(2)) + Number((mLwbpFixed * mTariff.lwbpRate).toFixed(2))).toFixed(2));
+    const mPvCost = Number((mTot * pvRate).toFixed(2));
     monthly.push({ 
       month: mStr, 
       poi1: mPoi1, 
       poi2: mPoi2, 
       total: mTot,
-      wbp: Number(mWbp.toFixed(2)),
-      lwbp: Number(mLwbp.toFixed(2)),
-      avoidedCost: Number(mAvoided.toFixed(2)),
+      wbp: mWbpFixed,
+      lwbp: mLwbpFixed,
+      avoidedCost: mAvoided,
       savings: Number(Math.max(0, mAvoided - mPvCost).toFixed(2))
     });
   }
@@ -1048,10 +1050,6 @@ export const getSolarAnalytics = async (
 
     const sumDailyPoi1 = Number(dailyItemsInMonth.reduce((acc, d) => acc + d.poi1, 0).toFixed(2));
     const sumDailyPoi2 = Number(dailyItemsInMonth.reduce((acc, d) => acc + d.poi2, 0).toFixed(2));
-    const sumDailyWbp = Number(dailyItemsInMonth.reduce((acc, d) => acc + d.wbp, 0).toFixed(2));
-    const sumDailyLwbp = Number(dailyItemsInMonth.reduce((acc, d) => acc + d.lwbp, 0).toFixed(2));
-    const sumDailyAvoided = Number(dailyItemsInMonth.reduce((acc, d) => acc + d.avoidedCost, 0).toFixed(2));
-    const sumDailySavings = Number(dailyItemsInMonth.reduce((acc, d) => acc + d.savings, 0).toFixed(2));
 
     const diffPoi1 = Number((mRecord.poi1 - sumDailyPoi1).toFixed(2));
     const diffPoi2 = Number((mRecord.poi2 - sumDailyPoi2).toFixed(2));
@@ -1066,13 +1064,20 @@ export const getSolarAnalytics = async (
         lastDay.poi2 = Number((lastDay.poi2 + diffPoi2).toFixed(2));
       }
       lastDay.total = Number((lastDay.poi1 + lastDay.poi2).toFixed(2));
+      lastDay.lwbp = Number(Math.max(0, lastDay.total - lastDay.wbp).toFixed(2));
+      const dTariff = getTariffForDate(lastDay.day, tariffs);
+      const dAvoided = Number((Number((lastDay.wbp * dTariff.wbpRate).toFixed(2)) + Number((lastDay.lwbp * dTariff.lwbpRate).toFixed(2))).toFixed(2));
+      const dPvCost = Number((lastDay.total * pvRate).toFixed(2));
+      lastDay.avoidedCost = dAvoided;
+      lastDay.savings = Number(Math.max(0, dAvoided - dPvCost).toFixed(2));
     }
 
-    // Synchronize monthly WBP, LWBP, avoidedCost, and savings with the daily sum to ensure 100% exact match
-    mRecord.wbp = sumDailyWbp;
-    mRecord.lwbp = sumDailyLwbp;
-    mRecord.avoidedCost = sumDailyAvoided;
-    mRecord.savings = sumDailySavings;
+    // Reconcile monthly WBP + LWBP === total and compute avoidedCost / savings from 2-decimal kWh (Opsi 1)
+    const mTariff = getTariffForDate(`${mStr}-01`, tariffs);
+    mRecord.lwbp = Number(Math.max(0, mRecord.total - mRecord.wbp).toFixed(2));
+    mRecord.avoidedCost = Number((Number((mRecord.wbp * mTariff.wbpRate).toFixed(2)) + Number((mRecord.lwbp * mTariff.lwbpRate).toFixed(2))).toFixed(2));
+    const mPvCost = Number((mRecord.total * pvRate).toFixed(2));
+    mRecord.savings = Number(Math.max(0, mRecord.avoidedCost - mPvCost).toFixed(2));
   });
 
   let curMonthPoi1 = monthlyMapPoi1.get(currentMonthStr) || 0;
@@ -1088,20 +1093,38 @@ export const getSolarAnalytics = async (
   const poi1TotalKwh = live?.poi1?.totalKwh ?? 0;
   const poi2TotalKwh = live?.poi2?.totalKwh ?? 0;
 
-  const estimasiBiayaTerhindarPln = Number(totalAvoidedCost.toFixed(2));
+  // Standar Tagihan / Kalkulator (Opsi 1): biaya & penghematan dihitung dari kWh tampil 2 desimal
+  const rangePoi1Fixed = Number(Array.from(dailyMapPoi1.values()).reduce((a, b) => a + b, 0).toFixed(2));
+  const rangePoi2Fixed = Number(Array.from(dailyMapPoi2.values()).reduce((a, b) => a + b, 0).toFixed(2));
+  const totalKwhFixed = Number(totalKwh.toFixed(2));
+  const totalWbpKwhFixed = Number(totalWbpKwh.toFixed(2));
+  const totalLwbpKwhFixed = Number(Math.max(0, totalKwhFixed - totalWbpKwhFixed).toFixed(2));
+
+  const rangeStartTariff = getTariffForDate(fromStr || todayStr, tariffs);
+  const rangeEndTariff = getTariffForDate(toStr || todayStr, tariffs);
+  const hasSingleRangeTariff =
+    tariffs.length <= 1 ||
+    (rangeStartTariff.lwbpRate === rangeEndTariff.lwbpRate && rangeStartTariff.wbpRate === rangeEndTariff.wbpRate);
+
+  const estimasiBiayaTerhindarPln = hasSingleRangeTariff
+    ? Number((Number((totalLwbpKwhFixed * rangeEndTariff.lwbpRate).toFixed(2)) + Number((totalWbpKwhFixed * rangeEndTariff.wbpRate).toFixed(2))).toFixed(2))
+    : Number(totalAvoidedCost.toFixed(2));
   const estimasiBiaya = estimasiBiayaTerhindarPln;
-  const estimasiBiayaPv = Number((totalKwh * pvRate).toFixed(2));
+  const estimasiBiayaPv = Number((totalKwhFixed * pvRate).toFixed(2));
   const estimasiPenghematan = Number(Math.max(0, estimasiBiayaTerhindarPln - estimasiBiayaPv).toFixed(2));
-  const savingsRate = Number((totalKwh > 0 ? (estimasiPenghematan / totalKwh) : Math.max(0, currentTariff.lwbpRate - pvRate)).toFixed(2));
+  const savingsRate = Number((totalKwhFixed > 0 ? (estimasiPenghematan / totalKwhFixed) : Math.max(0, currentTariff.lwbpRate - pvRate)).toFixed(2));
 
   const curMonthRec = monthly.find(m => m.month === currentMonthStr);
   const monthlyBiayaTerhindarPln = curMonthRec ? curMonthRec.avoidedCost : Number(monthlyAvoidedCost.toFixed(2));
-  const monthlyBiayaPv = curMonthRec ? Number((curMonthRec.total * pvRate).toFixed(2)) : Number((monthlyKwh * pvRate).toFixed(2));
+  const monthlyBiayaPv = curMonthRec ? Number((curMonthRec.total * pvRate).toFixed(2)) : Number((curMonthTotalFixed * pvRate).toFixed(2));
   const monthlyPenghematan = curMonthRec ? curMonthRec.savings : Number(Math.max(0, monthlyBiayaTerhindarPln - monthlyBiayaPv).toFixed(2));
-  const monthlySavingsRate = Number((monthlyKwh > 0 ? (monthlyPenghematan / monthlyKwh) : Math.max(0, currentTariff.lwbpRate - pvRate)).toFixed(2));
+  const monthlySavingsRate = Number((curMonthTotalFixed > 0 ? (monthlyPenghematan / curMonthTotalFixed) : Math.max(0, currentTariff.lwbpRate - pvRate)).toFixed(2));
 
-  const todayBiayaTerhindarPln = Number(todayAvoidedCost.toFixed(2));
-  const todayBiayaPv = Number((todayKwh * pvRate).toFixed(2));
+  const todayKwhFixed = Number(todayKwh.toFixed(2));
+  const todayWbpKwhFixed = Number(todayWbpKwh.toFixed(2));
+  const todayLwbpKwhFixed = Number(Math.max(0, todayKwhFixed - todayWbpKwhFixed).toFixed(2));
+  const todayBiayaTerhindarPln = Number((Number((todayLwbpKwhFixed * currentTariff.lwbpRate).toFixed(2)) + Number((todayWbpKwhFixed * currentTariff.wbpRate).toFixed(2))).toFixed(2));
+  const todayBiayaPv = Number((todayKwhFixed * pvRate).toFixed(2));
   const todayCost = todayBiayaTerhindarPln;
   const todayPenghematan = Number(Math.max(0, todayBiayaTerhindarPln - todayBiayaPv).toFixed(2));
 
@@ -1116,12 +1139,12 @@ export const getSolarAnalytics = async (
 
   return {
     summary: {
-      totalKwh: Number(totalKwh.toFixed(2)),
-      totalWbpKwh: Number(totalWbpKwh.toFixed(2)),
-      totalLwbpKwh: Number(totalLwbpKwh.toFixed(2)),
-      todayKwh: Number(todayKwh.toFixed(2)),
-      todayWbpKwh: Number(todayWbpKwh.toFixed(2)),
-      todayLwbpKwh: Number(todayLwbpKwh.toFixed(2)),
+      totalKwh: totalKwhFixed,
+      totalWbpKwh: totalWbpKwhFixed,
+      totalLwbpKwh: totalLwbpKwhFixed,
+      todayKwh: todayKwhFixed,
+      todayWbpKwh: todayWbpKwhFixed,
+      todayLwbpKwh: todayLwbpKwhFixed,
       monthlyKwh: curMonthTotalFixed,
       monthlyWbpKwh: Number(monthlyWbpKwh.toFixed(2)),
       monthlyLwbpKwh: Number(monthlyLwbpKwh.toFixed(2)),
@@ -1133,7 +1156,7 @@ export const getSolarAnalytics = async (
       estimasiBiayaPv,
       estimasiPenghematan,
       monthlyBiayaTerhindarPln,
-      monthlyBiayaPv: Number((curMonthTotalFixed * pvRate).toFixed(2)),
+      monthlyBiayaPv,
       monthlyPenghematan,
       monthlySavingsRate,
       todayCost,
@@ -1157,8 +1180,8 @@ export const getSolarAnalytics = async (
       rangePoi2PeakDemandTs: poi2PeakDemandTs ? poi2PeakDemandTs.toISOString() : null,
       rangePeakDemand: Number(rangePeakDemand.toFixed(2)),
       rangePeakDemandTs: peakDemandTs ? peakDemandTs.toISOString() : null,
-      rangePoi1Kwh: Number(Array.from(dailyMapPoi1.values()).reduce((a, b) => a + b, 0).toFixed(2)),
-      rangePoi2Kwh: Number(Array.from(dailyMapPoi2.values()).reduce((a, b) => a + b, 0).toFixed(2)),
+      rangePoi1Kwh: rangePoi1Fixed,
+      rangePoi2Kwh: rangePoi2Fixed,
       solarRate: currentTariff.lwbpRate,
       lwbpRate: currentTariff.lwbpRate,
       wbpRate: currentTariff.wbpRate,
