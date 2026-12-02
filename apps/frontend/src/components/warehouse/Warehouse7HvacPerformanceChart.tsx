@@ -8,13 +8,15 @@ interface Warehouse7HvacPerformanceChartProps {
   selectedAhu: string;
   isDark: boolean;
   language: "id" | "en";
+  fillHeight?: boolean;
 }
 
 function Warehouse7HvacPerformanceChart({
   xLabels,
   selectedAhu,
   isDark,
-  language
+  language,
+  fillHeight = false
 }: Warehouse7HvacPerformanceChartProps) {
   const effectiveLabels = useMemo(
     () => (xLabels.length > 0 ? xLabels : ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]),
@@ -80,7 +82,7 @@ function Warehouse7HvacPerformanceChart({
           ticks: {
             color: isDark ? "#94a3b8" : "#47729f",
             font: { size: 10, weight: 600 },
-            maxTicksLimit: 7,
+            maxTicksLimit: fillHeight ? 16 : 7,
             maxRotation: 0
           }
         },
@@ -104,14 +106,14 @@ function Warehouse7HvacPerformanceChart({
         }
       }
     }),
-    [isDark, language]
+    [isDark, language, fillHeight]
   );
 
   return (
-    <div className="relative w-full h-[195px]">
+    <div className={`relative w-full ${fillHeight ? "flex-1 min-h-[340px]" : "h-[195px]"}`}>
       <div className="w-full h-full opacity-55 pointer-events-none select-none">
         <Line
-          key={`wh7-hvac-perf-${isDark ? "d" : "l"}-${selectedAhu}-${effectiveLabels.length}`}
+          key={`wh7-hvac-perf-${fillHeight ? "z" : "c"}-${isDark ? "d" : "l"}-${selectedAhu}-${effectiveLabels.length}`}
           data={chartData}
           options={options}
         />

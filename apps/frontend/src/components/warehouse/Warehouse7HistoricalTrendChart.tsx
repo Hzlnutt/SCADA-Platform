@@ -14,10 +14,11 @@ interface Warehouse7HistoricalTrendChartProps {
   minTemp: number;
   maxTemp: number;
   language: "id" | "en";
+  fillHeight?: boolean;
 }
 
 const SENSOR_LINE_COLORS = [
-  "#ec4899", // Magenta / Pink (matches T-01 accent)
+  "#ec4899", // Magenta / Pink
   "#06b6d4", // Cyan
   "#eab308", // Amber/Yellow
   "#10b981", // Emerald
@@ -86,7 +87,8 @@ function Warehouse7HistoricalTrendChart({
   isDark,
   minTemp,
   maxTemp,
-  language
+  language,
+  fillHeight = false
 }: Warehouse7HistoricalTrendChartProps) {
   const visibleDevices = useMemo(() => {
     const list = trend?.devices || [];
@@ -97,7 +99,7 @@ function Warehouse7HistoricalTrendChart({
     return list;
   }, [trend?.devices, deviceMode]);
 
-  const { chartData, tooltipLabels, yMin, yMax, rhMin, rhMax, hasRhData, hasTempData } = useMemo(() => {
+  const { chartData, tooltipLabels, yMin, yMax, hasTempData } = useMemo(() => {
     const timestamps = trend?.timestamps || [];
     const distinctDates = new Set<string>();
     for (const t of timestamps) {
@@ -106,7 +108,6 @@ function Warehouse7HistoricalTrendChart({
     }
     const isShortSpan = distinctDates.size <= 2 && trend?.filter !== "7d" && trend?.filter !== "1m";
 
-    // Build chronological ordered buckets
     const bucketOrder: string[] = [];
     const bucketAxisMap = new Map<string, string>();
     const bucketTooltipMap = new Map<string, string>();
@@ -127,9 +128,7 @@ function Warehouse7HistoricalTrendChart({
     let maxT = maxTemp;
     let tempPointCount = 0;
 
-    // Track per-bucket RH across visible devices for averaged RH line
-    const rhAcc = new Map<string, { sum: number; count: number }>();
-
+    // Temperature sensor lines only (RH indicator removed per user request)
     const datasets: ChartDataset<"line", (number | null)[]>[] = visibleDevices.map((dev, idx) => {
       const tempAcc = new Map<string, { sum: number; count: number }>();
 
@@ -141,12 +140,6 @@ function Warehouse7HistoricalTrendChart({
           prev.count += 1;
           tempAcc.set(info.key, prev);
           tempPointCount += 1;
-        }
-        if (pt.humi !== null && pt.humi !== undefined && Number.isFinite(pt.humi)) {
-          const prevH = rhAcc.get(info.key) || { sum: 0, count: 0 };
-          prevH.sum += pt.humi;
-          prevH.count += 1;
-          rhAcc.set(info.key, prevH);
         }
       }
 
@@ -181,59 +174,19 @@ function Warehouse7HistoricalTrendChart({
       };
     });
 
-    // Build RH (Rata-rata) dataset on Right Y-axis ("y1")
-    let minRhVal = Infinity;
-    let maxRhVal = -Infinity;
-    let rhCount = 0;
-
-    const rhSeries = bucketOrder.map((k) => {
-      const agg = rhAcc.get(k);
-      if (!agg || agg.count === 0) return null;
-      const avg = Number((agg.sum / agg.count).toFixed(1));
-      if (avg < minRhVal) minRhVal = avg;
-      if (avg > maxRhVal) maxRhVal = avg;
-      rhCount += 1;
-      return avg;
-    });
-
-    if (rhCount > 0) {
-      datasets.push({
-        label: language === "en" ? "RH (Average)" : "RH (Rata-rata)",
-        data: rhSeries,
-        yAxisID: "y1",
-        borderColor: isDark ? "#22d3ee" : "#0284c7",
-        backgroundColor: isDark ? "#22d3ee" : "#0284c7",
-        borderWidth: 2,
-        borderDash: [6, 4],
-        pointRadius: rhCount <= 1 ? 4 : 0,
-        pointHoverRadius: 4.5,
-        pointHoverBackgroundColor: isDark ? "#22d3ee" : "#0284c7",
-        pointHoverBorderColor: isDark ? "#0f172a" : "#ffffff",
-        pointHoverBorderWidth: 2,
-        tension: 0.32,
-        spanGaps: true,
-        fill: false
-      });
-    }
-
     const computedYMin = Math.floor(Math.min(minT, minTemp) - 2);
     const computedYMax = Math.ceil(Math.max(maxT, maxTemp) + 2);
-    const computedRhMin = rhCount > 0 ? Math.max(0, Math.floor((minRhVal - 10) / 5) * 5) : 30;
-    const computedRhMax = rhCount > 0 ? Math.min(100, Math.ceil((maxRhVal + 10) / 5) * 5) : 70;
 
     return {
       chartData: { labels: axisLabels, datasets },
       tooltipLabels: fullLabels,
       yMin: computedYMin,
       yMax: computedYMax,
-      rhMin: computedRhMin,
-      rhMax: Math.max(computedRhMax, computedRhMin + 20),
-      hasRhData: rhCount > 0,
       hasTempData: tempPointCount > 0
     };
-  }, [trend, interval, visibleDevices, minTemp, maxTemp, isDark, language]);
+  }, [trend, interval, visibleDevices, minTemp, maxTemp, isDark]);
 
-  // Dashed Upper & Lower SOP Limit Lines with pill labels (matching mockup)
+  // Dashed Upper & Lower SOP Limit Lines with pill labels
   const thresholdPlugin = useMemo<Plugin<"line">>(
     () => ({
       id: "wh7HistoricalThresholds",
@@ -332,10 +285,7 @@ function Warehouse7HistoricalTrendChart({
             label: (ctx) => {
               const v = ctx.parsed.y;
               if (v === null || v === undefined) return "";
-              const isRh = ctx.dataset.yAxisID === "y1";
-              return isRh
-                ? ` ${ctx.dataset.label}: ${v.toFixed(1).replace(".", ",")} %RH`
-                : ` ${ctx.dataset.label}: ${v.toFixed(1).replace(".", ",")} °C`;
+              return ` ${ctx.dataset.label}: ${v.toFixed(1).replace(".", ",")} °C`;
             }
           }
         }
@@ -348,7 +298,7 @@ function Warehouse7HistoricalTrendChart({
           ticks: {
             color: isDark ? "#94a3b8" : "#47729f",
             font: { size: 10.5, weight: 600 },
-            maxTicksLimit: 12,
+            maxTicksLimit: fillHeight ? 18 : 12,
             maxRotation: 0
           }
         },
@@ -372,37 +322,23 @@ function Warehouse7HistoricalTrendChart({
             stepSize: 2,
             callback: (val) => `${Number(val).toFixed(1).replace(".", ",")}`
           }
-        },
-        y1: {
-          type: "linear",
-          position: "right",
-          display: true,
-          min: rhMin,
-          max: rhMax,
-          title: {
-            display: true,
-            text: language === "en" ? "Humidity (%RH)" : "Kelembapan (%RH)",
-            color: isDark ? "#38bdf8" : "#0284c7",
-            font: { size: 11, weight: 700 }
-          },
-          grid: {
-            drawOnChartArea: false
-          },
-          ticks: {
-            color: isDark ? "#7dd3fc" : "#0369a1",
-            font: { size: 10.5, weight: 600 },
-            stepSize: 5,
-            callback: (val) => `${Number(val).toFixed(0)}`
-          }
         }
       }
     }),
-    [isDark, tooltipLabels, yMin, yMax, rhMin, rhMax, language]
+    [isDark, tooltipLabels, yMin, yMax, language, fillHeight]
   );
+
+  const containerCls = fillHeight
+    ? "relative w-full flex-1 min-h-[340px]"
+    : "relative w-full h-[270px] sm:h-[300px]";
 
   if (!hasTempData) {
     return (
-      <div className="h-[270px] sm:h-[300px] rounded-xl border border-dashed border-[#acd3ff] dark:border-slate-800 flex flex-col items-center justify-center text-center p-4">
+      <div
+        className={`${
+          fillHeight ? "flex-1 min-h-[340px]" : "h-[270px] sm:h-[300px]"
+        } rounded-xl border border-dashed border-[#acd3ff] dark:border-slate-800 flex flex-col items-center justify-center text-center p-4`}
+      >
         <div className="text-sm font-extrabold text-[#002b5c] dark:text-slate-200">
           {language === "en" ? "No historical telemetry in this range" : "Belum ada data historis pada rentang ini"}
         </div>
@@ -416,9 +352,9 @@ function Warehouse7HistoricalTrendChart({
   }
 
   return (
-    <div className="relative w-full h-[270px] sm:h-[300px]">
+    <div className={containerCls}>
       <Line
-        key={`wh7-hist-dual-${isDark ? "d" : "l"}-${minTemp}-${maxTemp}-${interval}-${deviceMode}-${hasRhData ? "rh" : "norh"}`}
+        key={`wh7-hist-temp-${fillHeight ? "z" : "c"}-${isDark ? "d" : "l"}-${minTemp}-${maxTemp}-${interval}-${deviceMode}`}
         data={chartData}
         options={options}
         plugins={[thresholdPlugin]}

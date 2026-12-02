@@ -149,6 +149,8 @@ export default function Warehouse7Dashboard() {
   const [trend24h, setTrend24h] = useState<Warehouse7TrendPayload | null>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [pltsWeather, setPltsWeather] = useState<PltsWeatherPayload | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState<boolean>(true);
+  const [weatherError, setWeatherError] = useState<boolean>(false);
 
   // PM226 (F2 WH-7) Real-time Power & Energy states
   const [pm226Live, setPm226Live] = useState<Pm226LiveState>({
@@ -271,7 +273,8 @@ export default function Warehouse7Dashboard() {
   }, []);
 
   // Live factory outdoor weather & temperature from the same Weather API used by PV/PLTS chart
-  const fetchLiveWeather = useCallback(async () => {
+  const fetchLiveWeather = useCallback(async (isInitial = false) => {
+    if (isInitial) setWeatherLoading(true);
     try {
       const todayStr = getTodayDateStr();
       const qs = new URLSearchParams({
@@ -282,9 +285,12 @@ export default function Warehouse7Dashboard() {
       const res = await getJson<{ data?: PltsWeatherPayload }>(`/analytics/solar/weather?${qs.toString()}`);
       if (res?.data) {
         setPltsWeather(res.data);
+        setWeatherError(false);
       }
     } catch {
-      // Non-fatal weather refresh error
+      setWeatherError(true);
+    } finally {
+      setWeatherLoading(false);
     }
   }, []);
 
@@ -460,10 +466,10 @@ export default function Warehouse7Dashboard() {
   }, [fetchWh7Energy]);
 
   useEffect(() => {
-    fetchLiveWeather();
+    fetchLiveWeather(true);
     const iv = setInterval(() => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
-        fetchLiveWeather();
+        fetchLiveWeather(false);
       }
     }, 60000);
     return () => clearInterval(iv);
@@ -716,7 +722,7 @@ export default function Warehouse7Dashboard() {
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Live Outdoor Weather & Ambient Temperature from PV/PLTS Weather API */}
-            {liveWeatherDisplay && (() => {
+            {liveWeatherDisplay ? (() => {
               const meta = getPltsWeatherMeta(liveWeatherDisplay.weatherKey);
               return (
                 <div
@@ -732,7 +738,15 @@ export default function Warehouse7Dashboard() {
                   )}
                 </div>
               );
-            })()}
+            })() : weatherLoading ? (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-xs font-bold animate-pulse">
+                <svg className="w-3.5 h-3.5 animate-spin shrink-0" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                  <path className="opacity-80" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z" />
+                </svg>
+                <span>{language === "en" ? "Loading weather..." : "Memuat cuaca..."}</span>
+              </div>
+            ) : null}
 
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${
@@ -1124,6 +1138,10 @@ export default function Warehouse7Dashboard() {
             <div className="lg:col-span-6">
               <Warehouse7SimpleTrendChart
                 trend={trend24h}
+                weather={pltsWeather}
+                weatherLoading={weatherLoading}
+                weatherError={weatherError}
+                onRetryWeather={() => fetchLiveWeather(true)}
                 selectedDeviceId={selectedDeviceId}
                 isDark={isDark}
                 minTemp={minTemp}

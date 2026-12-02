@@ -12,21 +12,40 @@ export interface Wh7EnergyPowerPoint {
 
 interface Warehouse7EnergyPowerChartProps {
   points: Wh7EnergyPowerPoint[];
+  chartKey?: string;
+  coverageNote?: string | null;
   isDark: boolean;
   loading?: boolean;
   language: "id" | "en";
+  fillHeight?: boolean;
 }
 
 function Warehouse7EnergyPowerChart({
   points,
+  chartKey = "",
+  coverageNote = null,
   isDark,
   loading = false,
-  language
+  language,
+  fillHeight = false
 }: Warehouse7EnergyPowerChartProps) {
   const validCount = useMemo(
     () => points.filter((p) => p.kw !== null && Number.isFinite(p.kw)).length,
     [points]
   );
+
+  // Show a visible dot for isolated points (or sparse daily series) so single points are never invisible when spanGaps=false
+  const pointRadii = useMemo(() => {
+    if (points.length <= 10) {
+      return points.map((p) => (p.kw !== null && Number.isFinite(p.kw) ? 3.5 : 0));
+    }
+    return points.map((p, i) => {
+      if (p.kw === null || !Number.isFinite(p.kw)) return 0;
+      const prevValid = i > 0 && points[i - 1].kw !== null && Number.isFinite(points[i - 1].kw);
+      const nextValid = i < points.length - 1 && points[i + 1].kw !== null && Number.isFinite(points[i + 1].kw);
+      return !prevValid && !nextValid ? 4 : 0;
+    });
+  }, [points]);
 
   const chartData = useMemo(() => {
     return {
@@ -37,13 +56,14 @@ function Warehouse7EnergyPowerChart({
           data: points.map((p) => p.kw),
           borderColor: isDark ? "#22c55e" : "#16a34a",
           borderWidth: 2.2,
-          pointRadius: validCount <= 1 ? 4 : 0,
+          pointRadius: pointRadii,
+          pointBackgroundColor: isDark ? "#22c55e" : "#16a34a",
           pointHoverRadius: 4.5,
           pointHoverBackgroundColor: isDark ? "#22c55e" : "#16a34a",
           pointHoverBorderColor: isDark ? "#0f172a" : "#ffffff",
           pointHoverBorderWidth: 2,
-          tension: 0.3,
-          spanGaps: true,
+          tension: 0.25,
+          spanGaps: false,
           fill: true,
           backgroundColor: (ctx: ScriptableContext<"line">) => {
             const { chart } = ctx;
@@ -66,13 +86,13 @@ function Warehouse7EnergyPowerChart({
         }
       ]
     };
-  }, [points, validCount, isDark, language]);
+  }, [points, pointRadii, isDark, language]);
 
   const options = useMemo<ChartOptions<"line">>(
     () => ({
       responsive: true,
       maintainAspectRatio: false,
-      animation: { duration: 260 },
+      animation: { duration: 240 },
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: {
@@ -119,7 +139,7 @@ function Warehouse7EnergyPowerChart({
           ticks: {
             color: isDark ? "#94a3b8" : "#47729f",
             font: { size: 10, weight: 600 },
-            maxTicksLimit: 7,
+            maxTicksLimit: fillHeight ? 16 : 7,
             maxRotation: 0
           }
         },
@@ -143,12 +163,14 @@ function Warehouse7EnergyPowerChart({
         }
       }
     }),
-    [isDark, points, language]
+    [isDark, points, language, fillHeight]
   );
+
+  const heightCls = fillHeight ? "flex-1 min-h-[340px]" : "h-[195px]";
 
   if (loading && validCount === 0) {
     return (
-      <div className="h-[195px] flex items-center justify-center text-xs font-bold text-[#47729f] dark:text-slate-400 animate-pulse">
+      <div className={`${heightCls} flex items-center justify-center text-xs font-bold text-[#47729f] dark:text-slate-400 animate-pulse`}>
         {language === "en" ? "Loading PM226 power data..." : "Memuat data daya PM226..."}
       </div>
     );
@@ -156,7 +178,7 @@ function Warehouse7EnergyPowerChart({
 
   if (validCount === 0) {
     return (
-      <div className="h-[195px] rounded-lg border border-dashed border-[#acd3ff] dark:border-slate-800 flex flex-col items-center justify-center text-center p-4">
+      <div className={`${heightCls} rounded-lg border border-dashed border-[#acd3ff] dark:border-slate-800 flex flex-col items-center justify-center text-center p-4`}>
         <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
           {language === "en" ? "No PM226 active power records" : "Belum ada data daya PM226 pada periode ini"}
         </div>
@@ -170,12 +192,19 @@ function Warehouse7EnergyPowerChart({
   }
 
   return (
-    <div className="relative w-full h-[195px]">
-      <Line
-        key={`wh7-energy-kw-${isDark ? "d" : "l"}-${points.length}`}
-        data={chartData}
-        options={options}
-      />
+    <div className={`flex flex-col ${fillHeight ? "flex-1 min-h-0" : ""}`}>
+      <div className={`relative w-full ${heightCls}`}>
+        <Line
+          key={`wh7-energy-kw-${fillHeight ? "z" : "c"}-${isDark ? "d" : "l"}-${chartKey}-${points.length}`}
+          data={chartData}
+          options={options}
+        />
+      </div>
+      {coverageNote && (
+        <div className="mt-1.5 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400 truncate">
+          {coverageNote}
+        </div>
+      )}
     </div>
   );
 }
