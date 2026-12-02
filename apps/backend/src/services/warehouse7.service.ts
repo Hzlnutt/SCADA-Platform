@@ -1169,6 +1169,16 @@ export async function getWarehouse7Trend(params: {
     } else if (params.start && params.end) {
       let syncedAny = 0;
       const within30Days = syncedNow.getTime() - startMs <= 31 * 24 * 3600 * 1000;
+      const todayWib = getWibDateTime(syncedNow).dateStr;
+      if (params.start === todayWib && params.end === todayWib) {
+        const ageDayMs = Date.now() - (lastChartSyncAtByRange.get("1_day") || 0);
+        if (dbRes.rows.length < 4) {
+          syncedAny += await syncOperatorChartToDb(cfg, "1_day");
+          if (syncedAny > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
+        } else if (ageDayMs > 120_000) {
+          syncOperatorChartToDb(cfg, "1_day").catch(() => {});
+        }
+      }
       if (within30Days && dbRes.rows.length < expectedMinRows) {
         syncedAny += await syncOperatorChartToDb(cfg, "1_month");
         if (syncedAny > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);

@@ -23,11 +23,22 @@ const SIMPLE_LINE_COLORS = [
   "#ec4899"  // Pink
 ];
 
-function formatHourOnly(ts: string, fallbackLabel: string): string {
-  const m = /[T ](\d{2}:\d{2})/.exec(ts);
-  if (m) return m[1];
-  const l = /(\d{2}:\d{2})/.exec(fallbackLabel);
-  return l ? l[1] : fallbackLabel;
+const FIXED_24H_LABELS = [
+  "00:00", "01:00", "02:00", "03:00", "04:00", "05:00",
+  "06:00", "07:00", "08:00", "09:00", "10:00", "11:00",
+  "12:00", "13:00", "14:00", "15:00", "16:00", "17:00",
+  "18:00", "19:00", "20:00", "21:00", "22:00", "23:00",
+  "23:59"
+];
+
+function extractSlotIndex(ts: string): number | null {
+  const m = /[T ](\d{2}):(\d{2})/.exec(ts);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || h < 0 || h > 23) return null;
+  if (h === 23 && Number.isFinite(min) && min >= 50) return 24;
+  return h;
 }
 
 function Warehouse7SimpleTrendChart({
@@ -38,12 +49,6 @@ function Warehouse7SimpleTrendChart({
   maxTemp,
   language
 }: Warehouse7SimpleTrendChartProps) {
-  const timestamps = trend?.timestamps || [];
-  const labels = useMemo(
-    () => timestamps.map((t) => formatHourOnly(t.ts, t.label)),
-    [timestamps]
-  );
-
   const visibleDevices = useMemo(() => {
     const list = trend?.devices || [];
     if (selectedDeviceId) {
@@ -53,14 +58,21 @@ function Warehouse7SimpleTrendChart({
     return list;
   }, [trend?.devices, selectedDeviceId]);
 
-  const { chartData, yMin, yMax } = useMemo(() => {
+  const { chartData, yMin, yMax, hasAnyData } = useMemo(() => {
     let minVal = minTemp;
     let maxVal = maxTemp;
+    let totalValidPoints = 0;
 
     const datasets = visibleDevices.map((dev, idx) => {
-      const pointMap = new Map<string, number>();
+      const slotValues: Array<number | null> = Array.from({ length: FIXED_24H_LABELS.length }, () => null);
+      let devicePoints = 0;
+
       for (const pt of dev.points) {
-        pointMap.set(pt.ts, pt.suhu);
+        const slotIdx = extractSlotIndex(pt.ts);
+        if (slotIdx === null || !Number.isFinite(pt.suhu)) continue;
+        slotValues[slotIdx] = pt.suhu;
+        devicePoints += 1;
+        totalValidPoints += 1;
         if (pt.suhu < minVal) minVal = pt.suhu;
         if (pt.suhu > maxVal) maxVal = pt.suhu;
       }
@@ -71,11 +83,11 @@ function Warehouse7SimpleTrendChart({
 
       return {
         label: shortName,
-        data: timestamps.map((t) => (pointMap.has(t.ts) ? pointMap.get(t.ts)! : null)),
+        data: slotValues,
         borderColor: color,
         backgroundColor: color,
         borderWidth: 2.2,
-        pointRadius: 0,
+        pointRadius: devicePoints === 1 ? 4 : 0,
         pointHoverRadius: 4.5,
         pointHoverBackgroundColor: color,
         pointHoverBorderColor: isDark ? "#0f172a" : "#ffffff",
@@ -90,11 +102,12 @@ function Warehouse7SimpleTrendChart({
     const computedMax = Math.ceil(Math.max(maxVal, maxTemp) + 2);
 
     return {
-      chartData: { labels, datasets },
+      chartData: { labels: FIXED_24H_LABELS, datasets },
       yMin: computedMin,
-      yMax: computedMax
+      yMax: computedMax,
+      hasAnyData: totalValidPoints > 0
     };
-  }, [visibleDevices, timestamps, labels, minTemp, maxTemp, isDark]);
+  }, [visibleDevices, minTemp, maxTemp, isDark]);
 
   // Lightweight canvas plugin drawing dashed Upper & Lower SOP Limit Lines with crisp badge labels
   const thresholdPlugin = useMemo<Plugin<"line">>(
@@ -200,8 +213,22 @@ function Warehouse7SimpleTrendChart({
           ticks: {
             color: isDark ? "#94a3b8" : "#47729f",
             font: { size: 10, weight: 600 },
-            maxTicksLimit: 10,
-            maxRotation: 0
+            autoSkip: false,
+            maxRotation: 0,
+            callback: (_val, index) => {
+              if (
+                index === 0 ||
+                index === 4 ||
+                index === 8 ||
+                index === 12 ||
+                index === 16 ||
+                index === 20 ||
+                index === 24
+              ) {
+                return FIXED_24H_LABELS[index];
+              }
+              return "";
+            }
           }
         },
         y: {
@@ -240,12 +267,12 @@ function Warehouse7SimpleTrendChart({
           </span>
           <div className="min-w-0">
             <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-              {language === "en" ? "Temperature Trend (Last 24 Hours)" : "Tren Temperatur (24 Jam Terakhir)"}
+              {language === "en" ? "Today's Temperature Trend (00:00 – 23:59)" : "Tren Temperatur Hari Ini (00:00 – 23:59)"}
             </h3>
             <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 truncate">
               {language === "en"
-                ? "Quick 24h overview — open Trend Analysis for full interactive chart"
-                : "Ringkasan 24 jam — buka Analisis Tren untuk grafik detail lengkap"}
+                ? "Fixed 24-hour axis (00:00–23:59 WIB) — open Trend Analysis for full historical view"
+                : "Rentang tetap 24 jam (00:00–23:59 WIB) — buka Analisis Tren untuk grafik historis lengkap"}
             </p>
           </div>
         </div>
@@ -261,7 +288,7 @@ function Warehouse7SimpleTrendChart({
 
       {/* Chart Body */}
       <div className="p-4 flex-1 flex flex-col justify-center">
-        {timestamps.length > 0 && visibleDevices.length > 0 ? (
+        {hasAnyData && visibleDevices.length > 0 ? (
           <div className="relative w-full h-[225px] sm:h-[245px]">
             <Line
               key={`wh7-simple-trend-${isDark ? "d" : "l"}-${minTemp}-${maxTemp}-${selectedDeviceId || "all"}`}

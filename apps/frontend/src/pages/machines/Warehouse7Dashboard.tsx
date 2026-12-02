@@ -10,6 +10,12 @@ import Warehouse7FloorPlan from "../../components/warehouse/Warehouse7FloorPlan"
 import Warehouse7SimpleTrendChart from "../../components/warehouse/Warehouse7SimpleTrendChart";
 import Warehouse7AlarmToast, { type Warehouse7AlarmToastData } from "../../components/warehouse/Warehouse7AlarmToast";
 import {
+  PltsWeatherSvgIcon,
+  getPltsWeatherMeta,
+  type PltsWeatherKey,
+  type PltsWeatherPayload
+} from "../../components/electricity/pltsWeatherChart";
+import {
   requestWarehouseNotificationPermission,
   setWarehouseAlarmMuted,
   triggerWarehouseAlarmAudio,
@@ -142,6 +148,7 @@ export default function Warehouse7Dashboard() {
   const [overview, setOverview] = useState<Wh7OverviewResponse | null>(null);
   const [trend24h, setTrend24h] = useState<Warehouse7TrendPayload | null>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [pltsWeather, setPltsWeather] = useState<PltsWeatherPayload | null>(null);
 
   // PM226 (F2 WH-7) Real-time Power & Energy states
   const [pm226Live, setPm226Live] = useState<Pm226LiveState>({
@@ -253,12 +260,31 @@ export default function Warehouse7Dashboard() {
 
   const fetchTrend24h = useCallback(async () => {
     try {
+      const todayStr = getTodayDateStr();
       const res = await getJson<{ success: boolean; data: Warehouse7TrendPayload }>(
-        "/warehouse/wh7/trend?filter=1d&deviceMode=all"
+        `/warehouse/wh7/trend?filter=custom&start=${encodeURIComponent(todayStr)}&end=${encodeURIComponent(todayStr)}&deviceMode=all`
       );
       if (res?.data) setTrend24h(res.data);
     } catch {
       // zero dummy fallback
+    }
+  }, []);
+
+  // Live factory outdoor weather & temperature from the same Weather API used by PV/PLTS chart
+  const fetchLiveWeather = useCallback(async () => {
+    try {
+      const todayStr = getTodayDateStr();
+      const qs = new URLSearchParams({
+        date: todayStr,
+        from: todayStr,
+        to: todayStr
+      });
+      const res = await getJson<{ data?: PltsWeatherPayload }>(`/analytics/solar/weather?${qs.toString()}`);
+      if (res?.data) {
+        setPltsWeather(res.data);
+      }
+    } catch {
+      // Non-fatal weather refresh error
     }
   }, []);
 
@@ -434,6 +460,16 @@ export default function Warehouse7Dashboard() {
   }, [fetchWh7Energy]);
 
   useEffect(() => {
+    fetchLiveWeather();
+    const iv = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        fetchLiveWeather();
+      }
+    }, 60000);
+    return () => clearInterval(iv);
+  }, [fetchLiveWeather]);
+
+  useEffect(() => {
     if (!alarmEnabled || !overview?.activeAlarms || overview.activeAlarms.length === 0) return;
     triggerWarehouseAlarmAudio(overview.activeAlarms, language).then((res) => {
       if (res.played && res.message) {
@@ -527,6 +563,48 @@ export default function Warehouse7Dashboard() {
     if (counts.warning > 0 || counts.offline > 0 || pm226Live.status === false) return "warning";
     return "normal";
   }, [activeAlarms.length, counts.critical, counts.warning, counts.offline, pm226Live.status]);
+
+  // Live Outdoor Weather badge derived strictly from /analytics/solar/weather (PLTS Weather API)
+  const liveWeatherDisplay = useMemo<{
+    weatherKey: PltsWeatherKey;
+    label: string;
+    temperatureC: number | null;
+    tooltip: string;
+  } | null>(() => {
+    if (!pltsWeather) return null;
+    const locName = pltsWeather.location?.name || "Sidomukti, Pandaan";
+    if (pltsWeather.current) {
+      const cur = pltsWeather.current;
+      const parts: string[] = [
+        `${language === "en" ? "Outdoor Weather" : "Cuaca Luar"} (${locName}): ${cur.label}`
+      ];
+      if (cur.temperatureC !== null) parts.push(`${language === "en" ? "Temp" : "Suhu"} ${formatNumId(cur.temperatureC, 1)}°C`);
+      if (cur.humidityPct !== null) parts.push(`RH ${Math.round(cur.humidityPct)}%`);
+      if (cur.cloudPct !== null) parts.push(`${language === "en" ? "Cloud" : "Awan"} ${Math.round(cur.cloudPct)}%`);
+      if (cur.windSpeedKmh !== null) parts.push(`${language === "en" ? "Wind" : "Angin"} ${formatNumId(cur.windSpeedKmh, 1)} km/j`);
+      return {
+        weatherKey: cur.weatherKey,
+        label: cur.label,
+        temperatureC: cur.temperatureC,
+        tooltip: parts.join(" • ")
+      };
+    }
+    const wibHour = Number(
+      new Date().toLocaleString("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", hour12: false })
+    );
+    const hrPt = Number.isFinite(wibHour) ? pltsWeather.hourly?.[wibHour] : null;
+    if (hrPt) {
+      return {
+        weatherKey: hrPt.dominantWeatherKey,
+        label: hrPt.dominantLabel,
+        temperatureC: hrPt.avgTempC,
+        tooltip: `${language === "en" ? "Outdoor Weather" : "Cuaca Luar"} (${locName}): ${hrPt.dominantLabel}${
+          hrPt.avgTempC !== null ? ` • ${formatNumId(hrPt.avgTempC, 1)}°C` : ""
+        }`
+      };
+    }
+    return null;
+  }, [pltsWeather, language]);
 
   // 6 AHU Units state (ready for direct PLC API mapping when connected)
   const ahuUnits = useMemo<Wh7AhuUnitCardData[]>(() => DEFAULT_WH7_AHU_UNITS, []);
@@ -637,6 +715,25 @@ export default function Warehouse7Dashboard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Live Outdoor Weather & Ambient Temperature from PV/PLTS Weather API */}
+            {liveWeatherDisplay && (() => {
+              const meta = getPltsWeatherMeta(liveWeatherDisplay.weatherKey);
+              return (
+                <div
+                  title={liveWeatherDisplay.tooltip}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold shadow-xs ${meta.pillClass}`}
+                >
+                  <PltsWeatherSvgIcon weatherKey={liveWeatherDisplay.weatherKey} className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">{liveWeatherDisplay.label}</span>
+                  {liveWeatherDisplay.temperatureC !== null && (
+                    <span className="font-mono font-extrabold text-[13px]">
+                      {formatNumId(liveWeatherDisplay.temperatureC, 1)} °C
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
+
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${
                 overview?.connected
@@ -829,7 +926,7 @@ export default function Warehouse7Dashboard() {
             {compliancePct !== null ? `${formatNumId(compliancePct, 2)} %` : "— %"}
           </div>
           <div className="mt-2.5 text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
-            {language === "en" ? "Last 24 Hours (SOP)" : "24 Jam Terakhir (SOP)"}
+            {language === "en" ? "Today 00:00–23:59 (SOP)" : "Hari Ini 00:00–23:59 (SOP)"}
           </div>
         </div>
       </div>
