@@ -688,8 +688,8 @@ export default function Warehouse7Dashboard() {
         </div>
       )}
 
-      {/* ═══════════ ROW 1: 5 SYMMETRICAL EXECUTIVE KPI CARDS ═══════════ */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5 items-stretch">
+      {/* ═══════════ ROW 1: 4 SYMMETRICAL EXECUTIVE KPI CARDS ═══════════ */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-stretch">
         {/* KPI 1: Temperatur Rata-rata */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
           <div className="flex items-center justify-between gap-2">
@@ -702,7 +702,7 @@ export default function Warehouse7Dashboard() {
               </svg>
             </span>
           </div>
-          <div className="mt-2.5 text-2xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-none">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-none">
             {roomTempStats.avg !== null ? `${formatNumId(roomTempStats.avg, 1)} °C` : "— °C"}
           </div>
           <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
@@ -754,7 +754,7 @@ export default function Warehouse7Dashboard() {
             </span>
           </div>
           <div
-            className={`mt-2.5 text-xl font-extrabold font-mono leading-none ${
+            className={`mt-2.5 text-2xl sm:text-[26px] font-extrabold font-mono leading-none ${
               hvacState === "running"
                 ? "text-emerald-600 dark:text-emerald-400"
                 : hvacState === "offline"
@@ -769,11 +769,11 @@ export default function Warehouse7Dashboard() {
           </div>
         </div>
 
-        {/* KPI 4: Konsumsi Energi Hari Ini (PM226) */}
+        {/* KPI 3: kW Realtime (PM226 Live Active Power) */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-              {language === "en" ? "Today's Energy" : "Energi Hari Ini"}
+              {language === "en" ? "Realtime Power (kW)" : "kW Realtime"}
             </span>
             <span className="w-7 h-7 rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
@@ -781,39 +781,29 @@ export default function Warehouse7Dashboard() {
               </svg>
             </span>
           </div>
-          <div className="mt-2.5 text-2xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-none">
-            {todayKwh !== null ? `${formatNumId(todayKwh, 1)} kWh` : "— kWh"}
+          <div className="mt-2.5 leading-none">
+            {pm226Live.status === false ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/15 border border-rose-500/30 text-sm font-mono font-extrabold text-rose-600 dark:text-rose-400">
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                PM OFF / MATI
+              </span>
+            ) : (
+              <span className="text-2xl sm:text-[26px] font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
+                {pm226Live.activePowerKw !== null ? `${formatNumId(pm226Live.activePowerKw, 1)} kW` : "— kW"}
+              </span>
+            )}
           </div>
-          <div className="mt-2.5 text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
-            {todayCostRp !== null
-              ? `${language === "en" ? "Est. Cost" : "Est. Biaya"}: ${formatCurrencyRp(todayCostRp)}`
-              : "PM226 (F2 WH-7)"}
-          </div>
-        </div>
-
-        {/* KPI 5: Jam Operasi HVAC (API Belum Tersedia) */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-              {language === "en" ? "HVAC Run Hours" : "Jam Operasi HVAC"}
-            </span>
-            <span className="w-7 h-7 rounded-lg bg-[#1f6fb5]/10 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </span>
-          </div>
-          <div className="mt-2.5">
-            <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-extrabold bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-              {apiUnavailableLabel}
-            </span>
-          </div>
-          <div className="mt-2.5 text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
-            {language === "en" ? "AHU Runtime Counter" : "Akumulasi Runtime AHU"}
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] font-bold text-[#47729f] dark:text-slate-400">
+            <span className="truncate">PM226 (F2 WH-7)</span>
+            {pm226Live.status !== false && pm226Live.powerFactor !== null && (
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#e8f3ff] dark:bg-sky-950/50 text-[#1f6fb5] dark:text-sky-300 shrink-0">
+                PF {pm226Live.powerFactor.toFixed(3)}
+              </span>
+            )}
           </div>
         </div>
 
-        {/* KPI 6: Kepatuhan Temperatur */}
+        {/* KPI 4: Kepatuhan Temperatur */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-4 shadow-sm flex flex-col justify-between h-full transition hover:border-[#1f6fb5] dark:hover:border-sky-500">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
@@ -826,7 +816,7 @@ export default function Warehouse7Dashboard() {
             </span>
           </div>
           <div
-            className={`mt-2.5 text-2xl font-extrabold font-mono leading-none ${
+            className={`mt-2.5 text-2xl sm:text-[26px] font-extrabold font-mono leading-none ${
               compliancePct === null
                 ? "text-slate-400"
                 : compliancePct >= 95
@@ -883,123 +873,146 @@ export default function Warehouse7Dashboard() {
               </div>
 
               <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-                {/* Responsive Data Table */}
-                <div className="overflow-x-auto scrollbar-thin">
-                  <table className="w-full min-w-[270px] text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10px] font-extrabold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-                        <th className="py-2 pr-2">{language === "en" ? "Sensor / Zone" : "Sensor / Zona"}</th>
-                        <th className="py-2 px-1.5 text-right">{language === "en" ? "Temp (°C)" : "Suhu (°C)"}</th>
-                        <th className="py-2 px-1.5 text-right">RH (%)</th>
-                        <th className="py-2 pl-1.5 text-right">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {devices.length > 0 ? (
-                        devices.map((dev) => {
-                          const isSel = selectedDeviceId === dev.deviceId;
-                          const dotColor =
-                            dev.status === "critical"
-                              ? "bg-rose-500"
-                              : dev.status === "warning"
-                              ? "bg-amber-500"
-                              : dev.status === "normal"
-                              ? "bg-emerald-500"
-                              : "bg-slate-400";
-                          const badgeCls =
-                            dev.status === "critical"
-                              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                              : dev.status === "warning"
-                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                              : dev.status === "normal"
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400";
-                          const statusTxt =
-                            dev.status === "critical"
-                              ? language === "en"
-                                ? "Critical"
-                                : "Kritis"
-                              : dev.status === "warning"
-                              ? language === "en"
-                                ? "Warning"
-                                : "Waspada"
-                              : dev.status === "normal"
-                              ? "Normal"
-                              : "Offline";
+                {/* Expanded Sensor Value Cards Filling Vertical Space Cleanly */}
+                <div
+                  className={`flex-1 flex flex-col gap-2.5 ${
+                    devices.length > 4 ? "max-h-[300px] overflow-y-auto scrollbar-thin pr-0.5" : ""
+                  }`}
+                >
+                  {devices.length > 0 ? (
+                    devices.map((dev) => {
+                      const isSel = selectedDeviceId === dev.deviceId;
+                      const dotColor =
+                        dev.status === "critical"
+                          ? "bg-rose-500"
+                          : dev.status === "warning"
+                          ? "bg-amber-500"
+                          : dev.status === "normal"
+                          ? "bg-emerald-500"
+                          : "bg-slate-400";
+                      const accentBar =
+                        dev.status === "critical"
+                          ? "border-l-4 border-l-rose-500"
+                          : dev.status === "warning"
+                          ? "border-l-4 border-l-amber-500"
+                          : dev.status === "normal"
+                          ? "border-l-4 border-l-emerald-500"
+                          : "border-l-4 border-l-slate-400";
+                      const badgeCls =
+                        dev.status === "critical"
+                          ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25"
+                          : dev.status === "warning"
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25"
+                          : dev.status === "normal"
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300/60 dark:border-slate-700";
+                      const statusTxt =
+                        dev.status === "critical"
+                          ? language === "en"
+                            ? "CRITICAL"
+                            : "KRITIS"
+                          : dev.status === "warning"
+                          ? language === "en"
+                            ? "WARNING"
+                            : "WASPADA"
+                          : dev.status === "normal"
+                          ? "NORMAL"
+                          : "OFFLINE";
 
-                          return (
-                            <tr
-                              key={dev.deviceId}
-                              onClick={() =>
-                                setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId))
-                              }
-                              className={`cursor-pointer transition-colors ${
-                                isSel
-                                  ? "bg-[#e8f3ff] dark:bg-sky-950/40"
-                                  : "hover:bg-[#f4f9ff] dark:hover:bg-slate-900/60"
-                              }`}
-                            >
-                              <td className="py-2.5 pr-2">
-                                <div className="flex items-center gap-1.5">
-                                  <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
-                                  <div className="min-w-0">
-                                    <div className="font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-                                      {dev.shortLocation}
-                                    </div>
-                                    <div className="text-[10px] font-semibold text-[#47729f] dark:text-slate-400 truncate">
-                                      {dev.sensorTag ? `${dev.sensorTag} • #${dev.deviceId}` : `#${dev.deviceId}`}
-                                    </div>
-                                  </div>
+                      return (
+                        <div
+                          key={dev.deviceId}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setSelectedDeviceId((prev) => (prev === dev.deviceId ? null : dev.deviceId));
+                            }
+                          }}
+                          className={`flex-1 flex flex-col justify-between rounded-xl border p-3.5 cursor-pointer transition-all ${accentBar} ${
+                            isSel
+                              ? "bg-[#e8f3ff] dark:bg-sky-950/45 border-[#1f6fb5] dark:border-sky-400 ring-1 ring-[#1f6fb5]/30"
+                              : "bg-[#f4f9ff] dark:bg-slate-900/80 border-[#acd3ff]/70 dark:border-slate-800 hover:border-[#1f6fb5] dark:hover:border-sky-500"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dotColor}`} />
+                              <div className="min-w-0">
+                                <div className="text-sm font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight truncate">
+                                  {dev.shortLocation}
                                 </div>
-                              </td>
-                              <td className="py-2.5 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                                {dev.suhu !== null ? formatNumId(dev.suhu, 1) : "—"}
-                              </td>
-                              <td className="py-2.5 px-1.5 text-right font-mono font-bold text-[#47729f] dark:text-slate-300 whitespace-nowrap">
-                                {dev.humi !== null ? formatNumId(dev.humi, 1) : "—"}
-                              </td>
-                              <td className="py-2.5 pl-1.5 text-right whitespace-nowrap">
-                                <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-extrabold ${badgeCls}`}>
-                                  {statusTxt}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      ) : (
-                        <tr>
-                          <td colSpan={4} className="py-8 text-center text-xs text-[#47729f] dark:text-slate-400">
-                            {language === "en" ? "No sensor data received" : "Belum ada data sensor masuk"}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
+                                <div className="text-[11px] font-semibold text-[#47729f] dark:text-slate-400 truncate mt-0.5">
+                                  {dev.sensorTag ? `${dev.sensorTag} • #${dev.deviceId}` : `#${dev.deviceId}`}
+                                </div>
+                              </div>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide shrink-0 ${badgeCls}`}>
+                              {statusTxt}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 flex items-end justify-between gap-2">
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                                {language === "en" ? "Temperature" : "Temperatur"}
+                              </div>
+                              <div
+                                className={`text-2xl sm:text-3xl font-extrabold font-mono leading-none mt-1 ${
+                                  dev.status === "critical"
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-[#002b5c] dark:text-slate-100"
+                                }`}
+                              >
+                                {dev.suhu !== null ? `${formatNumId(dev.suhu, 1)} °C` : "— °C"}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                                RH
+                              </div>
+                              <div className="text-base sm:text-lg font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 leading-none mt-1">
+                                {dev.humi !== null ? `${formatNumId(dev.humi, 1)} %` : "— %"}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="flex-1 rounded-xl border border-dashed border-[#acd3ff] dark:border-slate-800 flex items-center justify-center p-6 text-center text-xs font-semibold text-[#47729f] dark:text-slate-400">
+                      {language === "en" ? "No sensor data received" : "Belum ada data sensor masuk"}
+                    </div>
+                  )}
                 </div>
 
                 {/* Bottom Summary Strip: Rata-rata | Maksimum | Minimum */}
-                <div className="mt-auto pt-3 border-t border-[#acd3ff]/50 dark:border-slate-800 grid grid-cols-3 gap-2 text-center">
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
-                    <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                <div className="pt-3 border-t border-[#acd3ff]/50 dark:border-slate-800 grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/60 dark:border-slate-800 py-2.5 px-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
                       {language === "en" ? "Average" : "Rata-rata"}
                     </div>
-                    <div className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100 mt-0.5">
+                    <div className="text-base font-extrabold font-mono text-[#002b5c] dark:text-slate-100 mt-0.5">
                       {roomTempStats.avg !== null ? `${formatNumId(roomTempStats.avg, 1)} °C` : "—"}
                     </div>
                   </div>
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
-                    <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                  <div className="rounded-xl bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/60 dark:border-slate-800 py-2.5 px-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
                       {language === "en" ? "Maximum" : "Maksimum"}
                     </div>
-                    <div className="text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400 mt-0.5">
+                    <div className="text-base font-extrabold font-mono text-rose-600 dark:text-rose-400 mt-0.5">
                       {roomTempStats.max !== null ? `${formatNumId(roomTempStats.max, 1)} °C` : "—"}
                     </div>
                   </div>
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/50 dark:border-slate-800 py-2 px-1.5">
-                    <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                  <div className="rounded-xl bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/60 dark:border-slate-800 py-2.5 px-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
                       {language === "en" ? "Minimum" : "Minimum"}
                     </div>
-                    <div className="text-sm font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 mt-0.5">
+                    <div className="text-base font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 mt-0.5">
                       {roomTempStats.min !== null ? `${formatNumId(roomTempStats.min, 1)} °C` : "—"}
                     </div>
                   </div>
@@ -1040,68 +1053,66 @@ export default function Warehouse7Dashboard() {
                 </span>
               </div>
 
-              <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
-                <div className="space-y-2.5">
-                  {/* Row 1: Daya Aktif (kW) */}
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                      {language === "en" ? "Active Power" : "Daya Aktif (kW)"}
+              <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+                {/* Row 1: Daya Aktif (kW) */}
+                <div className="flex-1 rounded-xl bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/70 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                    {language === "en" ? "Active Power" : "Daya Aktif (kW)"}
+                  </span>
+                  {pm226Live.status === false ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-mono font-extrabold">
+                      <span className="w-2 h-2 rounded-full bg-rose-500" />
+                      PM OFF / MATI
                     </span>
-                    {pm226Live.status === false ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-mono font-extrabold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                        PM OFF / MATI
-                      </span>
-                    ) : (
-                      <span className="text-sm font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
-                        {pm226Live.activePowerKw !== null ? `${formatNumId(pm226Live.activePowerKw, 1)} kW` : "— kW"}
-                      </span>
-                    )}
-                  </div>
+                  ) : (
+                    <span className="text-base sm:text-lg font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
+                      {pm226Live.activePowerKw !== null ? `${formatNumId(pm226Live.activePowerKw, 1)} kW` : "— kW"}
+                    </span>
+                  )}
+                </div>
 
-                  {/* Row 2: Energi Hari Ini */}
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                      {language === "en" ? "Today's Energy" : "Energi Hari Ini"}
-                    </span>
-                    <span className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
-                      {todayKwh !== null ? `${formatNumId(todayKwh, 1)} kWh` : "— kWh"}
-                    </span>
-                  </div>
+                {/* Row 2: Energi Hari Ini */}
+                <div className="flex-1 rounded-xl bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/70 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                    {language === "en" ? "Today's Energy" : "Energi Hari Ini"}
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
+                    {todayKwh !== null ? `${formatNumId(todayKwh, 1)} kWh` : "— kWh"}
+                  </span>
+                </div>
 
-                  {/* Row 3: Energi Bulan Ini */}
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                      {language === "en" ? "Monthly Energy" : "Energi Bulan Ini"}
-                    </span>
-                    <span className="text-sm font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                      {monthKwh !== null ? `${formatNumId(monthKwh, 1)} kWh` : "— kWh"}
-                    </span>
-                  </div>
+                {/* Row 3: Energi Bulan Ini */}
+                <div className="flex-1 rounded-xl bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/70 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                    {language === "en" ? "Monthly Energy" : "Energi Bulan Ini"}
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                    {monthKwh !== null ? `${formatNumId(monthKwh, 1)} kWh` : "— kWh"}
+                  </span>
+                </div>
 
-                  {/* Row 4: Faktor Daya (PF) */}
-                  <div className="rounded-lg bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/60 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                      {language === "en" ? "Power Factor (PF)" : "Faktor Daya (PF)"}
+                {/* Row 4: Faktor Daya (PF) */}
+                <div className="flex-1 rounded-xl bg-[#f4f9ff] dark:bg-slate-900/80 border border-[#acd3ff]/70 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                    {language === "en" ? "Power Factor (PF)" : "Faktor Daya (PF)"}
+                  </span>
+                  {pm226Live.status === false ? (
+                    <span className="text-sm font-mono font-extrabold text-rose-500">OFF</span>
+                  ) : (
+                    <span className="text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
+                      {pm226Live.powerFactor !== null ? pm226Live.powerFactor.toFixed(3) : "—"}
                     </span>
-                    {pm226Live.status === false ? (
-                      <span className="text-xs font-mono font-extrabold text-rose-500">OFF</span>
-                    ) : (
-                      <span className="text-sm font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
-                        {pm226Live.powerFactor !== null ? pm226Live.powerFactor.toFixed(3) : "—"}
-                      </span>
-                    )}
-                  </div>
+                  )}
+                </div>
 
-                  {/* Row 5: Biaya Energi Hari Ini */}
-                  <div className="rounded-lg bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/25 px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                      {language === "en" ? "Today's Est. Cost" : "Biaya Energi Hari Ini"}
-                    </span>
-                    <span className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
-                      {todayCostRp !== null ? formatCurrencyRp(todayCostRp) : "—"}
-                    </span>
-                  </div>
+                {/* Row 5: Biaya Energi Hari Ini */}
+                <div className="flex-1 rounded-xl bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    {language === "en" ? "Today's Est. Cost" : "Biaya Energi Hari Ini"}
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
+                    {todayCostRp !== null ? formatCurrencyRp(todayCostRp) : "—"}
+                  </span>
                 </div>
               </div>
             </div>

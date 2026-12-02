@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 export interface FloorPlanSensorDevice {
   deviceId: string;
@@ -25,34 +25,6 @@ interface Warehouse7FloorPlanProps {
   maxTemp: number;
   language: "id" | "en";
 }
-
-interface ReferencePoint {
-  num: number;
-  x: number;
-  y: number;
-  zone: string;
-}
-
-/**
- * 14 Reference / Temperature Mapping Points faithfully positioned
- * according to the Warehouse 7 (WH-7) architectural floor plan.
- */
-const WH7_REFERENCE_POINTS: ReferencePoint[] = [
-  { num: 1, x: 744, y: 120, zone: "Rak Atas — Timur Utara" },
-  { num: 2, x: 744, y: 150, zone: "Rak Atas — Timur Selatan" },
-  { num: 3, x: 706, y: 135, zone: "Rak Atas — Sisi Timur Dalam" },
-  { num: 4, x: 618, y: 112, zone: "Rak Atas — Tengah Timur" },
-  { num: 5, x: 465, y: 184, zone: "Lorong Tengah — Jalur Ducting" },
-  { num: 6, x: 88, y: 116, zone: "Rak Atas — Sudut Barat Laut" },
-  { num: 7, x: 834, y: 206, zone: "Rak Tengah — Timur Utara" },
-  { num: 8, x: 834, y: 238, zone: "Rak Tengah — Timur Selatan" },
-  { num: 9, x: 786, y: 206, zone: "Rak Tengah — Timur Dalam Utara" },
-  { num: 10, x: 786, y: 238, zone: "Rak Tengah — Timur Dalam Selatan" },
-  { num: 11, x: 830, y: 304, zone: "Rak Bawah — Sudut Tenggara" },
-  { num: 12, x: 652, y: 294, zone: "Rak Bawah — Tengah Timur" },
-  { num: 13, x: 480, y: 294, zone: "Rak Bawah — Tengah" },
-  { num: 14, x: 88, y: 306, zone: "Rak Bawah — Sudut Barat Daya" }
-];
 
 function parseRowAndRack(dev: FloorPlanSensorDevice): {
   rowKey: string;
@@ -176,8 +148,6 @@ export default function Warehouse7FloorPlan({
   maxTemp,
   language
 }: Warehouse7FloorPlanProps) {
-  const [hoveredRef, setHoveredRef] = useState<ReferencePoint | null>(null);
-
   const sensorPins = useMemo(() => computeSensorPositions(devices), [devices]);
 
   // Palette tuned to Widatra EMS Light & Dark themes
@@ -310,8 +280,8 @@ export default function Warehouse7FloorPlan({
             </h3>
             <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 truncate">
               {language === "en"
-                ? "6 AHU Units (8,000 CFM · ESP 200 Pa) • 14 Reference Points • Live Sensor Mapping"
-                : "6 Unit AHU (8.000 CFM · ESP 200 Pa) • 14 Titik Acuan • Pemetaan Sensor Real-Time"}
+                ? "6 AHU Units (8,000 CFM · ESP 200 Pa) • Live Sensor Mapping"
+                : "6 Unit AHU (8.000 CFM · ESP 200 Pa) • Pemetaan Sensor Real-Time"}
             </p>
           </div>
         </div>
@@ -321,10 +291,6 @@ export default function Warehouse7FloorPlan({
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             {language === "en" ? "Live Sensor" : "Sensor Aktif"} ({devices.length})
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">
-            <span className="w-2 h-2 rounded-full border border-rose-500 bg-rose-500/25" />
-            {language === "en" ? "14 Ref. Points" : "14 Titik Acuan"}
           </span>
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#1f6fb5]/10 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60">
             <span className="w-2 h-2 rounded-sm" style={{ backgroundColor: ahuDotColor }} />
@@ -656,38 +622,6 @@ export default function Warehouse7FloorPlan({
                 WAREHOUSE 7 (WH-7) — FINISHED GOODS • SOP {minTemp}–{maxTemp} °C
               </text>
 
-              {/* ═══════════ 14 REFERENCE MAPPING POINTS (PER IMAGE 3) ═══════════ */}
-              {WH7_REFERENCE_POINTS.map((pt) => {
-                const isHovered = hoveredRef?.num === pt.num;
-                return (
-                  <g
-                    key={`ref-${pt.num}`}
-                    className="cursor-pointer"
-                    onMouseEnter={() => setHoveredRef(pt)}
-                    onMouseLeave={() => setHoveredRef(null)}
-                  >
-                    <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={isHovered ? 8.5 : 7}
-                      fill={isHovered ? "#e11d48" : palette.refFill}
-                      stroke={palette.refStroke}
-                      strokeWidth={isHovered ? "1.6" : "1.1"}
-                    />
-                    <text
-                      x={pt.x}
-                      y={pt.y + 2.6}
-                      textAnchor="middle"
-                      fontSize="7"
-                      fontWeight="800"
-                      fill={isHovered ? "#ffffff" : palette.refText}
-                    >
-                      {pt.num}
-                    </text>
-                  </g>
-                );
-              })}
-
               {/* ═══════════ AUTO-MAPPED LIVE SENSOR PINS & CALLOUT CARDS ═══════════ */}
               {sensorPins.map(({ device, pinX, pinY, cardX, cardY }) => {
                 const isSelected = selectedDeviceId === device.deviceId;
@@ -820,32 +754,6 @@ export default function Warehouse7FloorPlan({
                   </g>
                 );
               })}
-
-              {/* Hover Tooltip for 14 Reference Points */}
-              {hoveredRef && (
-                <g
-                  transform={`translate(${Math.min(770, Math.max(12, hoveredRef.x - 95))}, ${
-                    hoveredRef.y > 110 ? hoveredRef.y - 42 : hoveredRef.y + 14
-                  })`}
-                  pointerEvents="none"
-                >
-                  <rect
-                    x="0"
-                    y="0"
-                    width="195"
-                    height="30"
-                    rx="6"
-                    fill={isDark ? "#0f172a" : "#002b5c"}
-                    opacity="0.95"
-                  />
-                  <text x="9" y="13" fontSize="8" fontWeight="800" fill="#ffffff">
-                    Titik Acuan #{hoveredRef.num} (Slot Sensor)
-                  </text>
-                  <text x="9" y="24" fontSize="7" fontWeight="600" fill="#bae6fd">
-                    {hoveredRef.zone}
-                  </text>
-                </g>
-              )}
             </svg>
           </div>
         </div>
