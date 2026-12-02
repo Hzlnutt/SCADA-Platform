@@ -19,11 +19,13 @@ import {
   getEquipmentMonthlyBatchAnalyticsHandler,
   getIncomingHourlyTrendHandler,
   getElectricityLiveHandler,
+  getPowerDistributionLiveHandler,
 } from "./analytics.controller";
 
 export const analyticsRouter = Router();
 
 analyticsRouter.get("/analytics/electricity/live", getElectricityLiveHandler);
+analyticsRouter.get("/analytics/electricity/distribution-live", getPowerDistributionLiveHandler);
 analyticsRouter.get("/analytics/summary", getAnalyticsSummaryHandler);
 analyticsRouter.get("/analytics/electricity", getElectricityAnalyticsHandler);
 analyticsRouter.get("/analytics/electricity/incoming-hourly-trend", getIncomingHourlyTrendHandler);

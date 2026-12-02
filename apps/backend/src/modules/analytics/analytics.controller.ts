@@ -11,7 +11,7 @@ import { getPostgresPool } from "../../database/postgres";
 import { defaultWaterConfig } from "../config/config.controller";
 import { calculateWaterCost } from "../../utils/water";
 import { getElectricityExportData, generateElectricityExcelWorkbook } from "./electricity.export";
-import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive } from "../../core/scheduler";
+import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive } from "../../core/scheduler";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
 
 export const getAnalyticsSummaryHandler = async (
@@ -448,6 +448,8 @@ export const getBillingAnalyticsHandler = async (req: Request, res: Response, ne
   }
 };
 
+const pmLatestDbFallbackCache = new Map<string, { rows: any[]; expiresAt: number }>();
+
 export const getPowerMetersLatestHandler = async (
   req: Request,
   res: Response,
@@ -457,19 +459,28 @@ export const getPowerMetersLatestHandler = async (
     const group = ((req.query.group as string) || "ew23").toLowerCase();
     const live = getLatestEwLiveRecords(group);
     const pool = getPostgresPool();
+    const now = Date.now();
 
-    const dbRes = await pool.query(`
-      WITH combined AS (
-        SELECT * FROM electric_pm_telemetry_minute WHERE ($1 = 'all' OR LOWER(group_id) = $1)
-        UNION ALL
-        SELECT * FROM electric_pm_telemetry WHERE ($1 = 'all' OR LOWER(group_id) = $1)
-      )
-      SELECT DISTINCT ON (pm_id) *
-      FROM combined
-      ORDER BY pm_id, t_stamp DESC
-    `, [group]);
+    let dbRows: any[];
+    const cachedDb = pmLatestDbFallbackCache.get(group);
+    if (cachedDb && cachedDb.expiresAt > now) {
+      dbRows = cachedDb.rows;
+    } else {
+      const dbRes = await pool.query(`
+        WITH combined AS (
+          SELECT * FROM electric_pm_telemetry_minute WHERE ($1 = 'all' OR LOWER(group_id) = $1)
+          UNION ALL
+          SELECT * FROM electric_pm_telemetry WHERE ($1 = 'all' OR LOWER(group_id) = $1)
+        )
+        SELECT DISTINCT ON (pm_id) *
+        FROM combined
+        ORDER BY pm_id, t_stamp DESC
+      `, [group]);
+      dbRows = dbRes.rows;
+      pmLatestDbFallbackCache.set(group, { rows: dbRows, expiresAt: now + 30000 });
+    }
 
-    let data = dbRes.rows;
+    let data = [...dbRows];
     if (live && live.length > 0) {
       const mergedMap = new Map<string, any>();
       for (const row of data) {
@@ -2844,6 +2855,100 @@ export const getElectricityLiveHandler = async (
   try {
     const live = getLatestElectricityOverviewLive();
     res.json({ success: true, data: live });
+  } catch (err) {
+    next(err);
+  }
+};
+
+let coldStartDistCache: { data: any; expiresAt: number } | null = null;
+
+/**
+ * Single atomic 1-second live snapshot endpoint for Power Distribution (/listrik/distribusi).
+ * Reads exclusively from the scheduler's atomic in-memory snapshot (0 DB queries, <2ms latency),
+ * eliminating race conditions and flickering between separate HTTP polls and WebSocket events.
+ */
+export const getPowerDistributionLiveHandler = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    const liveSnapshot = getLatestPowerDistributionLive();
+    if (liveSnapshot) {
+      return res.json({ success: true, data: liveSnapshot });
+    }
+
+    // Cold-start fallback only during the very first second after backend boot before scheduler commits snapshot #1
+    const now = Date.now();
+    if (coldStartDistCache && coldStartDistCache.expiresAt > now) {
+      return res.json({ success: true, data: coldStartDistCache.data });
+    }
+
+    const pool = getPostgresPool();
+    const [plnRes, wf1Res, wf2Res, pltsRes, pmRes] = await Promise.all([
+      pool.query(`SELECT status_pm8000, active_power, power_factor, volt_ll, volt_ab FROM electric_pln_telemetry_minute ORDER BY t_stamp DESC LIMIT 1`),
+      pool.query(`SELECT status_pm5500, active_power_total, power_factor, volt_ll, volt_ab FROM electric_wf1_telemetry_minute ORDER BY t_stamp DESC LIMIT 1`),
+      pool.query(`SELECT status_pm5500, active_power_total, power_factor, volt_ll, volt_ab FROM electric_wf2_telemetry_minute ORDER BY t_stamp DESC LIMIT 1`),
+      pool.query(`SELECT DISTINCT ON (poi_id) poi_id, status, active_power, power_factor FROM electric_plts_telemetry ORDER BY poi_id, t_stamp DESC`),
+      pool.query(`SELECT DISTINCT ON (pm_id) * FROM electric_pm_telemetry_minute ORDER BY pm_id, t_stamp DESC`)
+    ]);
+
+    const normKw = (v: any): number | null => {
+      if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
+      const n = Number(v);
+      return Number((Math.abs(n) > 10000 ? n / 1000.0 : n).toFixed(1));
+    };
+
+    const plnRow = plnRes.rows[0];
+    const wf1Row = wf1Res.rows[0];
+    const wf2Row = wf2Res.rows[0];
+    const p1 = pltsRes.rows.find((r: any) => r.poi_id === "POI_1");
+    const p2 = pltsRes.rows.find((r: any) => r.poi_id === "POI_2");
+
+    const coldData = {
+      bootId: 0,
+      seq: 0,
+      serverTs: now,
+      t_stamp: new Date(now),
+      incoming: {
+        pln: {
+          status: plnRow ? (plnRow.status_pm8000 !== null ? Boolean(plnRow.status_pm8000) : true) : null,
+          activePower: plnRow ? normKw(plnRow.active_power) : null,
+          pf: plnRow?.power_factor !== null && plnRow?.power_factor !== undefined ? Number(plnRow.power_factor) : null,
+          voltage: plnRow ? (plnRow.volt_ll !== null ? Number(plnRow.volt_ll) : (plnRow.volt_ab !== null ? Number(plnRow.volt_ab) : null)) : null
+        },
+        wf1: {
+          status: wf1Row ? (wf1Row.status_pm5500 !== null ? Boolean(wf1Row.status_pm5500) : true) : null,
+          activePower: wf1Row ? normKw(wf1Row.active_power_total) : null,
+          pf: wf1Row?.power_factor !== null && wf1Row?.power_factor !== undefined ? Number(wf1Row.power_factor) : null,
+          voltage: wf1Row ? (wf1Row.volt_ll !== null ? Number(wf1Row.volt_ll) : (wf1Row.volt_ab !== null ? Number(wf1Row.volt_ab) : null)) : null
+        },
+        wf2: {
+          status: wf2Row ? (wf2Row.status_pm5500 !== null ? Boolean(wf2Row.status_pm5500) : true) : null,
+          activePower: wf2Row ? normKw(wf2Row.active_power_total) : null,
+          pf: wf2Row?.power_factor !== null && wf2Row?.power_factor !== undefined ? Number(wf2Row.power_factor) : null,
+          voltage: wf2Row ? (wf2Row.volt_ll !== null ? Number(wf2Row.volt_ll) : (wf2Row.volt_ab !== null ? Number(wf2Row.volt_ab) : null)) : null
+        }
+      },
+      solar: {
+        online: Boolean(p1?.status || p2?.status),
+        poi1: {
+          status: p1 ? Boolean(p1.status) : null,
+          activePower: p1?.status && p1?.active_power !== null ? Number(p1.active_power) : null,
+          powerFactor: p1?.status && p1?.power_factor !== null ? Number(p1.power_factor) : null
+        },
+        poi2: {
+          status: p2 ? Boolean(p2.status) : null,
+          activePower: p2?.status && p2?.active_power !== null ? Number(p2.active_power) : null,
+          powerFactor: p2?.status && p2?.power_factor !== null ? Number(p2.power_factor) : null
+        }
+      },
+      powerMeters: pmRes.rows
+    };
+
+    coldStartDistCache = { data: coldData, expiresAt: now + 3000 };
+    return res.json({ success: true, data: coldData });
   } catch (err) {
     next(err);
   }

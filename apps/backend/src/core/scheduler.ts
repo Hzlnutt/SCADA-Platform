@@ -1875,6 +1875,139 @@ const baseFailureCooldown: Record<string, number> = {};
 export const getWorkingBaseUrl = () => cachedWorkingBaseUrl;
 export const latestRawApiData: Record<string, { data: any; ts: number }> = {};
 
+export interface PowerDistributionIncomingItem {
+  status: boolean | null;
+  activePower: number | null;
+  pf: number | null;
+  voltage: number | null;
+}
+
+export interface PowerDistributionLiveSnapshot {
+  bootId: number;
+  seq: number;
+  serverTs: number;
+  t_stamp: Date;
+  incoming: {
+    pln: PowerDistributionIncomingItem;
+    wf1: PowerDistributionIncomingItem;
+    wf2: PowerDistributionIncomingItem;
+  };
+  solar: {
+    online: boolean | null;
+    poi1: {
+      status: boolean | null;
+      activePower: number | null;
+      powerFactor: number | null;
+    };
+    poi2: {
+      status: boolean | null;
+      activePower: number | null;
+      powerFactor: number | null;
+    };
+  };
+  powerMeters: ElectricPmRecord[];
+}
+
+const DISTRIBUTION_SERVER_BOOT_ID = Date.now();
+let distributionLiveSeq = 0;
+let latestDistributionLiveSnapshot: PowerDistributionLiveSnapshot | null = null;
+
+export const getLatestPowerDistributionLive = (): PowerDistributionLiveSnapshot | null => {
+  return latestDistributionLiveSnapshot;
+};
+
+const commitPowerDistributionLiveSnapshot = (ts: Date) => {
+  const pln = getLatestIncomingTelemetry("Cubicle_PLN_PM8000");
+  const wf1 = getLatestIncomingTelemetry("Feeder_WF1_PM5560");
+  const wf2 = getLatestIncomingTelemetry("Feeder_WF2_PM5500");
+  const solar = getLatestSolarLiveState();
+  const powerMeters = getLatestEwLiveRecords("all") || [];
+
+  const toIncomingItem = (tel: any): PowerDistributionIncomingItem => {
+    if (!tel) {
+      return { status: null, activePower: null, pf: null, voltage: null };
+    }
+    const pq = tel.pqData || tel;
+    const isOnline =
+      typeof tel.online === "boolean"
+        ? tel.online
+        : typeof tel.status === "boolean"
+        ? tel.status
+        : typeof pq.status === "boolean"
+        ? pq.status
+        : pq.pfStatus === "offline"
+        ? false
+        : null;
+    const activePower =
+      isOnline === false
+        ? null
+        : pq.activePower !== undefined && pq.activePower !== null && Number.isFinite(Number(pq.activePower))
+        ? Number(Number(pq.activePower).toFixed(1))
+        : null;
+    const pf =
+      isOnline === false
+        ? null
+        : pq.pf !== undefined && pq.pf !== null && Number.isFinite(Number(pq.pf))
+        ? Number(pq.pf)
+        : null;
+    const rawVolt = pq.vll1 ?? pq.voltage;
+    const voltage =
+      isOnline === false
+        ? null
+        : rawVolt !== undefined && rawVolt !== null && Number.isFinite(Number(rawVolt))
+        ? Number(rawVolt)
+        : null;
+    return { status: isOnline, activePower, pf, voltage };
+  };
+
+  distributionLiveSeq += 1;
+  latestDistributionLiveSnapshot = {
+    bootId: DISTRIBUTION_SERVER_BOOT_ID,
+    seq: distributionLiveSeq,
+    serverTs: Date.now(),
+    t_stamp: ts,
+    incoming: {
+      pln: toIncomingItem(pln),
+      wf1: toIncomingItem(wf1),
+      wf2: toIncomingItem(wf2),
+    },
+    solar: {
+      online: solar ? Boolean(solar.online) : null,
+      poi1: {
+        status: solar?.poi1 ? Boolean(solar.poi1.status) : null,
+        activePower:
+          solar?.poi1?.status === false
+            ? null
+            : solar?.poi1?.activePower !== undefined && solar?.poi1?.activePower !== null
+            ? Number(solar.poi1.activePower)
+            : null,
+        powerFactor:
+          solar?.poi1?.status === false
+            ? null
+            : solar?.poi1?.powerFactor !== undefined && solar?.poi1?.powerFactor !== null
+            ? Number(solar.poi1.powerFactor)
+            : null,
+      },
+      poi2: {
+        status: solar?.poi2 ? Boolean(solar.poi2.status) : null,
+        activePower:
+          solar?.poi2?.status === false
+            ? null
+            : solar?.poi2?.activePower !== undefined && solar?.poi2?.activePower !== null
+            ? Number(solar.poi2.activePower)
+            : null,
+        powerFactor:
+          solar?.poi2?.status === false
+            ? null
+            : solar?.poi2?.powerFactor !== undefined && solar?.poi2?.powerFactor !== null
+            ? Number(solar.poi2.powerFactor)
+            : null,
+      },
+    },
+    powerMeters: powerMeters.map((r) => ({ ...r })),
+  };
+};
+
 export const getLatestElectricityOverviewLive = () => {
   const plnTelemetry = getLatestIncomingTelemetry("Cubicle_PLN_PM8000");
   const wf1Telemetry = getLatestIncomingTelemetry("Feeder_WF1_PM5560");
@@ -2348,6 +2481,9 @@ export const startIncomingElectricityPolling = () => {
     const wf1RawToUse = wf1Raw || (latestRawApiData["electric_wf1"]?.data && nowTs - latestRawApiData["electric_wf1"].ts < 3500 ? latestRawApiData["electric_wf1"].data : null);
     const wf2RawToUse = wf2Raw || (latestRawApiData["electric_wf2"]?.data && nowTs - latestRawApiData["electric_wf2"].ts < 3500 ? latestRawApiData["electric_wf2"].data : null);
     const pltsRawToUse = pltsRaw || (latestRawApiData["electric_plts"]?.data && nowTs - latestRawApiData["electric_plts"].ts < 3500 ? latestRawApiData["electric_plts"].data : null);
+    const ew23RawToUse = ew23Raw || (latestRawApiData["electric_ew23"]?.data && nowTs - latestRawApiData["electric_ew23"].ts < 3500 ? latestRawApiData["electric_ew23"].data : null);
+    const ew21RawToUse = ew21Raw || (latestRawApiData["electric_ew21"]?.data && nowTs - latestRawApiData["electric_ew21"].ts < 3500 ? latestRawApiData["electric_ew21"].data : null);
+    const ew22RawToUse = ew22Raw || (latestRawApiData["electric_ew22"]?.data && nowTs - latestRawApiData["electric_ew22"].ts < 3500 ? latestRawApiData["electric_ew22"].data : null);
     const boiler5RawToUse = boiler5Raw || (latestRawApiData["boiler"]?.data && nowTs - latestRawApiData["boiler"].ts < 3500 ? latestRawApiData["boiler"].data : null);
 
     // Broadcast Boiler-5 live state via Socket.IO every 1s
@@ -2566,9 +2702,9 @@ export const startIncomingElectricityPolling = () => {
 
     // 5. Process EW23 (Sub-distribution Power Meters)
     let ew23Parsed: ElectricPmRecord[] = [];
-    if (ew23Raw) {
+    if (ew23RawToUse) {
       try {
-        ew23Parsed = parseEwApi(ew23Raw, ts, "ew23").filter((r) => isRegisteredPmInSystem(r.pm_id));
+        ew23Parsed = parseEwApi(ew23RawToUse, ts, "ew23").filter((r) => isRegisteredPmInSystem(r.pm_id));
       } catch (err: any) {
         logger.warn(`Incoming EW23 polling failed: ${err.message}`);
       }
@@ -2597,9 +2733,9 @@ export const startIncomingElectricityPolling = () => {
 
     // 6. Process EW21
     let ew21Parsed: ElectricPmRecord[] = [];
-    if (ew21Raw) {
+    if (ew21RawToUse) {
       try {
-        ew21Parsed = parseEwApi(ew21Raw, ts, "ew21").filter((r) => isRegisteredPmInSystem(r.pm_id));
+        ew21Parsed = parseEwApi(ew21RawToUse, ts, "ew21").filter((r) => isRegisteredPmInSystem(r.pm_id));
       } catch (err: any) {
         logger.warn(`Incoming EW21 polling failed: ${err.message}`);
       }
@@ -2616,9 +2752,9 @@ export const startIncomingElectricityPolling = () => {
 
     // 7. Process EW22
     let ew22Parsed: ElectricPmRecord[] = [];
-    if (ew22Raw) {
+    if (ew22RawToUse) {
       try {
-        ew22Parsed = parseEwApi(ew22Raw, ts, "ew22").filter((r) => isRegisteredPmInSystem(r.pm_id));
+        ew22Parsed = parseEwApi(ew22RawToUse, ts, "ew22").filter((r) => isRegisteredPmInSystem(r.pm_id));
       } catch (err: any) {
         logger.warn(`Incoming EW22 polling failed: ${err.message}`);
       }
@@ -2899,6 +3035,9 @@ export const startIncomingElectricityPolling = () => {
         logger.warn(`Failed to process dynamic custom PM telemetry: ${err.message}`);
       }
     }
+
+    // Commit atomic 1-second snapshot for Power Distribution (/analytics/electricity/distribution-live)
+    commitPowerDistributionLiveSnapshot(ts);
 
     // 8. Process HVAC Retained Sample PLCs (PLC1_AHU1_Utl, PLC2_AHU2, PLC2_AHU3)
     try {

@@ -2259,17 +2259,17 @@ export default function PowerDistribution() {
 
   const [telemetryTransformers, setTelemetryTransformers] = useState<TransformerData[]>(INITIAL_TRANSFORMERS);
   const [selectedTx, setSelectedTx] = useState<TransformerData | null>(null);
-  const [loadingIncoming, setLoadingIncoming] = useState<boolean>(true);
-  const [loadingSolar, setLoadingSolar] = useState<boolean>(true);
-  const [loadingTrafos, setLoadingTrafos] = useState<boolean>(true);
-  const loadingSld = loadingIncoming || loadingSolar || loadingTrafos;
+  const [loadingTelemetry, setLoadingTelemetry] = useState<boolean>(true);
+  const loadingIncoming = loadingTelemetry;
+  const loadingSolar = loadingTelemetry;
+  const loadingTrafos = loadingTelemetry;
+  const loadingEw = loadingTelemetry;
+  const loadingSld = loadingTelemetry;
 
   // Safety timer so skeletons never get stuck indefinitely if an endpoint is unreachable
   useEffect(() => {
     const t = setTimeout(() => {
-      setLoadingIncoming(false);
-      setLoadingSolar(false);
-      setLoadingTrafos(false);
+      setLoadingTelemetry(false);
     }, 2500);
     return () => clearTimeout(t);
   }, []);
@@ -2301,123 +2301,6 @@ export default function PowerDistribution() {
     wf2Volt: null,
   });
 
-  const incomingDataRef = useRef(incomingData);
-  useEffect(() => {
-    incomingDataRef.current = incomingData;
-  }, [incomingData]);
-
-  // Sync 20 kV feeder voltages to transformer cards
-  useEffect(() => {
-    if (!incomingData.wf1Volt && !incomingData.wf2Volt) return;
-    setTelemetryTransformers(prev => prev.map(tx => ({
-      ...tx,
-      voltageInKv: tx.factory === 1 ? (incomingData.wf1Volt ?? tx.voltageInKv) : (incomingData.wf2Volt ?? tx.voltageInKv)
-    })));
-  }, [incomingData.wf1Volt, incomingData.wf2Volt]);
-
-  const toKv = (v: number | null | undefined): number | null => {
-    if (v === null || v === undefined || isNaN(Number(v))) return null;
-    const num = Number(v);
-    return num > 100 ? Number((num / 1000).toFixed(2)) : Number(num.toFixed(2));
-  };
-
-  const parsePowerVal = (val: any, prev: number | null): number | null => {
-    if (val === undefined || val === null || isNaN(Number(val))) return prev;
-    return Number(Number(val).toFixed(1));
-  };
-
-  const resolveDeviceStatus = (dataObj: any, prevStatus: boolean | null): boolean | null => {
-    if (!dataObj) return prevStatus;
-    if (typeof dataObj.online === "boolean") return dataObj.online;
-    if (typeof dataObj.status === "boolean") return dataObj.status;
-    if (typeof dataObj.pqData?.status === "boolean") return dataObj.pqData.status;
-    if (dataObj.pqData?.pfStatus === "offline") return false;
-    return prevStatus;
-  };
-
-  // Fetch incoming telemetries for PLN, Fact-1, Fact-2
-  useEffect(() => {
-    if (!isPageActive) return;
-    const fetchIncomingData = async () => {
-      try {
-        const [plnRes, wf1Res, wf2Res] = await Promise.all([
-          getJson<{ data: any }>("/analytics/electricity?deviceId=Cubicle_PLN_PM8000"),
-          getJson<{ data: any }>("/analytics/electricity?deviceId=Feeder_WF1_PM5560"),
-          getJson<{ data: any }>("/analytics/electricity?deviceId=Feeder_WF2_PM5500"),
-        ]);
-        setIncomingData(prev => {
-          const plnStatus = resolveDeviceStatus(plnRes?.data, prev.plnStatus);
-          const wf1Status = resolveDeviceStatus(wf1Res?.data, prev.wf1Status);
-          const wf2Status = resolveDeviceStatus(wf2Res?.data, prev.wf2Status);
-          return {
-            plnStatus,
-            plnKw: plnStatus === false ? null : (plnRes?.data?.pqData?.activePower !== undefined ? parsePowerVal(plnRes.data.pqData.activePower, prev.plnKw) : prev.plnKw),
-            plnPf: plnStatus === false ? null : decodePf(plnRes?.data?.pqData?.pf !== undefined ? plnRes.data.pqData.pf : prev.plnPf),
-            wf1Status,
-            wf1Kw: wf1Status === false ? null : (wf1Res?.data?.pqData?.activePower !== undefined ? parsePowerVal(wf1Res.data.pqData.activePower, prev.wf1Kw) : prev.wf1Kw),
-            wf1Pf: wf1Status === false ? null : decodePf(wf1Res?.data?.pqData?.pf !== undefined ? wf1Res.data.pqData.pf : prev.wf1Pf),
-            wf1Volt: wf1Status === false ? null : (toKv(wf1Res?.data?.pqData?.vll1 ?? wf1Res?.data?.pqData?.voltage) ?? prev.wf1Volt),
-            wf2Status,
-            wf2Kw: wf2Status === false ? null : (wf2Res?.data?.pqData?.activePower !== undefined ? parsePowerVal(wf2Res.data.pqData.activePower, prev.wf2Kw) : prev.wf2Kw),
-            wf2Pf: wf2Status === false ? null : decodePf(wf2Res?.data?.pqData?.pf !== undefined ? wf2Res.data.pqData.pf : prev.wf2Pf),
-            wf2Volt: wf2Status === false ? null : (toKv(wf2Res?.data?.pqData?.vll1 ?? wf2Res?.data?.pqData?.voltage) ?? prev.wf2Volt),
-          };
-        });
-        setLoadingIncoming(false);
-      } catch (err) {
-        console.error("Failed to load incoming telemetries for SLD:", err);
-        setLoadingIncoming(false);
-      }
-    };
-
-    fetchIncomingData();
-    const interval = setInterval(fetchIncomingData, 1000);
-
-    const socket = getSocket();
-    const handleIncomingLive = (payload: any) => {
-      if (!payload || !payload.deviceId || !payload.pqData) return;
-      setLoadingIncoming(false);
-      setIncomingData(prev => {
-        if (payload.deviceId === "Cubicle_PLN_PM8000") {
-          const plnStatus = resolveDeviceStatus(payload, prev.plnStatus);
-          return {
-            ...prev,
-            plnStatus,
-            plnKw: plnStatus === false ? null : parsePowerVal(payload.pqData.activePower, prev.plnKw),
-            plnPf: plnStatus === false ? null : decodePf(payload.pqData.pf !== undefined ? payload.pqData.pf : prev.plnPf)
-          };
-        }
-        if (payload.deviceId === "Feeder_WF1_PM5560") {
-          const wf1Status = resolveDeviceStatus(payload, prev.wf1Status);
-          return {
-            ...prev,
-            wf1Status,
-            wf1Kw: wf1Status === false ? null : parsePowerVal(payload.pqData.activePower, prev.wf1Kw),
-            wf1Pf: wf1Status === false ? null : decodePf(payload.pqData.pf !== undefined ? payload.pqData.pf : prev.wf1Pf),
-            wf1Volt: wf1Status === false ? null : (toKv(payload.pqData.vll1 ?? payload.pqData.voltage) ?? prev.wf1Volt)
-          };
-        }
-        if (payload.deviceId === "Feeder_WF2_PM5500") {
-          const wf2Status = resolveDeviceStatus(payload, prev.wf2Status);
-          return {
-            ...prev,
-            wf2Status,
-            wf2Kw: wf2Status === false ? null : parsePowerVal(payload.pqData.activePower, prev.wf2Kw),
-            wf2Pf: wf2Status === false ? null : decodePf(payload.pqData.pf !== undefined ? payload.pqData.pf : prev.wf2Pf),
-            wf2Volt: wf2Status === false ? null : (toKv(payload.pqData.vll1 ?? payload.pqData.voltage) ?? prev.wf2Volt)
-          };
-        }
-        return prev;
-      });
-    };
-
-    socket.on("electricity:live_update", handleIncomingLive);
-    return () => {
-      clearInterval(interval);
-      socket.off("electricity:live_update", handleIncomingLive);
-    };
-  }, [isPageActive]);
-
   // Solar PV POI-1 & POI-2 Telemetry State
   const [solarData, setSolarData] = useState<{
     poi1Status: boolean | null;
@@ -2435,256 +2318,318 @@ export default function PowerDistribution() {
     poi2Pf: null,
   });
 
-  // Fetch solar telemetries for SLD
+  // Sub-Distribution Power Meters (EW23, EW21, EW22) — derived instantly from atomic snapshot
+  const [selectedEwGroup, setSelectedEwGroup] = useState<"ew23" | "ew21" | "ew22">("ew23");
+  const [allPowerMeters, setAllPowerMeters] = useState<ElectricPmItem[]>([]);
+
+  const ewPowerMeters = useMemo(() => {
+    return allPowerMeters
+      .filter((pm) => (pm.group_id || "").toLowerCase() === selectedEwGroup)
+      .sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
+  }, [allPowerMeters, selectedEwGroup]);
+
+  const toKv = (v: number | null | undefined): number | null => {
+    if (v === null || v === undefined || isNaN(Number(v))) return null;
+    const num = Number(v);
+    return num > 100 ? Number((num / 1000).toFixed(2)) : Number(num.toFixed(2));
+  };
+
+  const parsePowerVal = (val: any, prev: number | null): number | null => {
+    if (val === undefined || val === null || isNaN(Number(val))) return prev;
+    return Number(Number(val).toFixed(1));
+  };
+
+  const parsePoiBool = (val: any, fallback: boolean | null): boolean | null => {
+    if (typeof val === "boolean") return val;
+    if (val === 1 || val === "1" || val === "true") return true;
+    if (val === 0 || val === "0" || val === "false") return false;
+    return fallback;
+  };
+
+  const resolveDeviceStatus = (dataObj: any, prevStatus: boolean | null): boolean | null => {
+    if (!dataObj) return prevStatus;
+    if (typeof dataObj.online === "boolean") return dataObj.online;
+    if (typeof dataObj.status === "boolean") return dataObj.status;
+    if (typeof dataObj.pqData?.status === "boolean") return dataObj.pqData.status;
+    if (dataObj.pqData?.pfStatus === "offline") return false;
+    return prevStatus;
+  };
+
+  const incomingDataRef = useRef(incomingData);
+  incomingDataRef.current = incomingData;
+
+  const lastBootIdRef = useRef<number | null>(null);
+  const lastAppliedSeqRef = useRef<number>(-1);
+  const useLegacyEndpointRef = useRef<boolean>(false);
+
+  // Unified, conflict-free 1-second atomic polling loop (single source of truth, zero overlap, zero flickering)
   useEffect(() => {
     if (!isPageActive) return;
-    const parsePoiBool = (val: any, fallback: boolean | null): boolean | null => {
-      if (typeof val === "boolean") return val;
-      if (val === 1 || val === "1" || val === "true") return true;
-      if (val === 0 || val === "0" || val === "false") return false;
-      return fallback;
+
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+    let reqCounter = 0;
+
+    type DistributionLiveResponse = {
+      data?: {
+        bootId?: number;
+        seq?: number;
+        serverTs?: number;
+        incoming?: {
+          pln?: { status?: boolean | null; activePower?: number | null; pf?: number | null; voltage?: number | null };
+          wf1?: { status?: boolean | null; activePower?: number | null; pf?: number | null; voltage?: number | null };
+          wf2?: { status?: boolean | null; activePower?: number | null; pf?: number | null; voltage?: number | null };
+        };
+        solar?: {
+          online?: boolean | null;
+          poi1?: { status?: boolean | null; activePower?: number | null; powerFactor?: number | null };
+          poi2?: { status?: boolean | null; activePower?: number | null; powerFactor?: number | null };
+        };
+        powerMeters?: ElectricPmItem[];
+      };
     };
 
-    const fetchSolar = () => {
-      getJson<{ data: any }>("/analytics/solar/latest")
-        .then((res) => {
-          if (res?.data) {
-            const p1Status = parsePoiBool(res.data.poi1?.status, res.data.online === false ? false : null);
-            const p2Status = parsePoiBool(res.data.poi2?.status, res.data.online === false ? false : null);
-            setSolarData({
-              poi1Status: p1Status,
-              poi1Kw: p1Status === false ? null : (res.data.poi1?.activePower !== undefined && res.data.poi1?.activePower !== null ? Number(res.data.poi1.activePower) : null),
-              poi1Pf: p1Status === false ? null : decodePf(res.data.poi1?.powerFactor !== undefined ? res.data.poi1.powerFactor : null),
-              poi2Status: p2Status,
-              poi2Kw: p2Status === false ? null : (res.data.poi2?.activePower !== undefined && res.data.poi2?.activePower !== null ? Number(res.data.poi2.activePower) : null),
-              poi2Pf: p2Status === false ? null : decodePf(res.data.poi2?.powerFactor !== undefined ? res.data.poi2.powerFactor : null),
-            });
+    const applyAtomicSnapshot = (
+      nextIncoming: typeof incomingData,
+      nextSolar: typeof solarData,
+      pmList: ElectricPmItem[] | null
+    ) => {
+      incomingDataRef.current = nextIncoming;
+
+      setIncomingData((prev) => {
+        if (
+          prev.plnStatus === nextIncoming.plnStatus &&
+          prev.plnKw === nextIncoming.plnKw &&
+          prev.plnPf === nextIncoming.plnPf &&
+          prev.wf1Status === nextIncoming.wf1Status &&
+          prev.wf1Kw === nextIncoming.wf1Kw &&
+          prev.wf1Pf === nextIncoming.wf1Pf &&
+          prev.wf1Volt === nextIncoming.wf1Volt &&
+          prev.wf2Status === nextIncoming.wf2Status &&
+          prev.wf2Kw === nextIncoming.wf2Kw &&
+          prev.wf2Pf === nextIncoming.wf2Pf &&
+          prev.wf2Volt === nextIncoming.wf2Volt
+        ) {
+          return prev;
+        }
+        return nextIncoming;
+      });
+
+      setSolarData((prev) => {
+        if (
+          prev.poi1Status === nextSolar.poi1Status &&
+          prev.poi1Kw === nextSolar.poi1Kw &&
+          prev.poi1Pf === nextSolar.poi1Pf &&
+          prev.poi2Status === nextSolar.poi2Status &&
+          prev.poi2Kw === nextSolar.poi2Kw &&
+          prev.poi2Pf === nextSolar.poi2Pf
+        ) {
+          return prev;
+        }
+        return nextSolar;
+      });
+
+      if (pmList && pmList.length > 0) {
+        const pmMap = new Map<string, ElectricPmItem>();
+        for (const pm of pmList) {
+          if (pm?.pm_id) {
+            pmMap.set(String(pm.pm_id).toUpperCase(), pm);
           }
-          setLoadingSolar(false);
-        })
-        .catch((err) => {
-          console.error("Failed to load solar telemetry for SLD:", err);
-          setLoadingSolar(false);
-        });
-    };
+        }
 
-    fetchSolar();
-    const interval = setInterval(fetchSolar, 1000);
-
-    const socket = getSocket();
-    const handleSolarLive = (payload: any) => {
-      if (!payload) return;
-      setLoadingSolar(false);
-      setSolarData(prev => {
-        const p1Status = parsePoiBool(payload.poi1?.status, payload.online === false ? false : prev.poi1Status);
-        const p2Status = parsePoiBool(payload.poi2?.status, payload.online === false ? false : prev.poi2Status);
-        return {
-          poi1Status: p1Status,
-          poi1Kw: p1Status === false ? null : (payload.poi1?.activePower !== undefined && payload.poi1?.activePower !== null ? Number(payload.poi1.activePower) : prev.poi1Kw),
-          poi1Pf: p1Status === false ? null : (payload.poi1?.powerFactor !== undefined ? decodePf(payload.poi1.powerFactor) : prev.poi1Pf),
-          poi2Status: p2Status,
-          poi2Kw: p2Status === false ? null : (payload.poi2?.activePower !== undefined && payload.poi2?.activePower !== null ? Number(payload.poi2.activePower) : prev.poi2Kw),
-          poi2Pf: p2Status === false ? null : (payload.poi2?.powerFactor !== undefined ? decodePf(payload.poi2.powerFactor) : prev.poi2Pf),
-        };
-      });
-    };
-
-    const handlePltsRecordsLive = (payload: any) => {
-      if (!payload || !Array.isArray(payload.data)) return;
-      const p1Rec = payload.data.find((r: any) => r?.poi_id === "POI_1");
-      const p2Rec = payload.data.find((r: any) => r?.poi_id === "POI_2");
-      if (!p1Rec && !p2Rec) return;
-      setLoadingSolar(false);
-      setSolarData(prev => {
-        const p1Status = p1Rec ? parsePoiBool(p1Rec.status, prev.poi1Status) : prev.poi1Status;
-        const p2Status = p2Rec ? parsePoiBool(p2Rec.status, prev.poi2Status) : prev.poi2Status;
-        return {
-          poi1Status: p1Status,
-          poi1Kw: p1Status === false ? null : (p1Rec && p1Rec.active_power !== undefined && p1Rec.active_power !== null ? Number(p1Rec.active_power) : prev.poi1Kw),
-          poi1Pf: p1Status === false ? null : (p1Rec && p1Rec.power_factor !== undefined ? decodePf(p1Rec.power_factor) : prev.poi1Pf),
-          poi2Status: p2Status,
-          poi2Kw: p2Status === false ? null : (p2Rec && p2Rec.active_power !== undefined && p2Rec.active_power !== null ? Number(p2Rec.active_power) : prev.poi2Kw),
-          poi2Pf: p2Status === false ? null : (p2Rec && p2Rec.power_factor !== undefined ? decodePf(p2Rec.power_factor) : prev.poi2Pf),
-        };
-      });
-    };
-
-    socket.on("electricity:solar_live", handleSolarLive);
-    socket.on("solar:live_update", handleSolarLive);
-    socket.on("electricity:plts_live", handlePltsRecordsLive);
-
-    return () => {
-      clearInterval(interval);
-      socket.off("electricity:solar_live", handleSolarLive);
-      socket.off("solar:live_update", handleSolarLive);
-      socket.off("electricity:plts_live", handlePltsRecordsLive);
-    };
-  }, [isPageActive]);
-
-  // Fetch and sync power meter records for all 7 transformers
-  useEffect(() => {
-    if (!isPageActive) return;
-
-    const fetchTrafoTelemetries = async () => {
-      try {
-        const res = await getJson<{ data: ElectricPmItem[] }>(`/analytics/electricity/power-meters?group=all&_t=${Date.now()}`);
-        if (res?.data && Array.isArray(res.data)) {
-          const pmMap = new Map<string, ElectricPmItem>();
-          res.data.forEach((pm) => {
-            if (pm.pm_id) {
-              pmMap.set(String(pm.pm_id).toUpperCase(), pm);
+        setTelemetryTransformers((prevTrafos) =>
+          prevTrafos.map((tx) => {
+            const mapping = TRAFO_PM_MAP[tx.id];
+            if (!mapping) return tx;
+            const pmRecord = pmMap.get(mapping.pmId.toUpperCase());
+            if (!pmRecord) {
+              const nextVolt = tx.factory === 1 ? (nextIncoming.wf1Volt ?? tx.voltageInKv) : (nextIncoming.wf2Volt ?? tx.voltageInKv);
+              return nextVolt === tx.voltageInKv ? tx : { ...tx, voltageInKv: nextVolt };
             }
-          });
+            return mapPmToTransformer(tx, pmRecord, {
+              wf1Volt: nextIncoming.wf1Volt,
+              wf2Volt: nextIncoming.wf2Volt,
+            });
+          })
+        );
 
-          setTelemetryTransformers((prevTrafos) =>
-            prevTrafos.map((tx) => {
-              const mapping = TRAFO_PM_MAP[tx.id];
-              if (!mapping) return tx;
-              const pmRecord = pmMap.get(mapping.pmId.toUpperCase());
-              if (!pmRecord) return tx;
-              return mapPmToTransformer(tx, pmRecord, incomingDataRef.current);
-            })
+        setAllPowerMeters((prev) => {
+          if (prev.length === 0) {
+            return Array.from(pmMap.values()).sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
+          }
+          const merged = new Map<string, ElectricPmItem>();
+          for (const prevItem of prev) {
+            if (prevItem?.pm_id) merged.set(prevItem.pm_id.toUpperCase(), prevItem);
+          }
+          for (const [upId, item] of pmMap.entries()) {
+            const existing = merged.get(upId);
+            merged.set(upId, existing ? { ...existing, ...item } : item);
+          }
+          return Array.from(merged.values()).sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
+        });
+      }
+
+      setLoadingTelemetry(false);
+    };
+
+    const runLegacySerializedPoll = async (signal: AbortSignal, thisReq: number) => {
+      const ts = Date.now();
+      const [plnRes, wf1Res, wf2Res, solarRes, pmRes] = await Promise.all([
+        getJson<{ data: any }>(`/analytics/electricity?deviceId=Cubicle_PLN_PM8000`, { signal, cache: "no-store" }),
+        getJson<{ data: any }>(`/analytics/electricity?deviceId=Feeder_WF1_PM5560`, { signal, cache: "no-store" }),
+        getJson<{ data: any }>(`/analytics/electricity?deviceId=Feeder_WF2_PM5500`, { signal, cache: "no-store" }),
+        getJson<{ data: any }>(`/analytics/solar/latest`, { signal, cache: "no-store" }),
+        getJson<{ data: ElectricPmItem[] }>(`/analytics/electricity/power-meters?group=all&_t=${ts}`, { signal, cache: "no-store" }),
+      ]);
+      if (cancelled || thisReq !== reqCounter) return;
+
+      const prevInc = incomingDataRef.current;
+      const plnStatus = resolveDeviceStatus(plnRes?.data, prevInc.plnStatus);
+      const wf1Status = resolveDeviceStatus(wf1Res?.data, prevInc.wf1Status);
+      const wf2Status = resolveDeviceStatus(wf2Res?.data, prevInc.wf2Status);
+
+      const nextIncoming = {
+        plnStatus,
+        plnKw: plnStatus === false ? null : (plnRes?.data?.pqData?.activePower !== undefined ? parsePowerVal(plnRes.data.pqData.activePower, prevInc.plnKw) : prevInc.plnKw),
+        plnPf: plnStatus === false ? null : decodePf(plnRes?.data?.pqData?.pf !== undefined ? plnRes.data.pqData.pf : prevInc.plnPf),
+        wf1Status,
+        wf1Kw: wf1Status === false ? null : (wf1Res?.data?.pqData?.activePower !== undefined ? parsePowerVal(wf1Res.data.pqData.activePower, prevInc.wf1Kw) : prevInc.wf1Kw),
+        wf1Pf: wf1Status === false ? null : decodePf(wf1Res?.data?.pqData?.pf !== undefined ? wf1Res.data.pqData.pf : prevInc.wf1Pf),
+        wf1Volt: wf1Status === false ? null : (toKv(wf1Res?.data?.pqData?.vll1 ?? wf1Res?.data?.pqData?.voltage) ?? prevInc.wf1Volt),
+        wf2Status,
+        wf2Kw: wf2Status === false ? null : (wf2Res?.data?.pqData?.activePower !== undefined ? parsePowerVal(wf2Res.data.pqData.activePower, prevInc.wf2Kw) : prevInc.wf2Kw),
+        wf2Pf: wf2Status === false ? null : decodePf(wf2Res?.data?.pqData?.pf !== undefined ? wf2Res.data.pqData.pf : prevInc.wf2Pf),
+        wf2Volt: wf2Status === false ? null : (toKv(wf2Res?.data?.pqData?.vll1 ?? wf2Res?.data?.pqData?.voltage) ?? prevInc.wf2Volt),
+      };
+
+      const p1Status = parsePoiBool(solarRes?.data?.poi1?.status, solarRes?.data?.online === false ? false : null);
+      const p2Status = parsePoiBool(solarRes?.data?.poi2?.status, solarRes?.data?.online === false ? false : null);
+      const nextSolar = {
+        poi1Status: p1Status,
+        poi1Kw: p1Status === false ? null : (solarRes?.data?.poi1?.activePower !== undefined && solarRes?.data?.poi1?.activePower !== null ? Number(solarRes.data.poi1.activePower) : null),
+        poi1Pf: p1Status === false ? null : decodePf(solarRes?.data?.poi1?.powerFactor !== undefined ? solarRes.data.poi1.powerFactor : null),
+        poi2Status: p2Status,
+        poi2Kw: p2Status === false ? null : (solarRes?.data?.poi2?.activePower !== undefined && solarRes?.data?.poi2?.activePower !== null ? Number(solarRes.data.poi2.activePower) : null),
+        poi2Pf: p2Status === false ? null : decodePf(solarRes?.data?.poi2?.powerFactor !== undefined ? solarRes.data.poi2.powerFactor : null),
+      };
+
+      applyAtomicSnapshot(nextIncoming, nextSolar, Array.isArray(pmRes?.data) ? pmRes.data : null);
+    };
+
+    const runPoll = async () => {
+      if (cancelled) return;
+      const startedAt = performance.now();
+      const thisReq = ++reqCounter;
+      const controller = new AbortController();
+      activeController = controller;
+      const abortTimer = setTimeout(() => controller.abort(), 4000);
+
+      try {
+        if (useLegacyEndpointRef.current) {
+          await runLegacySerializedPoll(controller.signal, thisReq);
+        } else {
+          const res = await getJson<DistributionLiveResponse>(
+            `/analytics/electricity/distribution-live?_t=${Date.now()}`,
+            { signal: controller.signal, cache: "no-store" }
+          );
+          if (cancelled || thisReq !== reqCounter) return;
+
+          const snap = res?.data;
+          if (!snap) {
+            setLoadingTelemetry(false);
+            return;
+          }
+
+          const incomingBootId = typeof snap.bootId === "number" ? snap.bootId : 0;
+          if (incomingBootId > 0 && lastBootIdRef.current !== null && incomingBootId !== lastBootIdRef.current) {
+            lastAppliedSeqRef.current = -1;
+          }
+          if (incomingBootId > 0) {
+            lastBootIdRef.current = incomingBootId;
+          }
+
+          const incomingSeq = typeof snap.seq === "number" ? snap.seq : 0;
+          if (incomingSeq > 0 && lastAppliedSeqRef.current > 0 && incomingSeq < lastAppliedSeqRef.current) {
+            return;
+          }
+          if (incomingSeq > 0) {
+            lastAppliedSeqRef.current = incomingSeq;
+          }
+
+          const prevInc = incomingDataRef.current;
+          const plnIn = snap.incoming?.pln;
+          const wf1In = snap.incoming?.wf1;
+          const wf2In = snap.incoming?.wf2;
+
+          const plnStatus = typeof plnIn?.status === "boolean" ? plnIn.status : prevInc.plnStatus;
+          const wf1Status = typeof wf1In?.status === "boolean" ? wf1In.status : prevInc.wf1Status;
+          const wf2Status = typeof wf2In?.status === "boolean" ? wf2In.status : prevInc.wf2Status;
+
+          const nextIncoming = {
+            plnStatus,
+            plnKw: plnStatus === false ? null : parsePowerVal(plnIn?.activePower, prevInc.plnKw),
+            plnPf: plnStatus === false ? null : decodePf(plnIn?.pf !== undefined && plnIn?.pf !== null ? plnIn.pf : prevInc.plnPf),
+            wf1Status,
+            wf1Kw: wf1Status === false ? null : parsePowerVal(wf1In?.activePower, prevInc.wf1Kw),
+            wf1Pf: wf1Status === false ? null : decodePf(wf1In?.pf !== undefined && wf1In?.pf !== null ? wf1In.pf : prevInc.wf1Pf),
+            wf1Volt: wf1Status === false ? null : (toKv(wf1In?.voltage) ?? prevInc.wf1Volt),
+            wf2Status,
+            wf2Kw: wf2Status === false ? null : parsePowerVal(wf2In?.activePower, prevInc.wf2Kw),
+            wf2Pf: wf2Status === false ? null : decodePf(wf2In?.pf !== undefined && wf2In?.pf !== null ? wf2In.pf : prevInc.wf2Pf),
+            wf2Volt: wf2Status === false ? null : (toKv(wf2In?.voltage) ?? prevInc.wf2Volt),
+          };
+
+          const p1Status = parsePoiBool(snap.solar?.poi1?.status, snap.solar?.online === false ? false : null);
+          const p2Status = parsePoiBool(snap.solar?.poi2?.status, snap.solar?.online === false ? false : null);
+          const nextSolar = {
+            poi1Status: p1Status,
+            poi1Kw: p1Status === false ? null : (snap.solar?.poi1?.activePower !== undefined && snap.solar?.poi1?.activePower !== null ? Number(snap.solar.poi1.activePower) : null),
+            poi1Pf: p1Status === false ? null : decodePf(snap.solar?.poi1?.powerFactor !== undefined ? snap.solar.poi1.powerFactor : null),
+            poi2Status: p2Status,
+            poi2Kw: p2Status === false ? null : (snap.solar?.poi2?.activePower !== undefined && snap.solar?.poi2?.activePower !== null ? Number(snap.solar.poi2.activePower) : null),
+            poi2Pf: p2Status === false ? null : decodePf(snap.solar?.poi2?.powerFactor !== undefined ? snap.solar.poi2.powerFactor : null),
+          };
+
+          applyAtomicSnapshot(
+            nextIncoming,
+            nextSolar,
+            Array.isArray(snap.powerMeters) ? snap.powerMeters : null
           );
         }
-        setLoadingTrafos(false);
-      } catch (err) {
-        console.error("Failed to load transformer telemetries:", err);
-        setLoadingTrafos(false);
+      } catch (err: any) {
+        if (err?.name === "AbortError" || cancelled) return;
+        const msg = String(err?.message || "");
+        if (!useLegacyEndpointRef.current && (msg.includes("404") || msg.includes("Cannot GET"))) {
+          useLegacyEndpointRef.current = true;
+          try {
+            await runLegacySerializedPoll(controller.signal, thisReq);
+          } catch {
+            // Keep previous stable values on transient error
+          }
+        }
+        setLoadingTelemetry(false);
+      } finally {
+        clearTimeout(abortTimer);
+        if (activeController === controller) {
+          activeController = null;
+        }
+        if (!cancelled) {
+          const elapsed = performance.now() - startedAt;
+          const nextDelay = Math.max(150, Math.round(1000 - elapsed));
+          timerId = setTimeout(runPoll, nextDelay);
+        }
       }
     };
 
-    fetchTrafoTelemetries();
-    const interval = setInterval(fetchTrafoTelemetries, 1000);
-
-    const socket = getSocket();
-    let lastLivePmUpdate = 0;
-    const handlePmUpdate = (payload: { groupId: string; data: ElectricPmItem[] }) => {
-      const now = Date.now();
-      if (now - lastLivePmUpdate < 800) return; // 1-second display polling cadence
-      lastLivePmUpdate = now;
-      if (!payload || !Array.isArray(payload.data)) return;
-      setLoadingTrafos(false);
-      const pmMap = new Map<string, ElectricPmItem>();
-      payload.data.forEach((pm) => {
-        if (pm.pm_id) {
-          pmMap.set(String(pm.pm_id).toUpperCase(), pm);
-        }
-      });
-
-      setTelemetryTransformers((prevTrafos) =>
-        prevTrafos.map((tx) => {
-          const mapping = TRAFO_PM_MAP[tx.id];
-          if (!mapping) return tx;
-          const pmRecord = pmMap.get(mapping.pmId.toUpperCase());
-          if (!pmRecord) return tx;
-          return mapPmToTransformer(tx, pmRecord, incomingDataRef.current);
-        })
-      );
-    };
-
-    socket.on("electricity:pm_live_update", handlePmUpdate);
-    socket.on("electricity:ew21_live", handlePmUpdate);
-    socket.on("electricity:ew22_live", handlePmUpdate);
-    socket.on("electricity:ew23_live", handlePmUpdate);
+    runPoll();
 
     return () => {
-      clearInterval(interval);
-      socket.off("electricity:pm_live_update", handlePmUpdate);
-      socket.off("electricity:ew21_live", handlePmUpdate);
-      socket.off("electricity:ew22_live", handlePmUpdate);
-      socket.off("electricity:ew23_live", handlePmUpdate);
+      cancelled = true;
+      if (timerId !== null) clearTimeout(timerId);
+      if (activeController) activeController.abort();
     };
   }, [isPageActive]);
-
-  // Sub-Distribution Power Meters (EW23, EW21, EW22)
-  const [selectedEwGroup, setSelectedEwGroup] = useState<"ew23" | "ew21" | "ew22">("ew23");
-  const [ewPowerMeters, setEwPowerMeters] = useState<ElectricPmItem[]>([]);
-  const [loadingEw, setLoadingEw] = useState<boolean>(true);
-
-  // Fetch initial EW power meters and listen to live socket updates
-  useEffect(() => {
-    let active = true;
-    setLoadingEw(true);
-    const fetchPmData = () => {
-      if (!isPageActive) return;
-      getJson<{ data: ElectricPmItem[] }>(`/analytics/electricity/power-meters?group=${selectedEwGroup}&_t=${Date.now()}`)
-        .then((res) => {
-          if (active && res?.data) {
-            setEwPowerMeters((prev) => {
-              if (prev.length === 0) {
-                return [...res.data].sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
-              }
-              const map = new Map<string, ElectricPmItem>();
-              for (const prevItem of prev) {
-                if (prevItem?.pm_id) map.set(prevItem.pm_id.toUpperCase(), prevItem);
-              }
-              for (const item of res.data) {
-                if (!item?.pm_id) continue;
-                const upId = item.pm_id.toUpperCase();
-                const prevItem = map.get(upId);
-                map.set(upId, prevItem ? { ...prevItem, ...item } : item);
-              }
-              return Array.from(map.values()).sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
-            });
-          }
-          if (active) setLoadingEw(false);
-        })
-        .catch((err) => {
-          console.error("Failed to load EW power meters:", err);
-          if (active) setLoadingEw(false);
-        });
-    };
-
-    fetchPmData();
-    const interval = setInterval(fetchPmData, 1000);
-
-    const socket = getSocket();
-    const handleLiveUpdate = (payload: { groupId: string; data: ElectricPmItem[] }) => {
-      if (!payload || !Array.isArray(payload.data)) return;
-      const targetGroup = payload.groupId?.toLowerCase();
-      const isRelevant = targetGroup === selectedEwGroup || targetGroup === "custom_pm" || !targetGroup;
-      if (!isRelevant) return;
-      if (active) setLoadingEw(false);
-
-      setEwPowerMeters((prev) => {
-        if (prev.length === 0) {
-          const sorted = [...payload.data]
-            .filter((p) => !p.group_id || p.group_id.toLowerCase() === selectedEwGroup || targetGroup !== "custom_pm")
-            .sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
-          return sorted;
-        }
-        const map = new Map<string, ElectricPmItem>();
-        for (const p of prev) {
-          if (p?.pm_id) map.set(p.pm_id.toUpperCase(), p);
-        }
-        let updated = false;
-        for (const incoming of payload.data) {
-          if (!incoming?.pm_id) continue;
-          if (targetGroup === "custom_pm" && incoming.group_id && incoming.group_id.toLowerCase() !== selectedEwGroup) {
-            continue;
-          }
-          const upId = incoming.pm_id.toUpperCase();
-          const existing = map.get(upId);
-          map.set(upId, existing ? { ...existing, ...incoming } : incoming);
-          updated = true;
-        }
-        if (!updated) return prev;
-        return Array.from(map.values()).sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
-      });
-    };
-
-    socket.on(`electricity:${selectedEwGroup}_live`, handleLiveUpdate);
-    socket.on("electricity:custom_pm_live", handleLiveUpdate);
-    socket.on("electricity:pm_live_update", handleLiveUpdate);
-
-    return () => {
-      active = false;
-      clearInterval(interval);
-      socket.off(`electricity:${selectedEwGroup}_live`, handleLiveUpdate);
-      socket.off("electricity:custom_pm_live", handleLiveUpdate);
-      socket.off("electricity:pm_live_update", handleLiveUpdate);
-    };
-  }, [selectedEwGroup, isPageActive]);
 
   const [customSpecs, setCustomSpecs] = useState<Record<string, any>>({});
   const [customCoverage, setCustomCoverage] = useState<Record<string, any[]>>({});
@@ -3981,7 +3926,7 @@ export default function PowerDistribution() {
 
           {/* ═══════════ TOTAL MDP SUMMARY CARD (Factory 1: MDP-1.1, MDP-1.2, MDP-2, MDP-3) ═══════════ */}
           <div className="absolute z-30" style={{ left: 63, top: 560, width: 424 }}>
-            <div className={`px-4 h-[52px] rounded-2xl border shadow-sm flex items-center justify-between transition duration-300 ${
+            <div className={`px-4 h-[52px] rounded-2xl border shadow-sm flex items-center justify-between gap-3 transition-colors duration-300 ${
               !loadingTrafos && isAllF1Off
                 ? (isDark ? "bg-rose-950/35 border-rose-500/50 text-white" : "bg-rose-50/90 border-rose-300 text-slate-800")
                 : (isDark ? "bg-blue-950/40 border-blue-500/40 text-white" : "bg-blue-50/90 border-blue-300 text-slate-800")
@@ -3994,10 +3939,10 @@ export default function PowerDistribution() {
                   MDP-1.1 • MDP-1.2 • MDP-2 • MDP-3
                 </div>
               </div>
-              <div className="flex items-center gap-4 text-right shrink-0">
+              <div className="flex items-center gap-3.5 text-right shrink-0">
                 <div>
                   <div className="text-[8.5px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap">Total Kapasitas</div>
-                  <div className="text-[12px] font-black font-mono text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                  <div className="text-[12px] font-black font-mono tabular-nums text-blue-700 dark:text-blue-300 whitespace-nowrap">
                     {f1TotalCapacityKva.toLocaleString("id-ID")} kVA
                   </div>
                 </div>
@@ -4011,7 +3956,7 @@ export default function PowerDistribution() {
                       OFF / MATI
                     </div>
                   ) : (
-                    <div className={`whitespace-nowrap ${f1TotalKw !== null ? "text-[12px] font-black font-mono text-blue-700 dark:text-sky-400" : "text-[8px] font-bold text-amber-500"}`}>
+                    <div className={`whitespace-nowrap ${f1TotalKw !== null ? "text-[12px] font-black font-mono tabular-nums text-blue-700 dark:text-sky-400" : "text-[8px] font-bold text-amber-500"}`}>
                       {f1TotalKw !== null ? `${f1TotalKw.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kW` : NO_REALTIME_API}
                     </div>
                   )}
@@ -4021,8 +3966,8 @@ export default function PowerDistribution() {
           </div>
 
           {/* ═══════════ TOTAL PUTR SUMMARY CARD (Factory 2: PUTR-1, PUTR-2, PUTR-NEW) ═══════════ */}
-          <div className="absolute z-30" style={{ left: 750, top: 560, width: 350 }}>
-            <div className={`px-3.5 h-[52px] rounded-2xl border shadow-sm flex items-center justify-between transition duration-300 ${
+          <div className="absolute z-30" style={{ left: 713, top: 560, width: 424 }}>
+            <div className={`px-4 h-[52px] rounded-2xl border shadow-sm flex items-center justify-between gap-3 transition-colors duration-300 ${
               !loadingTrafos && isAllF2Off
                 ? (isDark ? "bg-rose-950/35 border-rose-500/50 text-white" : "bg-rose-50/90 border-rose-300 text-slate-800")
                 : (isDark ? "bg-emerald-950/35 border-emerald-500/40 text-white" : "bg-emerald-50/90 border-emerald-300 text-slate-800")
@@ -4035,10 +3980,10 @@ export default function PowerDistribution() {
                   PUTR-1 • PUTR-2 • PUTR-NEW
                 </div>
               </div>
-              <div className="flex items-center gap-3 text-right shrink-0">
+              <div className="flex items-center gap-3.5 text-right shrink-0">
                 <div>
                   <div className="text-[8.5px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap">Total Kapasitas</div>
-                  <div className="text-[12px] font-black font-mono text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                  <div className="text-[12px] font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
                     {f2TotalCapacityKva.toLocaleString("id-ID")} kVA
                   </div>
                 </div>
@@ -4052,7 +3997,7 @@ export default function PowerDistribution() {
                       OFF / MATI
                     </div>
                   ) : (
-                    <div className={`whitespace-nowrap ${f2TotalKw !== null ? "text-[12px] font-black font-mono text-emerald-700 dark:text-emerald-400" : "text-[8px] font-bold text-amber-500"}`}>
+                    <div className={`whitespace-nowrap ${f2TotalKw !== null ? "text-[12px] font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400" : "text-[8px] font-bold text-amber-500"}`}>
                       {f2TotalKw !== null ? `${f2TotalKw.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kW` : NO_REALTIME_API}
                     </div>
                   )}
@@ -4147,8 +4092,6 @@ export default function PowerDistribution() {
                 onClick={() => {
                   if (selectedEwGroup === grp) return;
                   setSelectedEwGroup(grp);
-                  setEwPowerMeters([]);
-                  setLoadingEw(true);
                 }}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold uppercase transition-all cursor-pointer ${
                   selectedEwGroup === grp
