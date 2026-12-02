@@ -347,6 +347,7 @@ export async function fetchLatestReadingPerPm(table: SourceTable): Promise<RawPm
 }
 
 const FULL_PARAM_COLUMNS = [
+  "status",
   "volt_ab",
   "volt_bc",
   "volt_ca",
@@ -371,7 +372,9 @@ const FULL_PARAM_COLUMNS = [
   "thd_current_a",
   "thd_current_b",
   "thd_current_c",
-  "active_energy"
+  "active_energy",
+  "kvarh",
+  "kvah"
 ] as const;
 
 const tableColumnCache = new Map<SourceTable, Set<string>>();
@@ -398,7 +401,7 @@ export async function fetchLatestFullPmParams(
 ): Promise<{
   tStamp: string | null;
   sourceTable: SourceTable | null;
-  values: Record<string, number>;
+  values: Record<string, number | null>;
 }> {
   const normId = String(pmId || "").trim().toUpperCase();
   if (!normId) return { tStamp: null, sourceTable: null, values: {} };
@@ -444,14 +447,38 @@ export async function fetchLatestFullPmParams(
       if (rows.length === 0) continue;
 
       const row = rows[0];
-      const values: Record<string, number> = {};
+      const values: Record<string, number | null> = {};
+      let nonNullCount = 0;
       for (const col of selectable) {
-        const n = toNum(row[col]);
-        if (n !== null) {
-          values[col] = n;
+        if (col === "status") {
+          const rawSt = row[col];
+          if (rawSt === null || rawSt === undefined) {
+            values[col] = null;
+          } else if (typeof rawSt === "boolean") {
+            values[col] = rawSt ? 1 : 0;
+            nonNullCount++;
+          } else if (typeof rawSt === "number" && Number.isFinite(rawSt)) {
+            values[col] = rawSt !== 0 ? 1 : 0;
+            nonNullCount++;
+          } else {
+            const s = String(rawSt).trim().toLowerCase();
+            if (s === "true" || s === "t" || s === "1" || s === "online") {
+              values[col] = 1;
+              nonNullCount++;
+            } else if (s === "false" || s === "f" || s === "0" || s === "offline") {
+              values[col] = 0;
+              nonNullCount++;
+            } else {
+              values[col] = null;
+            }
+          }
+          continue;
         }
+        const n = toNum(row[col]);
+        values[col] = n;
+        if (n !== null) nonNullCount++;
       }
-      if (Object.keys(values).length > 0) {
+      if (nonNullCount > 0) {
         return {
           tStamp: row.t_stamp ? String(row.t_stamp) : null,
           sourceTable: table,

@@ -189,6 +189,11 @@ function rowStatusMeta(status: CrosscheckRowStatus, scaleFactor?: string | null)
         label: "✕ Tidak Sesuai",
         cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40"
       };
+    case "missing_in_endpoint":
+      return {
+        label: "✕ Hilang di Ignition",
+        cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40"
+      };
     case "single_source":
       return {
         label: "• 1 Sumber",
@@ -282,17 +287,27 @@ function buildSummaryFromRecordReport(
     comparedParams: report.stats.comparedParams,
     matchCount: report.stats.matchCount,
     slightDiffCount: report.stats.slightDiffCount,
-    mismatchCount: report.stats.mismatchCount + report.stats.scaleMismatchCount,
+    mismatchCount:
+      report.stats.mismatchCount +
+      report.stats.scaleMismatchCount +
+      (report.stats.missingInEndpointCount ?? 0),
     overallStatus: report.overallStatus,
     lastAnalyzedAt: record.lastAnalyzedAt
   };
 }
 
-function formatParamValue(val: number, key: CrosscheckParamKey): string {
+function isExtractedNull(item: CrosscheckExtractedValue | null | undefined): boolean {
+  if (!item) return false;
+  return item.isNull === true || item.value === null || typeof item.value !== "number" || !Number.isFinite(item.value);
+}
+
+function formatParamValue(val: number | null | undefined, key: CrosscheckParamKey): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "null";
+  if (key === "status") return val !== 0 ? "1 (Online)" : "0 (Offline)";
   if (key === "power_factor") return fmtNumber(val, 3);
   if (key === "frequency") return fmtNumber(val, 2);
-  if (key === "active_energy") {
-    return Math.abs(val) >= 1000 ? fmtNumber(val, 2) : fmtNumber(val, 2);
+  if (key === "active_energy" || key === "kvarh" || key === "kvah") {
+    return fmtNumber(val, 2);
   }
   return fmtNumber(val, 2);
 }
@@ -395,8 +410,10 @@ function EditableParamCell({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
 
+  const itemIsNull = isExtractedNull(item);
+
   const startEdit = () => {
-    setDraft(item ? String(item.value) : "");
+    setDraft(item && !itemIsNull && item.value !== null ? String(item.value) : "");
     setEditing(true);
   };
 
@@ -411,7 +428,7 @@ function EditableParamCell({
     }
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) return;
-    if (item && !item.manualOverride && Math.abs(parsed - item.value) < 1e-9) return;
+    if (item && !item.manualOverride && !itemIsNull && item.value !== null && Math.abs(parsed - item.value) < 1e-9) return;
     await onSave(parsed);
   };
 
@@ -454,10 +471,21 @@ function EditableParamCell({
     <div className="group flex items-start justify-between gap-1.5 min-w-[125px]">
       {item ? (
         <div className="min-w-0">
-          <div className="flex items-center gap-1 font-mono text-xs font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-            <span>{formatParamValue(item.value, paramKey)}</span>
-            {unit && <span className="text-[10px] font-semibold text-slate-400">{unit}</span>}
-          </div>
+          {itemIsNull ? (
+            <div className="flex items-center gap-1 whitespace-nowrap">
+              <span
+                className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 font-mono text-[11px] font-extrabold text-rose-700 dark:text-rose-300"
+                title={item.rawText}
+              >
+                null
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 font-mono text-xs font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+              <span>{formatParamValue(item.value, paramKey)}</span>
+              {unit && <span className="text-[10px] font-semibold text-slate-400">{unit}</span>}
+            </div>
+          )}
           <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-slate-400">
             {item.manualOverride ? (
               <span className="px-1 py-0.2 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 font-bold">
@@ -465,7 +493,7 @@ function EditableParamCell({
               </span>
             ) : item.isLiveEndpoint ? (
               <span className="px-1 py-0.2 rounded bg-violet-500/15 text-violet-600 dark:text-violet-300 font-bold">
-                Live DB
+                Live Ignition
               </span>
             ) : (
               <span
@@ -786,6 +814,9 @@ export function PmCrosscheckPanel({
       const json = await postJson<{
         ok: boolean;
         capturedCount: number;
+        validCount?: number;
+        nullCount?: number;
+        rawTotalKeyCount?: number | null;
         tStamp: string | null;
         sourceOrigin?: string;
         sourceLabel?: string;
@@ -798,10 +829,15 @@ export function PmCrosscheckPanel({
       setReport(json.report);
       onSummaryUpdated(activePmId, buildSummaryFromRecordReport(json.record, json.report));
       setShowHistoricalPicker(false);
+      const expectedTotal = json.report?.completeness?.expectedTotal ?? 28;
+      const validCnt = json.validCount ?? json.capturedCount;
+      const nullCnt = json.nullCount ?? 0;
       setNotice(
-        `Berhasil menarik ${json.capturedCount} parameter dari ${json.sourceLabel || "Endpoint Live"} (${
+        `Berhasil menarik ${json.capturedCount}/${expectedTotal} parameter (${validCnt} valid${
+          nullCnt > 0 ? `, ${nullCnt} null` : ""
+        }) dari ${json.sourceLabel || "Endpoint Live"} (${
           json.tStamp || "detik ini"
-        } WIB) untuk ${activePmId}. Tanpa perlu foto Endpoint!`
+        } WIB) untuk ${activePmId}.`
       );
     } catch (err) {
       setError(parseApiError(err));
@@ -963,7 +999,10 @@ export function PmCrosscheckPanel({
       return;
     }
 
-    const totalBad = report.stats.mismatchCount + report.stats.scaleMismatchCount;
+    const totalBad =
+      report.stats.mismatchCount +
+      report.stats.scaleMismatchCount +
+      (report.stats.missingInEndpointCount ?? 0);
     if (totalBad > 0) {
       const proceed = window.confirm(
         `Perhatian: masih ada ${totalBad} parameter TIDAK SESUAI pada ${activePmId}.\n\nTetap simpan ringkasan catatan hasil crosscheck ini ke Checklist Verifikasi PM (tanpa menandai sumber yang belum sesuai)?`
@@ -1027,11 +1066,11 @@ export function PmCrosscheckPanel({
       r.group,
       r.label,
       r.unit,
-      r.ewon?.value ?? "",
+      isExtractedNull(r.ewon) ? "NULL" : r.ewon?.value ?? "",
       r.ewon?.imageName ?? "",
-      r.endpoint?.value ?? "",
+      isExtractedNull(r.endpoint) ? "NULL" : r.endpoint?.value ?? "",
       r.endpoint?.imageName ?? "",
-      r.panel_lcd?.value ?? "",
+      isExtractedNull(r.panel_lcd) ? "NULL" : r.panel_lcd?.value ?? "",
       r.panel_lcd?.imageName ?? "",
       r.maxAbsDiff ?? "",
       r.maxPctDiff ?? "",
@@ -1078,7 +1117,12 @@ export function PmCrosscheckPanel({
 
     return fullList.filter((r) => {
       if (rowFilter === "issues") {
-        return r.status === "mismatch" || r.status === "scale_mismatch" || r.status === "slight_diff";
+        return (
+          r.status === "mismatch" ||
+          r.status === "scale_mismatch" ||
+          r.status === "missing_in_endpoint" ||
+          r.status === "slight_diff"
+        );
       }
       if (rowFilter === "match") return r.status === "match";
       if (rowFilter === "single") return r.status === "single_source";
@@ -1433,7 +1477,13 @@ export function PmCrosscheckPanel({
             {report && (
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <span className="px-2.5 py-1 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-bold">
-                  eWON: {report.sourceCoverage.ewonImages} foto • {report.sourceCoverage.ewonParams} param
+                  eWON: {report.sourceCoverage.ewonImages} foto • {report.sourceCoverage.ewonParams}/
+                  {report.completeness?.expectedTotal ?? (paramSpecs.length || 28)} param
+                  {(report.completeness?.ewon.nullCount ?? 0) > 0 && (
+                    <span className="ml-1 text-rose-600 dark:text-rose-400">
+                      ({report.completeness!.ewon.nullCount} null)
+                    </span>
+                  )}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg border border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300 font-bold">
                   Endpoint: {report.sourceCoverage.endpointImages > 0 ? `${report.sourceCoverage.endpointImages} foto` : ""}
@@ -1449,7 +1499,13 @@ export function PmCrosscheckPanel({
                     : report.sourceCoverage.endpointImages === 0
                     ? "Belum ditarik"
                     : ""}{" "}
-                  • {report.sourceCoverage.endpointParams} param
+                  • {report.sourceCoverage.endpointParams}/
+                  {report.completeness?.expectedTotal ?? (paramSpecs.length || 28)} param
+                  {(report.completeness?.endpoint.nullCount ?? 0) > 0 && (
+                    <span className="ml-1 text-rose-600 dark:text-rose-400">
+                      ({report.completeness!.endpoint.nullCount} null)
+                    </span>
+                  )}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-bold">
                   Panel LCD: {report.sourceCoverage.panelLcdImages} foto • {report.sourceCoverage.panelLcdParams} param
@@ -1834,6 +1890,108 @@ export function PmCrosscheckPanel({
             </div>
           )}
 
+          {/* 2B. AUDIT KELENGKAPAN 28 PARAMETER STANDAR (IGNITION ENDPOINT & EWON) */}
+          {report?.completeness &&
+            (report.completeness.endpoint.detectedTotal > 0 || report.completeness.ewon.detectedTotal > 0) && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {(
+                  [
+                    {
+                      id: "endpoint",
+                      title: "Kelengkapan Parameter Ignition (Endpoint)",
+                      accent: "violet",
+                      data: report.completeness.endpoint
+                    },
+                    {
+                      id: "ewon",
+                      title: "Kelengkapan Parameter eWON Flexy",
+                      accent: "sky",
+                      data: report.completeness.ewon
+                    }
+                  ] as const
+                ).map((box) => {
+                  const exp = report.completeness!.expectedTotal;
+                  const labelFor = (k: CrosscheckParamKey) =>
+                    paramSpecs.find((s) => s.key === k)?.label || k;
+                  const hasData = box.data.detectedTotal > 0;
+                  const badgeCls = !hasData
+                    ? "bg-slate-500/10 text-slate-500 border-slate-300/60 dark:border-slate-700"
+                    : box.data.isComplete
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                    : box.data.nullCount > 0 || (box.id === "endpoint" && box.data.missingCount > 0)
+                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35"
+                    : "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35";
+                  const badgeText = !hasData
+                    ? "Belum Ada Data"
+                    : box.data.isComplete
+                    ? `✓ Lengkap ${exp}/${exp}`
+                    : `${box.data.validCount}/${exp} Valid`;
+
+                  return (
+                    <div
+                      key={box.id}
+                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-xs space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          {box.title}
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${badgeCls}`}>
+                          {badgeText}
+                        </span>
+                      </div>
+
+                      {hasData ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold">
+                              Terdeteksi: {box.data.detectedTotal}/{exp}
+                              {box.data.rawTotalKeyCount ? ` (JSON: ${box.data.rawTotalKeyCount} key)` : ""}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">
+                              ✓ {box.data.validCount} valid
+                            </span>
+                            {box.data.nullCount > 0 && (
+                              <span className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold">
+                                ✕ {box.data.nullCount} null
+                              </span>
+                            )}
+                            {box.data.missingCount > 0 && (
+                              <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold">
+                                ⚠ {box.data.missingCount} belum terbaca/kurang
+                              </span>
+                            )}
+                          </div>
+
+                          {box.data.nullKeys.length > 0 && (
+                            <div className="rounded-xl border border-rose-500/30 bg-rose-500/[0.06] px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+                              <span className="font-extrabold">Bernilai null: </span>
+                              <span>{box.data.nullKeys.map(labelFor).join(", ")}</span>
+                            </div>
+                          )}
+
+                          {box.data.missingKeys.length > 0 && (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                              <span className="font-extrabold">
+                                {box.id === "endpoint" ? "Belum ada di Endpoint: " : "Belum terbaca di foto eWON: "}
+                              </span>
+                              <span>{box.data.missingKeys.map(labelFor).join(", ")}</span>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">
+                          {box.id === "endpoint"
+                            ? "Klik '⚡ Tarik Value Endpoint Saat Ini' atau unggah screenshot Endpoint untuk memverifikasi kelengkapan 28 parameter Ignition."
+                            : "Unggah screenshot tabel tag eWON Flexy untuk memverifikasi kelengkapan 28 parameter eWON."}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
           {/* 3. PARAMETER-BY-PARAMETER 3-WAY COMPARISON TABLE */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -1856,6 +2014,7 @@ export function PmCrosscheckPanel({
                         label: `Selisih/Beda (${
                           (report?.stats.mismatchCount ?? 0) +
                           (report?.stats.scaleMismatchCount ?? 0) +
+                          (report?.stats.missingInEndpointCount ?? 0) +
                           (report?.stats.slightDiffCount ?? 0)
                         })`
                       },
@@ -1885,7 +2044,7 @@ export function PmCrosscheckPanel({
                     onChange={(e) => setShowAll25Params(e.target.checked)}
                     className="rounded border-slate-300 text-sky-500 focus:ring-sky-500"
                   />
-                  <span>Tampilkan semua 25 param</span>
+                  <span>Tampilkan semua {paramSpecs.length || 28} param</span>
                 </label>
 
                 <button
@@ -1964,14 +2123,16 @@ export function PmCrosscheckPanel({
                       <td colSpan={7} className="px-4 py-10 text-center text-xs text-slate-400 font-semibold">
                         {report && report.rows.length > 0
                           ? "Tidak ada parameter yang cocok dengan filter status saat ini."
-                          : "Belum ada parameter terbaca. Unggah gambar lalu klik Analisis & Crosscheck Otomatis, atau centang 'Tampilkan semua 25 param' untuk input manual."}
+                          : `Belum ada parameter terbaca. Unggah gambar lalu klik Analisis & Crosscheck Otomatis, atau centang 'Tampilkan semua ${paramSpecs.length || 28} param' untuk input manual.`}
                       </td>
                     </tr>
                   ) : (
                     displayedRows.map((row) => {
                       const stMeta = rowStatusMeta(row.status, row.scaleFactorDetected);
                       const rowBg =
-                        row.status === "mismatch" || row.status === "scale_mismatch"
+                        row.status === "mismatch" ||
+                        row.status === "scale_mismatch" ||
+                        row.status === "missing_in_endpoint"
                           ? "bg-rose-500/[0.05] hover:bg-rose-500/[0.09]"
                           : row.status === "slight_diff"
                           ? "bg-amber-500/[0.04] hover:bg-amber-500/[0.08]"
@@ -2130,8 +2291,16 @@ export function PmCrosscheckPanel({
                             OCR: {p.rawText}
                           </div>
                         </div>
-                        <div className="text-right font-mono font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                          {formatParamValue(p.value, p.key)} {p.unit}
+                        <div className="text-right font-mono font-extrabold whitespace-nowrap">
+                          {isExtractedNull(p) ? (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px]">
+                              null
+                            </span>
+                          ) : (
+                            <span className="text-slate-900 dark:text-white">
+                              {formatParamValue(p.value, p.key)} {p.unit}
+                            </span>
+                          )}
                         </div>
                       </div>
                     ))}

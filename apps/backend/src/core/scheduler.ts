@@ -1246,6 +1246,173 @@ function hasAnyNumericPmReading(rec: ElectricPmRecord | undefined | null): boole
 }
 
 /**
+ * Extracts raw, UNSANITIZED parameter values directly from an Ignition WebDev JSON payload
+ * for a specific Power Meter so the PM Crosscheck tool sees:
+ *  - exact raw numeric values (including wrong scales or corrupted floats like 4.85e+18 / 2.09 V)
+ *  - exact keys present with `null` values (e.g. `Current_B_PM140: null`, `Status_PM206: null`)
+ *  - exact keys completely absent from Ignition JSON (e.g. missing `KVARH` / `KVAH`)
+ */
+function extractRawIgnitionPmParams(
+  rawPayload: any,
+  normId: string
+): {
+  values: Record<string, number | null>;
+  rawTexts: Record<string, string>;
+  rawTotalKeyCount: number;
+} | null {
+  if (!rawPayload || typeof rawPayload !== "object") return null;
+
+  // Locate the sub-object belonging to normId (supports nested `{ PM140: {...} }`, array, or flat incoming endpoint)
+  let pmObj: Record<string, any> | null = null;
+  if (Array.isArray(rawPayload)) {
+    for (const item of rawPayload) {
+      if (!item || typeof item !== "object") continue;
+      for (const k of Object.keys(item)) {
+        const cleaned = k.replace(/PM(?:5500|5560|8000)(?:_WF[12])?_/gi, "");
+        const m = cleaned.match(/(?:PM|pm)_?(\d+[A-Z0-9]*)/i);
+        if (m && `PM${m[1].toUpperCase()}` === normId) {
+          pmObj = item;
+          break;
+        }
+      }
+      if (pmObj) break;
+    }
+  } else {
+    for (const [k, v] of Object.entries(rawPayload)) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        let candidateId = k.toUpperCase().trim();
+        if (!candidateId.startsWith("PM")) {
+          const m = k.match(/(\d+)/);
+          if (m) candidateId = `PM${m[1]}`;
+        }
+        if (candidateId === normId) {
+          pmObj = v as Record<string, any>;
+          break;
+        }
+      }
+    }
+    if (!pmObj) {
+      // Flat endpoint payload (e.g., electric_pln, electric_wf1, electric_wf2, or legacy flat object)
+      pmObj = rawPayload as Record<string, any>;
+    }
+  }
+
+  if (!pmObj) return null;
+  const objKeys = Object.keys(pmObj);
+  if (objKeys.length === 0) return null;
+
+  const cleanNum = normId.replace(/\D/g, "");
+  const findKey = (prefixes: string[], regexFallback?: RegExp): string | null => {
+    for (const p of prefixes) {
+      if (Object.prototype.hasOwnProperty.call(pmObj, p)) return p;
+      const candidates = [
+        `${p}_${normId}`,
+        `${p}_${normId.toLowerCase()}`,
+        `${p}_pm${cleanNum}`,
+        `${p}_PM${cleanNum}`,
+        `${p}_${cleanNum}`,
+        `${p}__${normId}`,
+        `${p}__pm${cleanNum}`
+      ];
+      for (const ck of candidates) {
+        if (Object.prototype.hasOwnProperty.call(pmObj, ck)) return ck;
+      }
+    }
+    if (regexFallback) {
+      for (const k of objKeys) {
+        if (regexFallback.test(k)) return k;
+      }
+    }
+    return null;
+  };
+
+  const specs: Array<{ key: string; prefixes: string[]; regex?: RegExp; isStatus?: boolean }> = [
+    {
+      key: "status",
+      prefixes: [
+        "Status",
+        "status",
+        "Status_PM8000",
+        "Status_PM5500",
+        "Status_PM5560",
+        "Status_PM5500_WF1",
+        "Status_PM5500_WF2"
+      ],
+      regex: /^status(_|$)/i,
+      isStatus: true
+    },
+    {
+      key: "active_energy",
+      prefixes: ["ActiveEnergy", "Active_Energy", "Total_Active_Energy", "Energy_Active_Total", "KWh", "kWh", "kwh"]
+    },
+    { key: "kvarh", prefixes: KVARH_KEY_CANDIDATES, regex: KVARH_KEY_REGEX },
+    { key: "kvah", prefixes: KVAH_KEY_CANDIDATES, regex: KVAH_KEY_REGEX },
+    {
+      key: "active_power_total",
+      prefixes: ["Active_Power_Total", "Active_Power", "ActivePower", "KW", "kW", "kw", "Power_Total", "Power"]
+    },
+    { key: "reactive_power_total", prefixes: ["Reactive_Power_Total", "Reactive_Power"] },
+    { key: "apparent_power_total", prefixes: ["Apparent_Power_Total", "Apparent_Power"] },
+    { key: "power_factor", prefixes: ["Power_Factor", "PF"] },
+    { key: "volt_ab", prefixes: ["VoltAB", "Volt_AB"] },
+    { key: "volt_bc", prefixes: ["VoltBC", "Volt_BC"] },
+    { key: "volt_ca", prefixes: ["VoltCA", "Volt_CA"] },
+    { key: "volt_ll", prefixes: ["Volt_LL", "VoltLL"] },
+    { key: "volt_an", prefixes: ["VoltAN", "Volt_AN"] },
+    { key: "volt_bn", prefixes: ["VoltBN", "Volt_BN"] },
+    { key: "volt_cn", prefixes: ["VoltCN", "Volt_CN"] },
+    { key: "volt_ln", prefixes: ["VoltLN", "Volt_LN"] },
+    { key: "current_a", prefixes: ["Current_A", "CurrentA"] },
+    { key: "current_b", prefixes: ["Current_B", "CurrentB"] },
+    { key: "current_c", prefixes: ["Current_C", "CurrentC"] },
+    { key: "frequency", prefixes: ["Frequency", "Freq"] },
+    { key: "voltage_unbalance", prefixes: ["Volatage_Unbalance", "Voltage_Unbalance"] },
+    { key: "current_unbalance", prefixes: ["Current_Umbalance", "Current_Unbalance"] },
+    { key: "thd_volt_a", prefixes: ["THD_Volt_A"] },
+    { key: "thd_volt_b", prefixes: ["THD_Volt_B"] },
+    { key: "thd_volt_c", prefixes: ["THD_Volt_C"] },
+    { key: "thd_current_a", prefixes: ["THD_Current_A"] },
+    { key: "thd_current_b", prefixes: ["THD_Current_B"] },
+    { key: "thd_current_c", prefixes: ["THD_Current_C"] }
+  ];
+
+  const values: Record<string, number | null> = {};
+  const rawTexts: Record<string, string> = {};
+
+  for (const sp of specs) {
+    const matchedKey = findKey(sp.prefixes, sp.regex);
+    if (!matchedKey) continue;
+    const rawVal = pmObj[matchedKey];
+    if (rawVal === null || rawVal === undefined || rawVal === "") {
+      values[sp.key] = null;
+      rawTexts[sp.key] = `${matchedKey}: null`;
+      continue;
+    }
+    if (sp.isStatus) {
+      const b = parseStatusBool(rawVal);
+      if (b === null) {
+        values[sp.key] = null;
+        rawTexts[sp.key] = `${matchedKey}: ${String(rawVal)}`;
+      } else {
+        values[sp.key] = b ? 1 : 0;
+        rawTexts[sp.key] = `${matchedKey}: ${String(rawVal)}`;
+      }
+      continue;
+    }
+    const num = Number(rawVal);
+    if (Number.isFinite(num)) {
+      values[sp.key] = num;
+      rawTexts[sp.key] = `${matchedKey}: ${String(rawVal)}`;
+    } else {
+      values[sp.key] = null;
+      rawTexts[sp.key] = `${matchedKey}: ${String(rawVal)}`;
+    }
+  }
+
+  return { values, rawTexts, rawTotalKeyCount: objKeys.length };
+}
+
+/**
  * On-demand live fetch of a single Power Meter directly from the real-time WebDev HTTP Endpoint
  * at this exact second (used by PM Crosscheck "Tarik Value Endpoint Saat Ini"), falling back to
  * the 1-second live in-memory scheduler cache if the direct request times out.
@@ -1257,6 +1424,9 @@ export const fetchLivePmEndpointSnapshot = async (
   record: ElectricPmRecord;
   origin: "live_endpoint_http" | "live_endpoint_cache";
   endpointName: string;
+  rawValues?: Record<string, number | null>;
+  rawTexts?: Record<string, string>;
+  rawTotalKeyCount?: number | null;
 } | null> => {
   const normId = String(pmId || "").trim().toUpperCase();
   if (!normId) return null;
@@ -1282,11 +1452,15 @@ export const fetchLivePmEndpointSnapshot = async (
       if (raw) {
         const parsed = parseEwApi(raw, ts, resolvedGroup);
         const found = parsed.find((r) => r.pm_id.toUpperCase() === normId);
-        if (found && hasAnyNumericPmReading(found)) {
+        const rawInspected = extractRawIgnitionPmParams(raw, normId);
+        if (found && (hasAnyNumericPmReading(found) || (rawInspected && Object.keys(rawInspected.values).length > 0))) {
           return {
             record: found,
             origin: "live_endpoint_http",
-            endpointName
+            endpointName,
+            rawValues: rawInspected?.values,
+            rawTexts: rawInspected?.rawTexts,
+            rawTotalKeyCount: rawInspected?.rawTotalKeyCount ?? null
           };
         }
       }
@@ -1311,6 +1485,10 @@ export const fetchLivePmEndpointSnapshot = async (
           volt_bc: p.volt_bc ?? null,
           volt_ca: p.volt_ca ?? null,
           volt_ll: p.volt_ll ?? null,
+          volt_an: p.volt_an ?? null,
+          volt_bn: p.volt_bn ?? null,
+          volt_cn: p.volt_cn ?? null,
+          volt_ln: p.volt_ln ?? null,
           current_a: p.current_a ?? null,
           current_b: p.current_b ?? null,
           current_c: p.current_c ?? null,
@@ -1327,13 +1505,19 @@ export const fetchLivePmEndpointSnapshot = async (
           thd_current_a: p.thd_current_a ?? null,
           thd_current_b: p.thd_current_b ?? null,
           thd_current_c: p.thd_current_c ?? null,
-          active_energy: p.active_energy ?? null
+          active_energy: p.active_energy ?? null,
+          kvarh: p.kvarh ?? null,
+          kvah: p.kvah ?? null
         };
+        const rawInspected = extractRawIgnitionPmParams(raw, normId);
         if (hasAnyNumericPmReading(rec)) {
           return {
             record: rec,
             origin: "live_endpoint_http",
-            endpointName: incomingEp
+            endpointName: incomingEp,
+            rawValues: rawInspected?.values,
+            rawTexts: rawInspected?.rawTexts,
+            rawTotalKeyCount: rawInspected?.rawTotalKeyCount ?? null
           };
         }
       }

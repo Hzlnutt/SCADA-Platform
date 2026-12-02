@@ -262,7 +262,10 @@ export type CrosscheckSourceTag = CrosscheckSource | "auto";
 export type CrosscheckConfidence = "high" | "medium" | "low";
 
 export type CrosscheckParamKey =
+  | "status"
   | "active_energy"
+  | "kvarh"
+  | "kvah"
   | "active_power_total"
   | "reactive_power_total"
   | "apparent_power_total"
@@ -301,7 +304,8 @@ export interface CrosscheckParamSpec {
 
 export interface CrosscheckExtractedValue {
   key: CrosscheckParamKey;
-  value: number;
+  value: number | null;
+  isNull?: boolean;
   unit: string;
   rawText: string;
   confidence: CrosscheckConfidence;
@@ -334,6 +338,7 @@ export type CrosscheckRowStatus =
   | "slight_diff"
   | "scale_mismatch"
   | "mismatch"
+  | "missing_in_endpoint"
   | "single_source"
   | "missing";
 
@@ -368,6 +373,17 @@ export type CrosscheckLiveEndpointOrigin =
   | "db_minute_latest"
   | "db_minute_at_time";
 
+export interface CrosscheckSourceCompleteness {
+  detectedTotal: number;
+  validCount: number;
+  nullCount: number;
+  missingCount: number;
+  nullKeys: CrosscheckParamKey[];
+  missingKeys: CrosscheckParamKey[];
+  rawTotalKeyCount?: number | null;
+  isComplete: boolean;
+}
+
 export interface PmCrosscheckRecord {
   pmId: string;
   toleranceMode?: CrosscheckToleranceMode;
@@ -377,6 +393,7 @@ export interface PmCrosscheckRecord {
     tStamp: string | null;
     sourceOrigin?: CrosscheckLiveEndpointOrigin;
     sourceLabel?: string;
+    rawTotalKeyCount?: number | null;
     values: Record<string, CrosscheckExtractedValue>;
   } | null;
   manualOverrides: Partial<Record<CrosscheckSource, Record<string, CrosscheckExtractedValue>>>;
@@ -403,6 +420,16 @@ export interface PmCrosscheckReport {
     autoImages: number;
     hasLiveEndpoint: boolean;
   };
+  completeness?: {
+    expectedTotal: number;
+    endpoint: CrosscheckSourceCompleteness;
+    ewon: CrosscheckSourceCompleteness;
+    panelLcd: {
+      detectedTotal: number;
+      validCount: number;
+      nullCount: number;
+    };
+  };
   stats: {
     totalDetectedParams: number;
     comparedParams: number;
@@ -410,6 +437,8 @@ export interface PmCrosscheckReport {
     slightDiffCount: number;
     scaleMismatchCount: number;
     mismatchCount: number;
+    missingInEndpointCount?: number;
+    nullValueCount?: number;
     singleSourceCount: number;
   };
   pairs: {

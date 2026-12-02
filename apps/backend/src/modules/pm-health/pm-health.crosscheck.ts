@@ -25,6 +25,7 @@ import type {
   CrosscheckParamKey,
   CrosscheckRowStatus,
   CrosscheckSource,
+  CrosscheckSourceCompleteness,
   CrosscheckSourceTag,
   CrosscheckToleranceMode,
   PmCrosscheckRecord,
@@ -230,8 +231,12 @@ export interface CrosscheckParamSpec {
 }
 
 export const CROSSCHECK_PARAM_SPECS: CrosscheckParamSpec[] = [
+  // Status
+  { key: "status", label: "Status PM", group: "Status", unit: "", tightPct: 0, tightAbs: 0, driftPct: 0, driftAbs: 0 },
   // Energi
-  { key: "active_energy", label: "Active Energy", group: "Energi", unit: "kWh", tightPct: 0.5, tightAbs: 5, driftPct: 2.0, driftAbs: 25 },
+  { key: "active_energy", label: "Active Energy (kWh)", group: "Energi", unit: "kWh", tightPct: 0.5, tightAbs: 5, driftPct: 2.0, driftAbs: 25 },
+  { key: "kvarh", label: "Reactive Energy (kVARh)", group: "Energi", unit: "kVARh", tightPct: 0.5, tightAbs: 5, driftPct: 2.0, driftAbs: 25 },
+  { key: "kvah", label: "Apparent Energy (kVAh)", group: "Energi", unit: "kVAh", tightPct: 0.5, tightAbs: 5, driftPct: 2.0, driftAbs: 25 },
   // Daya
   { key: "active_power_total", label: "Active Power Total", group: "Daya", unit: "kW", tightPct: 3.5, tightAbs: 0.6, driftPct: 10.0, driftAbs: 2.0 },
   { key: "reactive_power_total", label: "Reactive Power Total", group: "Daya", unit: "kVAR", tightPct: 5.0, tightAbs: 0.8, driftPct: 12.0, driftAbs: 2.5 },
@@ -316,6 +321,9 @@ function effectiveTolerances(
   spec: CrosscheckParamSpec,
   mode: CrosscheckToleranceMode
 ): { tightPct: number; tightAbs: number; driftPct: number; driftAbs: number } {
+  if (spec.key === "status") {
+    return { tightPct: 0, tightAbs: 0, driftPct: 0, driftAbs: 0 };
+  }
   if (mode === "strict") {
     return {
       tightPct: spec.tightPct,
@@ -325,10 +333,11 @@ function effectiveTolerances(
     };
   }
   const isDynamic = DYNAMIC_LOAD_PARAMS.has(spec.key);
+  const isEnergy = spec.key === "active_energy" || spec.key === "kvarh" || spec.key === "kvah";
   if (mode === "normal") {
     // Handles ~5-30s field gap: relaxes fluctuating load params, keeps voltage/freq/energy strict
-    const tm = isDynamic ? 1.55 : spec.key === "active_energy" ? 1.2 : 1.1;
-    const dm = isDynamic ? 1.7 : spec.key === "active_energy" ? 1.3 : 1.15;
+    const tm = isDynamic ? 1.55 : isEnergy ? 1.2 : 1.1;
+    const dm = isDynamic ? 1.7 : isEnergy ? 1.3 : 1.15;
     return {
       tightPct: spec.tightPct * tm,
       tightAbs: spec.tightAbs * tm,
@@ -337,8 +346,8 @@ function effectiveTolerances(
     };
   }
   // "relaxed": Handles ~1-5 minute field walk gap while still catching register/scale errors
-  const tm = isDynamic ? 2.2 : spec.key === "active_energy" ? 1.8 : 1.25;
-  const dm = isDynamic ? 2.5 : spec.key === "active_energy" ? 2.2 : 1.4;
+  const tm = isDynamic ? 2.2 : isEnergy ? 1.8 : 1.25;
+  const dm = isDynamic ? 2.5 : isEnergy ? 2.2 : 1.4;
   return {
     tightPct: spec.tightPct * tm,
     tightAbs: spec.tightAbs * tm,
@@ -378,6 +387,11 @@ function normalizeParamValue(key: CrosscheckParamKey, rawVal: number, rawUnit?: 
   if (!Number.isFinite(val)) return rawVal;
   const u = (rawUnit || "").trim().toLowerCase();
 
+  // Status flag (1 = Online, 0 = Offline)
+  if (key === "status") {
+    return val !== 0 ? 1 : 0;
+  }
+
   // Power factor 4-quadrant Schneider normalization (e.g., 1.05 -> 0.95, -0.95 -> 0.95)
   if (key === "power_factor") {
     if (val > 1.0 && val <= 2.0) val = 2.0 - val;
@@ -386,11 +400,23 @@ function normalizeParamValue(key: CrosscheckParamKey, rawVal: number, rawUnit?: 
     return Number(val.toFixed(3));
   }
 
-  // Energy unit conversions -> kWh
+  // Energy unit conversions -> kWh / kVARh / kVAh
   if (key === "active_energy") {
     if (u === "mwh") val = val * 1000;
     else if (u === "gwh") val = val * 1_000_000;
     else if (u === "wh") val = val / 1000;
+    return Number(val.toFixed(2));
+  }
+  if (key === "kvarh") {
+    if (u === "mvarh") val = val * 1000;
+    else if (u === "gvarh") val = val * 1_000_000;
+    else if (u === "varh") val = val / 1000;
+    return Number(val.toFixed(2));
+  }
+  if (key === "kvah") {
+    if (u === "mvah") val = val * 1000;
+    else if (u === "gvah") val = val * 1_000_000;
+    else if (u === "vah") val = val / 1000;
     return Number(val.toFixed(2));
   }
 
@@ -433,11 +459,8 @@ function normalizeParamValue(key: CrosscheckParamKey, rawVal: number, rawUnit?: 
     return Number(val.toFixed(2));
   }
 
-  // Unbalance decimal ratio -> percentage when clearly fractional (e.g., 0.0054 -> 0.54%)
+  // Schneider PM / eWON / Ignition report unbalance directly in % (e.g. 0.01 = 0.01%, 5.12 = 5.12%)
   if (key === "voltage_unbalance" || key === "current_unbalance") {
-    if (val > 0 && val < 0.05 && !u.includes("%")) {
-      val = val * 100;
-    }
     return Number(val.toFixed(2));
   }
 
@@ -473,6 +496,14 @@ function comparePairValues(
   b: number,
   mode: CrosscheckToleranceMode
 ): { status: "match" | "slight_diff" | "scale_mismatch" | "mismatch"; absDiff: number; pctDiff: number; scaleLabel: string | null } {
+  if (spec.key === "status") {
+    const sa = a !== 0 ? 1 : 0;
+    const sb = b !== 0 ? 1 : 0;
+    return sa === sb
+      ? { status: "match", absDiff: 0, pctDiff: 0, scaleLabel: null }
+      : { status: "mismatch", absDiff: 1, pctDiff: 100, scaleLabel: null };
+  }
+
   const absDiff = Math.abs(a - b);
   const denom = Math.max(Math.abs(a), Math.abs(b), 1e-9);
   const pctDiff = (absDiff / denom) * 100;
@@ -502,10 +533,55 @@ function resolveEffectiveSource(img: CrosscheckImageItem): CrosscheckSource | nu
   return img.detectedSource;
 }
 
+function isNullExtracted(item: CrosscheckExtractedValue | null | undefined): boolean {
+  if (!item) return false;
+  return item.isNull === true || item.value === null || typeof item.value !== "number" || !Number.isFinite(item.value);
+}
+
+function buildSourceCompleteness(
+  bucket: Record<string, CrosscheckExtractedValue>,
+  rawTotalKeyCount?: number | null
+): CrosscheckSourceCompleteness {
+  let validCount = 0;
+  const nullKeys: CrosscheckParamKey[] = [];
+  const missingKeys: CrosscheckParamKey[] = [];
+
+  for (const spec of CROSSCHECK_PARAM_SPECS) {
+    const item = bucket[spec.key];
+    if (!item) {
+      missingKeys.push(spec.key);
+    } else if (isNullExtracted(item)) {
+      nullKeys.push(spec.key);
+    } else {
+      validCount++;
+    }
+  }
+
+  const detectedTotal = validCount + nullKeys.length;
+  const expectedTotal = CROSSCHECK_PARAM_SPECS.length;
+  return {
+    detectedTotal,
+    validCount,
+    nullCount: nullKeys.length,
+    missingCount: missingKeys.length,
+    nullKeys,
+    missingKeys,
+    rawTotalKeyCount: rawTotalKeyCount ?? null,
+    isComplete: validCount === expectedTotal && nullKeys.length === 0 && missingKeys.length === 0
+  };
+}
+
+function formatSpecShortVal(spec: CrosscheckParamSpec, item: CrosscheckExtractedValue): string {
+  if (isNullExtracted(item)) return "null";
+  if (spec.key === "status") return item.value ? "1 (Online)" : "0 (Offline)";
+  return `${item.value}${spec.unit ? ` ${spec.unit}` : ""}`;
+}
+
 /**
  * Merges extracted values from arbitrarily many images per source bucket
- * (e.g. 1 eWON screenshot + 1 Endpoint screenshot/live snapshot + 5 Panel LCD photos)
- * and performs deterministic 3-way engineering comparison.
+ * (e.g. multi-page eWON screenshots + Endpoint screenshot/live snapshot + Panel LCD photos)
+ * and performs deterministic 3-way engineering comparison across all 28 standard Ignition/eWON parameters,
+ * including explicit `null` value detection and parameter-count completeness verification.
  */
 export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosscheckReport {
   const toleranceMode: CrosscheckToleranceMode =
@@ -543,13 +619,16 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
     for (const [k, rawItem] of Object.entries(img.extractedParams || {})) {
       if (!VALID_PARAM_KEYS.has(k)) continue;
       const existing = bucket[k];
+      const existingIsNull = isNullExtracted(existing);
+      const incomingIsNull = isNullExtracted(rawItem);
       // Prefer image-extracted over live snapshot for endpoint if uploaded; among multiple photos of same source,
-      // prefer higher confidence, or newer photo if equal confidence.
-      if (
+      // prefer a non-null reading over null, and higher confidence / newer photo if both are non-null.
+      const shouldReplace =
         !existing ||
         existing.isLiveEndpoint ||
-        confidenceRank(rawItem.confidence) >= confidenceRank(existing.confidence)
-      ) {
+        (existingIsNull && !incomingIsNull) ||
+        (existingIsNull === incomingIsNull && confidenceRank(rawItem.confidence) >= confidenceRank(existing.confidence));
+      if (shouldReplace) {
         bucket[k] = {
           ...rawItem,
           imageId: img.id,
@@ -570,7 +649,20 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
     }
   }
 
-  // 4. Compare parameter-by-parameter across all 3 sources
+  const hasLiveEndpoint = Boolean(
+    record.liveEndpointSnapshot && Object.keys(record.liveEndpointSnapshot.values).length > 0
+  );
+  const endpointCompleteness = buildSourceCompleteness(
+    merged.endpoint,
+    record.liveEndpointSnapshot?.rawTotalKeyCount ?? null
+  );
+  const ewonCompleteness = buildSourceCompleteness(merged.ewon, null);
+  const lcdCompletenessFull = buildSourceCompleteness(merged.panel_lcd, null);
+
+  // Endpoint has full context when live Ignition JSON was pulled OR a full Endpoint screenshot (>= 15 keys) was uploaded
+  const endpointHasFullContext = hasLiveEndpoint || endpointCompleteness.detectedTotal >= 15;
+
+  // 4. Compare parameter-by-parameter across all 3 sources (all 28 standard parameters)
   const rows: CrosscheckComparisonRow[] = [];
   const initPair = (): CrosscheckPairSummary => ({
     comparedCount: 0,
@@ -587,6 +679,8 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
   let slightDiffCount = 0;
   let scaleMismatchCount = 0;
   let mismatchCount = 0;
+  let missingInEndpointCount = 0;
+  let nullValueCount = 0;
   let singleSourceCount = 0;
 
   for (const spec of CROSSCHECK_PARAM_SPECS) {
@@ -601,7 +695,88 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
 
     if (present.length === 0) continue;
 
+    const anyNull = present.some((p) => isNullExtracted(p.item));
+    if (anyNull) nullValueCount++;
+
+    // Case A: Parameter exists in eWON (or LCD) while Endpoint has full context, yet key is completely absent in Ignition
+    if (!ep && endpointHasFullContext && (ev || lcd)) {
+      let worstStatus: CrosscheckRowStatus = "missing_in_endpoint";
+      let maxAbsDiff: number | null = null;
+      let maxPctDiff: number | null = null;
+      let scaleDetected: string | null = null;
+      const notes: string[] = [];
+
+      if (ev) {
+        pairEwonEndpoint.comparedCount++;
+        pairEwonEndpoint.mismatchCount++;
+        notes.push(
+          isNullExtracted(ev)
+            ? "eWON bernilai null & parameter TIDAK ADA di Endpoint Ignition"
+            : `Terbaca di eWON (${formatSpecShortVal(spec, ev)}), tetapi parameter TIDAK ADA di Endpoint Ignition`
+        );
+      } else if (lcd) {
+        pairEndpointLcd.comparedCount++;
+        pairEndpointLcd.mismatchCount++;
+        notes.push(
+          `Terbaca di Panel LCD (${formatSpecShortVal(spec, lcd)}), tetapi parameter TIDAK ADA di Endpoint Ignition`
+        );
+      }
+
+      if (ev && lcd && !isNullExtracted(ev) && !isNullExtracted(lcd)) {
+        const cmp = comparePairValues(spec, ev.value!, lcd.value!, toleranceMode);
+        pairEwonLcd.comparedCount++;
+        maxAbsDiff = Number(cmp.absDiff.toFixed(3));
+        maxPctDiff = Number(cmp.pctDiff.toFixed(2));
+        if (cmp.status === "match") pairEwonLcd.matchCount++;
+        else if (cmp.status === "slight_diff") {
+          pairEwonLcd.slightDiffCount++;
+          notes.push(`eWON vs Panel LCD: selisih ${cmp.pctDiff.toFixed(1)}%`);
+        } else {
+          pairEwonLcd.mismatchCount++;
+          if (cmp.scaleLabel) scaleDetected = cmp.scaleLabel;
+          notes.push(`eWON vs Panel LCD: beda signifikan (${cmp.pctDiff.toFixed(1)}%)`);
+        }
+      }
+
+      missingInEndpointCount++;
+      rows.push({
+        key: spec.key,
+        label: spec.label,
+        group: spec.group,
+        unit: spec.unit,
+        ewon: ev,
+        endpoint: null,
+        panel_lcd: lcd,
+        status: worstStatus,
+        maxAbsDiff,
+        maxPctDiff,
+        note: notes.join("; "),
+        scaleFactorDetected: scaleDetected
+      });
+      continue;
+    }
+
+    // Case B: Only 1 source has this parameter
     if (present.length === 1) {
+      if (isNullExtracted(present[0].item)) {
+        // Explicit `null` in Endpoint/eWON is a real problem, never neutral single_source!
+        mismatchCount++;
+        rows.push({
+          key: spec.key,
+          label: spec.label,
+          group: spec.group,
+          unit: spec.unit,
+          ewon: ev,
+          endpoint: ep,
+          panel_lcd: lcd,
+          status: "mismatch",
+          maxAbsDiff: null,
+          maxPctDiff: null,
+          note: `Parameter bernilai null di ${present[0].label} (tidak mengirim angka valid).`
+        });
+        continue;
+      }
+
       singleSourceCount++;
       rows.push({
         key: spec.key,
@@ -619,10 +794,10 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
       continue;
     }
 
-    // Compare every available pair
+    // Case C: 2 or 3 sources present — compare every available pair
     let worstStatus: CrosscheckRowStatus = "match";
-    let maxAbsDiff = 0;
-    let maxPctDiff = 0;
+    let maxAbsDiff: number | null = null;
+    let maxPctDiff: number | null = null;
     let scaleDetected: string | null = null;
     const pairNotes: string[] = [];
 
@@ -631,10 +806,26 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
       p2: { label: string; item: CrosscheckExtractedValue },
       summaryBucket: CrosscheckPairSummary
     ) => {
-      const cmp = comparePairValues(spec, p1.item.value, p2.item.value, toleranceMode);
       summaryBucket.comparedCount++;
-      if (cmp.absDiff > maxAbsDiff) maxAbsDiff = cmp.absDiff;
-      if (cmp.pctDiff > maxPctDiff) maxPctDiff = cmp.pctDiff;
+      const n1 = isNullExtracted(p1.item);
+      const n2 = isNullExtracted(p2.item);
+
+      if (n1 || n2) {
+        summaryBucket.mismatchCount++;
+        if (worstStatus !== "scale_mismatch") worstStatus = "mismatch";
+        if (n1 && n2) {
+          pairNotes.push(`${p1.label} & ${p2.label} sama-sama bernilai null`);
+        } else if (n1) {
+          pairNotes.push(`${p1.label} bernilai null, sedangkan ${p2.label} terbaca ${formatSpecShortVal(spec, p2.item)}`);
+        } else {
+          pairNotes.push(`${p2.label} bernilai null, sedangkan ${p1.label} terbaca ${formatSpecShortVal(spec, p1.item)}`);
+        }
+        return;
+      }
+
+      const cmp = comparePairValues(spec, p1.item.value!, p2.item.value!, toleranceMode);
+      if (maxAbsDiff === null || cmp.absDiff > maxAbsDiff) maxAbsDiff = cmp.absDiff;
+      if (maxPctDiff === null || cmp.pctDiff > maxPctDiff) maxPctDiff = cmp.pctDiff;
 
       if (cmp.status === "match") {
         summaryBucket.matchCount++;
@@ -650,7 +841,11 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
       } else {
         summaryBucket.mismatchCount++;
         if (worstStatus !== "scale_mismatch") worstStatus = "mismatch";
-        pairNotes.push(`${p1.label} vs ${p2.label}: selisih ${cmp.pctDiff.toFixed(1)}%`);
+        pairNotes.push(
+          spec.key === "status"
+            ? `${p1.label} (${formatSpecShortVal(spec, p1.item)}) vs ${p2.label} (${formatSpecShortVal(spec, p2.item)})`
+            : `${p1.label} vs ${p2.label}: selisih ${cmp.pctDiff.toFixed(1)}%`
+        );
       }
     };
 
@@ -665,7 +860,9 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
 
     const note =
       worstStatus === "match"
-        ? `Sesuai antar ${present.map((p) => p.label).join(" & ")} (selisih ${maxPctDiff.toFixed(2)}%)`
+        ? spec.key === "status"
+          ? `Status sesuai antar ${present.map((p) => p.label).join(" & ")} (${formatSpecShortVal(spec, present[0].item)})`
+          : `Sesuai antar ${present.map((p) => p.label).join(" & ")} (selisih ${(maxPctDiff ?? 0).toFixed(2)}%)`
         : worstStatus === "scale_mismatch"
         ? `Terdeteksi perbedaan faktor skala (${scaleDetected}) — ${pairNotes.join("; ")}`
         : pairNotes.join("; ");
@@ -679,8 +876,8 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
       endpoint: ep,
       panel_lcd: lcd,
       status: worstStatus,
-      maxAbsDiff: Number(maxAbsDiff.toFixed(3)),
-      maxPctDiff: Number(maxPctDiff.toFixed(2)),
+      maxAbsDiff: maxAbsDiff !== null ? Number((maxAbsDiff as number).toFixed(3)) : null,
+      maxPctDiff: maxPctDiff !== null ? Number((maxPctDiff as number).toFixed(2)) : null,
       note,
       scaleFactorDetected: scaleDetected
     });
@@ -696,32 +893,57 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
   finalizePair(pairEwonLcd);
   finalizePair(pairEndpointLcd);
 
-  const comparedParams = matchCount + slightDiffCount + scaleMismatchCount + mismatchCount;
-  const totalBad = mismatchCount + scaleMismatchCount;
+  const comparedParams = matchCount + slightDiffCount + scaleMismatchCount + mismatchCount + missingInEndpointCount;
+  const totalBad = mismatchCount + scaleMismatchCount + missingInEndpointCount;
+  const expectedTotal = CROSSCHECK_PARAM_SPECS.length;
 
   let overallStatus: CrosscheckOverallStatus = "incomplete";
   let verdictTitle = "Belum Cukup Data Pembanding";
   let verdictDetail =
-    "Unggah gambar minimal dari 2 sumber berbeda (mis. Panel LCD + eWON atau Endpoint) lalu klik Analisis & Crosscheck Otomatis.";
+    "Unggah gambar minimal dari 2 sumber berbeda (mis. eWON + Endpoint / Panel LCD) lalu klik Analisis & Crosscheck Otomatis.";
 
   if (comparedParams > 0) {
+    const epCompletenessNote =
+      endpointCompleteness.detectedTotal > 0
+        ? ` Kelengkapan Endpoint Ignition: ${endpointCompleteness.validCount}/${expectedTotal} angka valid` +
+          (endpointCompleteness.nullCount > 0 ? `, ${endpointCompleteness.nullCount} null` : "") +
+          (endpointCompleteness.missingCount > 0 ? `, ${endpointCompleteness.missingCount} belum ada.` : ".")
+        : "";
+
     if (totalBad > 0) {
       overallStatus = "mismatch";
-      verdictTitle = `Ditemukan ${totalBad} Parameter Tidak Sesuai`;
-      verdictDetail =
-        scaleMismatchCount > 0
-          ? `${scaleMismatchCount} parameter terindikasi beda faktor skala (×10/×100/×1000) dan ${mismatchCount} parameter berbeda signifikan. Periksa register Modbus / scaling eWON & Endpoint.`
-          : `${totalBad} dari ${comparedParams} parameter yang dibandingkan memiliki selisih melebihi toleransi. Periksa mapping register atau foto sumber terkait.`;
+      const badParts: string[] = [];
+      if (missingInEndpointCount > 0) badParts.push(`${missingInEndpointCount} hilang di Ignition`);
+      if (scaleMismatchCount > 0) badParts.push(`${scaleMismatchCount} beda skala`);
+      if (mismatchCount > 0) badParts.push(`${mismatchCount} nilai berbeda/null`);
+      verdictTitle = `Ditemukan ${totalBad} Masalah (${badParts.join(", ")})`;
+      verdictDetail = `${badParts.join(", ")} dari ${comparedParams} parameter yang dibandingkan.${epCompletenessNote}`;
+    } else if (endpointCompleteness.detectedTotal > 0 && !endpointCompleteness.isComplete) {
+      overallStatus = "warning";
+      verdictTitle = `Nilai Cocok, tapi Endpoint Belum Lengkap (${endpointCompleteness.validCount}/${expectedTotal})`;
+      verdictDetail = `${matchCount} parameter cocok${
+        slightDiffCount > 0 ? ` (${slightDiffCount} selisih ringan)` : ""
+      }, namun jumlah/validitas parameter di Ignition belum mencapai ${expectedTotal}/${expectedTotal}.${epCompletenessNote}`;
     } else if (slightDiffCount > 0) {
       overallStatus = "warning";
       verdictTitle = `Sesuai dengan ${slightDiffCount} Selisih Ringan`;
-      verdictDetail = `${matchCount} parameter cocok ketat dan ${slightDiffCount} parameter memiliki selisih ringan (umum terjadi akibat jeda waktu pengambilan foto LCD vs screenshot eWON/Endpoint).`;
+      verdictDetail = `${matchCount} parameter cocok ketat dan ${slightDiffCount} parameter memiliki selisih ringan (jeda waktu pengambilan foto).${epCompletenessNote}`;
     } else {
       overallStatus = "all_match";
-      verdictTitle = `Semua ${matchCount} Parameter Sesuai`;
+      verdictTitle =
+        endpointCompleteness.isComplete
+          ? `Semua ${matchCount} Parameter Sesuai & Lengkap (${expectedTotal}/${expectedTotal})`
+          : `Semua ${matchCount} Parameter Sesuai`;
       verdictDetail =
-        "Seluruh parameter yang dibandingkan antar sumber berada dalam batas toleransi normal. Data Power Meter terverifikasi sinkron.";
+        "Seluruh parameter yang dibandingkan antar sumber berada dalam batas toleransi normal dan lengkap." + epCompletenessNote;
     }
+  } else if (endpointCompleteness.detectedTotal > 0 && (endpointCompleteness.nullCount > 0 || (hasLiveEndpoint && endpointCompleteness.missingCount > 0))) {
+    overallStatus = endpointCompleteness.nullCount > 0 ? "mismatch" : "warning";
+    verdictTitle = `Endpoint Ignition Belum Lengkap (${endpointCompleteness.validCount}/${expectedTotal} Valid)`;
+    verdictDetail = `Terdeteksi ${endpointCompleteness.validCount}/${expectedTotal} parameter angka valid di Endpoint` +
+      (endpointCompleteness.nullCount > 0 ? `, ${endpointCompleteness.nullCount} bernilai null` : "") +
+      (endpointCompleteness.missingCount > 0 ? `, dan ${endpointCompleteness.missingCount} belum tersedia di Ignition.` : ".") +
+      " Tambahkan foto eWON / Panel LCD untuk validasi silang nilainya.";
   }
 
   return {
@@ -738,7 +960,17 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
       endpointImages,
       panelLcdImages,
       autoImages,
-      hasLiveEndpoint: Boolean(record.liveEndpointSnapshot && Object.keys(record.liveEndpointSnapshot.values).length > 0)
+      hasLiveEndpoint
+    },
+    completeness: {
+      expectedTotal,
+      endpoint: endpointCompleteness,
+      ewon: ewonCompleteness,
+      panelLcd: {
+        detectedTotal: lcdCompletenessFull.detectedTotal,
+        validCount: lcdCompletenessFull.validCount,
+        nullCount: lcdCompletenessFull.nullCount
+      }
     },
     stats: {
       totalDetectedParams: rows.length,
@@ -747,6 +979,8 @@ export function computeCrosscheckReport(record: PmCrosscheckRecord): PmCrosschec
       slightDiffCount,
       scaleMismatchCount,
       mismatchCount,
+      missingInEndpointCount,
+      nullValueCount,
       singleSourceCount
     },
     pairs: {
@@ -765,7 +999,8 @@ interface GeminiBatchExtractResult {
     aiNotes?: string;
     parameters: Array<{
       key: string;
-      value: number;
+      value: number | string | boolean | null;
+      isNull?: boolean;
       unit?: string;
       rawText?: string;
       confidence?: CrosscheckConfidence;
@@ -807,31 +1042,40 @@ Tugas Anda untuk SETIAP gambar yang diberikan:
 3. Petakan setiap parameter ke key kanonik berikut (JANGAN mengarang angka; jika tidak terlihat atau buram total, jangan dimasukkan):
 ${paramKeysDoc}
 
-Aturan PENTING parsing angka & satuan:
-- Kembalikan "value" sebagai angka JSON murni (titik sebagai pemisah desimal, TANPA pemisah ribuan).
+Aturan PENTING parsing angka, satuan, status, dan nilai NULL (WAJIB DIPATUHI):
+- BACA SEMUA 28 parameter yang tampak pada gambar (termasuk Status, ActiveEnergy/KWH, KVARH, KVAH, semua Tegangan L-L & L-N, semua Arus A/B/C, Daya P/Q/S/PF, Frekuensi, Unbalance, dan THD V/I).
+- JIKA sebuah parameter ADA pada gambar namun bernilai NULL / kosong / error (contoh di JSON Endpoint: "Current_B_PM140": null atau "Status_PM206": null, atau di tabel eWON bernilai null/NaN/Bad/---), WAJIB TETAP DIMASUKKAN ke array "parameters" dengan "value": null, "isNull": true, dan "rawText" persis seperti tertulis (mis. "Current_B_PM140: null"). JANGAN pernah melewati key yang tertulis null!
+- Untuk angka valid, kembalikan "value" sebagai angka JSON murni (titik sebagai pemisah desimal, TANPA pemisah ribuan) dan "isNull": false.
+- Untuk "status": kembalikan 1 jika bernilai 1 / true / Online, 0 jika bernilai 0 / false / Offline, atau null (isNull: true) jika tertulis null.
 - Hati-hati format angka Indonesia/Eropa vs Inggris! Contoh: "1.207.775,45 kWh" => value: 1207775.45, unit: "kWh". "1,207,775.45 kWh" => value: 1207775.45, unit: "kWh".
-- Perhatikan satuan pada LCD! Contoh: jika LCD menampilkan "1207.8 MWh", set value: 1207.8 dan unit: "MWh" (atau langsung konversi ke kWh dengan menyertakan unit yang sesuai di "unit" dan teks asli di "rawText").
-- Pada layar LCD Schneider, label bisa berupa:
-  * Vab / V12 / L1-L2 / U12 -> "volt_ab"
-  * Vbc / V23 / L2-L3 / U23 -> "volt_bc"
-  * Vca / V31 / L3-L1 / U31 -> "volt_ca"
-  * Vll / V L-L Avg -> "volt_ll"
-  * Van / V1N / L1-N -> "volt_an"
-  * Vbn / V2N / L2-N -> "volt_bn"
-  * Vcn / V3N / L3-N -> "volt_cn"
-  * Vln / V L-N Avg -> "volt_ln"
-  * Ia / I1 / I L1 / R -> "current_a"; Ib / I2 / S -> "current_b"; Ic / I3 / T -> "current_c"
-  * P / kW / Active Power Total / Ptot -> "active_power_total"
-  * Q / kVAR / Reactive Power Total / Qtot -> "reactive_power_total"
-  * S / kVA / Apparent Power Total / Stot -> "apparent_power_total"
-  * PF / Power Factor Total -> "power_factor"
-  * F / Freq / Hz -> "frequency"
-  * E / Ep / Active Energy / kWh / MWh / Wh Del / Total Active Energy -> "active_energy"
-  * THD V1/Va/Vab -> "thd_volt_a", THD V2/Vb/Vbc -> "thd_volt_b", THD V3/Vc/Vca -> "thd_volt_c"
-  * THD I1/Ia -> "thd_current_a", THD I2/Ib -> "thd_current_b", THD I3/Ic -> "thd_current_c"
-  * V Unbal -> "voltage_unbalance", I Unbal -> "current_unbalance"
-- Sertakan "rawText" (teks persis seperti terlihat di gambar, mis. "Vab = 403.5 V") dan "confidence" ("high" | "medium" | "low").
-- Berikan "aiNotes" singkat dalam Bahasa Indonesia per gambar (mis. "Terbaca tegangan 3 fasa & frekuensi dari layar LCD").
+- Perhatikan satuan pada LCD! Contoh: jika LCD menampilkan "1207.8 MWh", set value: 1207.8 dan unit: "MWh".
+- Pada tabel eWON Flexy (penting!):
+  * Fokus pada tag IO Server = MODBUS (register Modbus langsung), JANGAN mengambil tag MEM/RET buffer harian/bulanan seperti pmXXXKWHM / pmXXXKWHDay / pmXXXKVAHM / pmXXXKVARHM sebagai nilai utama jika tag MODBUS utamanya (pmXXXKWH, pmXXXKVAH, pmXXXKVARH) tersedia!
+  * Pemetaan nama tag eWON Flexy & JSON Ignition & layar LCD Schneider:
+    - Status_PMxxx / pmXXXStatus / status,XX -> "status"
+    - ActiveEnergy_PMxxx / pmXXXKWH / E / Ep / kWh / MWh -> "active_energy"
+    - KVARH_PMxxx / pmXXXKVARH / pmXXXKVarH / kVARh / MVARh / Reactive Energy -> "kvarh"
+    - KVAH_PMxxx / pmXXXKVAH / pmXXXKVAh / kVAh / MVAh / Apparent Energy -> "kvah"
+    - Vab / V12 / L1-L2 / U12 / pmXXXVAB -> "volt_ab"
+    - Vbc / V23 / L2-L3 / U23 / pmXXXVBC -> "volt_bc"
+    - Vca / V31 / L3-L1 / U31 / pmXXXVCA -> "volt_ca"
+    - Vll / V L-L Avg / Volt_LL / pmXXXVLL -> "volt_ll"
+    - Van / V1N / L1-N / pmXXXVAN -> "volt_an"
+    - Vbn / V2N / L2-N / pmXXXVBN -> "volt_bn"
+    - Vcn / V3N / L3-N / pmXXXVCN -> "volt_cn"
+    - Vln / V L-N Avg / VoltLN / pmXXXVLN -> "volt_ln"
+    - Ia / I1 / R / Current_A / pmXXXAR -> "current_a"; Ib / I2 / S / Current_B / pmXXXAS -> "current_b"; Ic / I3 / T / Current_C / pmXXXAT -> "current_c"
+    - P / kW / Active_Power_Total / pmXXXP -> "active_power_total"
+    - Q / kVAR / Reactive_Power_Total / pmXXXPR -> "reactive_power_total"
+    - S / kVA / Apparent_Power_Total / pmXXXApp -> "apparent_power_total"
+    - PF / Power_Factor / Cos Phi / pmXXXC -> "power_factor"
+    - F / Freq / Hz / Frequency / pmXXXF -> "frequency"
+    - THD V1/Va/Vab / THD_Volt_A / pmXXXTHDVAN -> "thd_volt_a", THD V2/Vb / THD_Volt_B / pmXXXTHDVBN -> "thd_volt_b", THD V3/Vc / THD_Volt_C / pmXXXTHDVCN -> "thd_volt_c"
+    - THD I1/Ia / THD_Current_A / pmXXXTHDAR -> "thd_current_a", THD I2/Ib / THD_Current_B / pmXXXTHDAS -> "thd_current_b", THD I3/Ic / THD_Current_C / pmXXXTHDAT -> "thd_current_c"
+    - V Unbal / Volatage_Unbalance / Voltage_Unbalance / pmXXXVUnb -> "voltage_unbalance"
+    - I Unbal / Current_Umbalance / Current_Unbalance / pmXXXAUnb -> "current_unbalance"
+- Sertakan "rawText" (teks persis seperti terlihat di gambar, mis. "Vab = 403.5 V" atau "Current_B_PM140: null") dan "confidence" ("high" | "medium" | "low").
+- Berikan "aiNotes" singkat dalam Bahasa Indonesia per gambar.
 
 Kembalikan HANYA objek JSON valid dengan skema berikut:
 {
@@ -844,8 +1088,17 @@ Kembalikan HANYA objek JSON valid dengan skema berikut:
         {
           "key": "volt_ab",
           "value": 403.5,
+          "isNull": false,
           "unit": "V",
-          "rawText": "Vab 403.5 V",
+          "rawText": "VoltAB_PM140: 403.5",
+          "confidence": "high"
+        },
+        {
+          "key": "current_b",
+          "value": null,
+          "isNull": true,
+          "unit": "A",
+          "rawText": "Current_B_PM140: null",
           "confidence": "high"
         }
       ]
@@ -1089,7 +1342,10 @@ class PmCrosscheckLocalStore {
         comparedParams: report.stats.comparedParams,
         matchCount: report.stats.matchCount,
         slightDiffCount: report.stats.slightDiffCount,
-        mismatchCount: report.stats.mismatchCount + report.stats.scaleMismatchCount,
+        mismatchCount:
+          report.stats.mismatchCount +
+          report.stats.scaleMismatchCount +
+          report.stats.missingInEndpointCount,
         overallStatus: report.overallStatus,
         lastAnalyzedAt: rec.lastAnalyzedAt
       };
@@ -1248,11 +1504,13 @@ class PmCrosscheckLocalStore {
   public setLiveEndpointSnapshot(
     pmId: string,
     tStamp: string | null,
-    rawValues: Record<string, number>,
+    rawValues: Record<string, number | null>,
     nowWib: string,
     meta?: {
       sourceOrigin?: CrosscheckLiveEndpointOrigin;
       sourceLabel?: string;
+      rawTexts?: Record<string, string>;
+      rawTotalKeyCount?: number | null;
     }
   ): PmCrosscheckRecord {
     this.ensureLoaded();
@@ -1264,12 +1522,28 @@ class PmCrosscheckLocalStore {
     for (const [k, rawNum] of Object.entries(rawValues)) {
       if (!VALID_PARAM_KEYS.has(k)) continue;
       const spec = SPEC_BY_KEY.get(k as CrosscheckParamKey)!;
+      const customRawText = meta?.rawTexts?.[k];
+      if (rawNum === null || !Number.isFinite(rawNum)) {
+        mapped[spec.key] = {
+          key: spec.key,
+          value: null,
+          isNull: true,
+          unit: spec.unit,
+          rawText: customRawText || "null (Endpoint Live)",
+          confidence: "high",
+          imageId: "__live_endpoint__",
+          imageName: `${label} (${tStamp || nowWib})`,
+          isLiveEndpoint: true
+        };
+        continue;
+      }
       const normalized = normalizeParamValue(spec.key, rawNum, spec.unit);
       mapped[spec.key] = {
         key: spec.key,
         value: normalized,
+        isNull: false,
         unit: spec.unit,
-        rawText: `${rawNum}${spec.unit ? ` ${spec.unit}` : ""}`,
+        rawText: customRawText || `${rawNum}${spec.unit ? ` ${spec.unit}` : ""}`,
         confidence: "high",
         imageId: "__live_endpoint__",
         imageName: `${label} (${tStamp || nowWib})`,
@@ -1282,6 +1556,7 @@ class PmCrosscheckLocalStore {
       tStamp,
       sourceOrigin: meta?.sourceOrigin,
       sourceLabel: label,
+      rawTotalKeyCount: meta?.rawTotalKeyCount ?? null,
       values: mapped
     };
     rec.updatedAt = nowWib;
@@ -1431,22 +1706,56 @@ class PmCrosscheckLocalStore {
 
           for (const p of resItem.parameters || []) {
             if (!p || !VALID_PARAM_KEYS.has(p.key)) continue;
-            const num = Number(p.value);
-            if (!Number.isFinite(num)) continue;
             const spec = SPEC_BY_KEY.get(p.key as CrosscheckParamKey)!;
-            const normalized = normalizeParamValue(spec.key, num, p.unit);
             const conf: CrosscheckConfidence =
               p.confidence === "high" || p.confidence === "medium" || p.confidence === "low"
                 ? p.confidence
                 : "medium";
+            const imgLabel = img.caption ? `${img.caption} (${img.fileName})` : img.fileName;
+
+            const isExplicitNull =
+              p.isNull === true ||
+              p.value === null ||
+              p.value === undefined ||
+              (typeof p.value === "string" && /^(null|nan|none|n\/a|bad|---|-)$/i.test(p.value.trim()));
+
+            if (isExplicitNull) {
+              extracted[spec.key] = {
+                key: spec.key,
+                value: null,
+                isNull: true,
+                unit: spec.unit,
+                rawText: String(p.rawText || `${spec.key}: null`).slice(0, 120),
+                confidence: conf,
+                imageId: img.id,
+                imageName: imgLabel
+              };
+              continue;
+            }
+
+            let num: number;
+            if (spec.key === "status" && typeof p.value === "boolean") {
+              num = p.value ? 1 : 0;
+            } else if (spec.key === "status" && typeof p.value === "string") {
+              const s = p.value.trim().toLowerCase();
+              if (s === "true" || s === "online" || s === "on" || s === "1") num = 1;
+              else if (s === "false" || s === "offline" || s === "off" || s === "0") num = 0;
+              else num = Number(p.value);
+            } else {
+              num = Number(p.value);
+            }
+            if (!Number.isFinite(num)) continue;
+
+            const normalized = normalizeParamValue(spec.key, num, p.unit);
             extracted[spec.key] = {
               key: spec.key,
               value: normalized,
+              isNull: false,
               unit: spec.unit,
               rawText: String(p.rawText || `${num}${p.unit ? ` ${p.unit}` : ""}`).slice(0, 120),
               confidence: conf,
               imageId: img.id,
-              imageName: img.caption ? `${img.caption} (${img.fileName})` : img.fileName
+              imageName: imgLabel
             };
           }
         }

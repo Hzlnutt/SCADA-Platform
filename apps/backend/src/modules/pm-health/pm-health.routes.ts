@@ -940,7 +940,10 @@ function toCrosscheckSummary(
     comparedParams: report.stats.comparedParams,
     matchCount: report.stats.matchCount,
     slightDiffCount: report.stats.slightDiffCount,
-    mismatchCount: report.stats.mismatchCount + report.stats.scaleMismatchCount,
+    mismatchCount:
+      report.stats.mismatchCount +
+      report.stats.scaleMismatchCount +
+      report.stats.missingInEndpointCount,
     overallStatus: report.overallStatus,
     lastAnalyzedAt: record.lastAnalyzedAt
   };
@@ -1115,8 +1118,9 @@ pmHealthRouter.delete("/pm-health/crosscheck/:pmId/images/:imageId", ...adminOnl
   res.json({ ok: true, record, report });
 });
 
-function extractNumericParamsFromLiveRecord(rec: ElectricPmRecord): Record<string, number> {
+function extractNumericParamsFromLiveRecord(rec: ElectricPmRecord): Record<string, number | null> {
   const keys = [
+    "status",
     "volt_ab",
     "volt_bc",
     "volt_ca",
@@ -1141,14 +1145,24 @@ function extractNumericParamsFromLiveRecord(rec: ElectricPmRecord): Record<strin
     "thd_current_a",
     "thd_current_b",
     "thd_current_c",
-    "active_energy"
+    "active_energy",
+    "kvarh",
+    "kvah"
   ] as const;
 
-  const values: Record<string, number> = {};
+  const values: Record<string, number | null> = {};
   for (const k of keys) {
     const v = (rec as any)[k];
+    if (k === "status") {
+      if (typeof v === "boolean") values[k] = v ? 1 : 0;
+      else if (typeof v === "number" && Number.isFinite(v)) values[k] = v ? 1 : 0;
+      else values[k] = null;
+      continue;
+    }
     if (typeof v === "number" && Number.isFinite(v)) {
       values[k] = v;
+    } else if (v === null) {
+      values[k] = null;
     }
   }
   return values;
@@ -1167,7 +1181,9 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/live-endpoint", ...adminOnly, a
         ? req.body.targetTimestamp.trim()
         : null;
 
-    let values: Record<string, number> = {};
+    let values: Record<string, number | null> = {};
+    let rawTexts: Record<string, string> | undefined;
+    let rawTotalKeyCount: number | null = null;
     let tStamp: string | null = null;
     let sourceOrigin: CrosscheckLiveEndpointOrigin = "db_minute_latest";
     let sourceLabel = "Database Telemetry Menit";
@@ -1180,11 +1196,16 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/live-endpoint", ...adminOnly, a
       sourceOrigin = "db_minute_at_time";
       sourceLabel = `Endpoint Historis (~${targetTimestamp.slice(11, 16)} WIB)`;
     } else {
-      // Priority 1 & 2: Pull TRUE real-time value directly from WebDev HTTP Endpoint right at this second (or 1s live cache)
+      // Priority 1 & 2: Pull TRUE real-time raw value directly from WebDev HTTP Endpoint right at this second (or 1s live cache)
       const meta = resolvePmMeta(pmId);
       const liveHttp = await fetchLivePmEndpointSnapshot(pmId, meta.groupId);
       if (liveHttp) {
-        values = extractNumericParamsFromLiveRecord(liveHttp.record);
+        values =
+          liveHttp.rawValues && Object.keys(liveHttp.rawValues).length > 0
+            ? liveHttp.rawValues
+            : extractNumericParamsFromLiveRecord(liveHttp.record);
+        rawTexts = liveHttp.rawTexts;
+        rawTotalKeyCount = liveHttp.rawTotalKeyCount ?? null;
         tStamp = nowWib;
         sourceOrigin = liveHttp.origin;
         sourceLabel =
@@ -1204,6 +1225,8 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/live-endpoint", ...adminOnly, a
     }
 
     const capturedCount = Object.keys(values).length;
+    const validCount = Object.values(values).filter((v) => typeof v === "number" && Number.isFinite(v)).length;
+    const nullCount = Object.values(values).filter((v) => v === null).length;
     if (capturedCount === 0) {
       res.status(404).json({
         ok: false,
@@ -1216,13 +1239,18 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/live-endpoint", ...adminOnly, a
 
     const record = pmCrosscheckStore.setLiveEndpointSnapshot(pmId, tStamp, values, nowWib, {
       sourceOrigin,
-      sourceLabel
+      sourceLabel,
+      rawTexts,
+      rawTotalKeyCount
     });
     const report = computeCrosscheckReport(record);
     broadcastSse("crosscheck_updated", { pmId: record.pmId, summary: toCrosscheckSummary(record, report) });
     res.json({
       ok: true,
       capturedCount,
+      validCount,
+      nullCount,
+      rawTotalKeyCount,
       tStamp,
       sourceOrigin,
       sourceLabel,
