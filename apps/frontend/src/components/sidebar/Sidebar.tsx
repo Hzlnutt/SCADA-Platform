@@ -154,8 +154,8 @@ export const Sidebar = () => {
     <>
       {/* Brand logo */}
       <div className="mb-7 flex items-center gap-3">
-        <div className="flex h-9 items-center justify-center rounded-lg bg-white px-2 shadow-[0_6px_16px_rgba(31,111,181,0.18)]">
-          <img src="https://www.widatra.com/asset/logotext.png" alt="Widatra" className="h-5 w-auto" loading="lazy" />
+        <div className="flex h-10 w-11 shrink-0 items-center justify-center rounded-xl bg-white p-1 shadow-[0_6px_16px_rgba(31,111,181,0.18)]">
+          <img src="/widatra-logo.png" alt="Widatra" className="h-full w-auto object-contain" />
         </div>
         <div>
           <div className="text-base font-semibold leading-5 text-[#002b5c] dark:text-white">WidatraOne</div>

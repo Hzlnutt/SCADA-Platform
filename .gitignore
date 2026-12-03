@@ -28,6 +28,8 @@ __pycache__/
 *.jpg
 *.jpeg
 *.png
+!apps/frontend/public/widatra-logo.png
+!apps/frontend/dist/widatra-logo.png
 
 # Large database dumps and import files
 import-data/

@@ -12,12 +12,11 @@ export default function AuthLayout() {
       <div className="relative mx-auto grid min-h-screen max-w-6xl items-center gap-8 px-6 py-12 lg:grid-cols-[1.1fr_0.9fr]">
         <div className="space-y-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 items-center justify-center rounded-xl bg-white px-3 shadow-[0_10px_28px_rgba(31,111,181,0.12)]">
+            <div className="flex h-12 w-14 shrink-0 items-center justify-center rounded-xl bg-white p-1.5 shadow-[0_10px_28px_rgba(31,111,181,0.12)]">
               <img
-                src="https://www.widatra.com/asset/logotext.png"
+                src="/widatra-logo.png"
                 alt="Widatra"
-                className="h-6 w-auto"
-                loading="lazy"
+                className="h-full w-auto object-contain"
               />
             </div>
             <div>
