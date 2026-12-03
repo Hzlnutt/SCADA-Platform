@@ -190,7 +190,13 @@ export default function Warehouse7Maintenance() {
         setError(null);
       }
     } catch (err: any) {
-      setError(err?.message || "Gagal memuat data Preventive Maintenance WH-7.");
+      const raw = String(err?.message || "");
+      const friendly = /<html|502 Bad Gateway|503 Service|504 Gateway/i.test(raw)
+        ? isEn
+          ? "Backend server is temporarily unavailable (502 Bad Gateway). Please retry in a moment."
+          : "Server backend sedang tidak merespons (502 Bad Gateway). Silakan muat ulang beberapa saat lagi."
+        : raw || "Gagal memuat data Preventive Maintenance WH-7.";
+      setError(friendly);
     } finally {
       setLoading(false);
       setRefreshing(false);

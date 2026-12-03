@@ -23,7 +23,9 @@ export const getPostgresPool = (): Pool => {
       database: env.postgresDb,
       max: 10,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000
+      connectionTimeoutMillis: 5000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000
     });
 
     pool.on("error", (err) => {
@@ -41,8 +43,11 @@ export const closePostgres = async () => {
 };
 
 export const ensurePostgresTables = async () => {
-  const pool = getPostgresPool();
+  const client = await getPostgresPool().connect();
+  const pool = client;
   try {
+    // Prevent startup DDL (ALTER/CREATE INDEX) from blocking backend boot forever if another client holds a table lock
+    await client.query("SET lock_timeout = '3000ms'; SET statement_timeout = '15000ms';");
     // --- USERS AUTHENTICATION & ACCESS CONTROL TABLE ---
     await pool.query(`
       CREATE TABLE IF NOT EXISTS users (
@@ -1552,5 +1557,8 @@ export const ensurePostgresTables = async () => {
     logger.info("postgres tables ensured and migrated to NUMERIC successfully");
   } catch (err: any) {
     logger.error({ err }, "failed to ensure postgres tables");
+  } finally {
+    await client.query("RESET lock_timeout; RESET statement_timeout;").catch(() => {});
+    client.release();
   }
 };
