@@ -8,6 +8,7 @@ import { useAuthStore } from "../../store/auth.store";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { MachineOutletContext } from "./MachineLayout";
+import Warehouse7Maintenance from "./Warehouse7Maintenance";
 
 type MaintenanceItem = {
   id: string;
@@ -42,6 +43,14 @@ const formatDate = (value: string) => {
 };
 
 export default function MachineMaintenance() {
+  const { unitId } = useOutletContext<MachineOutletContext>();
+  if (unitId === "hvac-wh-7") {
+    return <Warehouse7Maintenance />;
+  }
+  return <StandardMachineMaintenance />;
+}
+
+function StandardMachineMaintenance() {
   const { unitId } = useOutletContext<MachineOutletContext>();
   const isWh7 = unitId === "hvac-wh-7";
   const machine = getUnitById(unitId);

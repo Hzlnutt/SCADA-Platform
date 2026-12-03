@@ -5,6 +5,7 @@ import { verifyPassword } from "../../services/auth.service";
 import { useAuthStore } from "../../store/auth.store";
 import { canInteractWithTask, isHvacUnit } from "../../utils/roles";
 import type { MachineOutletContext } from "./MachineLayout";
+import Warehouse7Tasks from "./Warehouse7Tasks";
 
 interface Task {
   id: number;
@@ -65,6 +66,14 @@ const MOTOR_KEY_TO_TAG_ID: Record<string, string> = {
 };
 
 export default function MachineTasks() {
+  const { unitId } = useOutletContext<MachineOutletContext>();
+  if (unitId === "hvac-wh-7") {
+    return <Warehouse7Tasks />;
+  }
+  return <StandardMachineTasks />;
+}
+
+function StandardMachineTasks() {
   const { unitId } = useOutletContext<MachineOutletContext>();
   const user = useAuthStore((state) => state.user);
   const userRole = user?.role ?? "user";

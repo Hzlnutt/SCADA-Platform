@@ -540,20 +540,24 @@ export default function Warehouse7Dashboard() {
     return Number(((okCount / onlineDevs.length) * 100).toFixed(2));
   }, [trend24h?.stats, devices]);
 
-  // HVAC Operational State derived cleanly from PM226 active power & status
-  const hvacState = useMemo<"running" | "standby" | "offline">(() => {
+  // HVAC Operational State derived strictly from PM226 active power (> 2 kW = RUNNING, <= 2 kW = MATI/OFF)
+  const hvacState = useMemo<"running" | "off" | "offline">(() => {
     if (pm226Live.status === false) return "offline";
-    if (pm226Live.activePowerKw !== null && pm226Live.activePowerKw > 0.5) return "running";
-    return "standby";
+    if (pm226Live.activePowerKw !== null && pm226Live.activePowerKw > 2) return "running";
+    return "off";
   }, [pm226Live.status, pm226Live.activePowerKw]);
 
   const hvacStatusLabel =
     hvacState === "running"
       ? "RUNNING"
       : hvacState === "offline"
-      ? "PM OFF / MATI"
+      ? language === "en"
+        ? "PM OFFLINE"
+        : "PM OFF / MATI"
       : pm226Live.loaded
-      ? "STANDBY"
+      ? language === "en"
+        ? "OFF"
+        : "MATI"
       : "—";
 
   const avgTempHealth = useMemo<"normal" | "warning" | "critical" | "unknown">(() => {
@@ -850,9 +854,7 @@ export default function Warehouse7Dashboard() {
               className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
                 hvacState === "running"
                   ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
-                  : hvacState === "offline"
-                  ? "bg-rose-500/12 text-rose-600 dark:text-rose-400"
-                  : "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                  : "bg-rose-500/12 text-rose-600 dark:text-rose-400"
               }`}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
@@ -868,15 +870,15 @@ export default function Warehouse7Dashboard() {
             className={`mt-2.5 text-2xl sm:text-[26px] font-extrabold font-mono leading-none ${
               hvacState === "running"
                 ? "text-emerald-600 dark:text-emerald-400"
-                : hvacState === "offline"
-                ? "text-rose-600 dark:text-rose-400"
-                : "text-amber-600 dark:text-amber-400"
+                : "text-rose-600 dark:text-rose-400"
             }`}
           >
             {hvacStatusLabel}
           </div>
           <div className="mt-2.5 text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
-            6 Unit AHU • PM226
+            {language === "en"
+              ? "6 AHU Units • PM226 (> 2 kW = Running)"
+              : "6 Unit AHU • PM226 (> 2 kW = Running)"}
           </div>
         </div>
 
@@ -958,7 +960,7 @@ export default function Warehouse7Dashboard() {
                 isDark={isDark}
                 selectedDeviceId={selectedDeviceId}
                 onSelectDevice={setSelectedDeviceId}
-                hvacState={hvacState}
+                hvacState={hvacState === "off" ? "offline" : hvacState}
                 minTemp={minTemp}
                 maxTemp={maxTemp}
                 language={language}
