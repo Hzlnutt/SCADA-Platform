@@ -249,8 +249,8 @@ perform_build_and_restart() {
         log "[Docker] Syncing backend source & compiling inside container..."
         docker_cmd cp "${REPO_DIR}/apps/backend/package.json" "${backend_cid}:/repo/apps/backend/package.json"
         docker_cmd cp "${REPO_DIR}/apps/backend/src/." "${backend_cid}:/repo/apps/backend/src/"
-        if [[ -d "${REPO_DIR}/shared" ]]; then
-          docker_cmd cp "${REPO_DIR}/shared/." "${backend_cid}:/repo/shared/"
+        if [[ -d "${REPO_DIR}/shared/src" ]]; then
+          docker_cmd cp "${REPO_DIR}/shared/src/." "${backend_cid}:/repo/shared/src/"
         fi
         if [[ -f "${REPO_DIR}/apps/backend/.env" ]]; then
           docker_cmd cp "${REPO_DIR}/apps/backend/.env" "${backend_cid}:/repo/apps/backend/.env"
