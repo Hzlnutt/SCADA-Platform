@@ -112,7 +112,8 @@ resolve_pnpm() {
   fi
 }
 
-# Step 1: Fetch latest commit from remote
+# Step 1: Ensure Git safe.directory & fetch latest commit from remote
+git config --global --add safe.directory "${REPO_DIR}" >/dev/null 2>&1 || true
 OLD_SHA="$(git rev-parse HEAD)"
 git fetch --quiet "${GIT_REMOTE}" "${GIT_BRANCH}"
 REMOTE_SHA="$(git rev-parse "${GIT_REMOTE}/${GIT_BRANCH}")"
@@ -247,22 +248,26 @@ perform_build_and_restart() {
         log "[Docker] Syncing backend source & compiling inside container..."
         docker_cmd cp "${REPO_DIR}/apps/backend/package.json" "${backend_cid}:/repo/apps/backend/package.json"
         docker_cmd cp "${REPO_DIR}/apps/backend/src/." "${backend_cid}:/repo/apps/backend/src/"
+        if [[ -d "${REPO_DIR}/shared" ]]; then
+          docker_cmd cp "${REPO_DIR}/shared/." "${backend_cid}:/repo/shared/"
+        fi
         if [[ -f "${REPO_DIR}/apps/backend/.env" ]]; then
           docker_cmd cp "${REPO_DIR}/apps/backend/.env" "${backend_cid}:/repo/apps/backend/.env"
         fi
         if [[ "${NEED_INSTALL}" == "true" ]]; then
           docker_compose_cmd exec -T backend pnpm install --no-frozen-lockfile
         fi
-        docker_compose_cmd exec -T backend pnpm --filter @scada/backend build
+        docker_compose_cmd exec -T backend pnpm build
       fi
 
-      if [[ "${NEED_FRONTEND_BUILD}" == "true" ]] && [[ -n "${pnpm_bin}" ]]; then
+      if [[ "${NEED_FRONTEND_BUILD}" == "true" ]] && [[ -n "${pnpm_bin}" ]] && [[ -d "${REPO_DIR}/apps/frontend/node_modules" ]]; then
         log "[Docker] Building frontend dist/ locally before copying into Nginx container..."
         (cd "${REPO_DIR}/apps/frontend" && node node_modules/vite/bin/vite.js build)
       fi
 
       if [[ -d "${REPO_DIR}/apps/frontend/dist" ]]; then
         log "[Docker] Syncing apps/frontend/dist/ into frontend Nginx container..."
+        docker_compose_cmd exec -T frontend sh -c "rm -rf /usr/share/nginx/html/assets" >/dev/null 2>&1 || true
         docker_cmd cp "${REPO_DIR}/apps/frontend/dist/." "${frontend_cid}:/usr/share/nginx/html/"
       fi
 
@@ -271,7 +276,8 @@ perform_build_and_restart() {
       fi
 
       log "[Docker] Restarting backend, frontend & gateway-proxy containers..."
-      docker_compose_cmd restart backend frontend
+      docker_compose_cmd restart backend
+      docker_compose_cmd restart frontend
       if [[ -n "${gateway_cid}" ]]; then
         docker_compose_cmd restart gateway-proxy
       fi
@@ -369,22 +375,35 @@ perform_build_and_restart() {
   fi
 }
 
-# Healthcheck verification helper
+# Healthcheck verification helper (Docker container-aware + host HTTP fallback)
 verify_health() {
   if [[ -z "${HEALTHCHECK_URL}" ]]; then
     return 0
   fi
-  log "Running post-deploy healthcheck: ${HEALTHCHECK_URL} (timeout: ${HEALTHCHECK_TIMEOUT_SEC}s)..."
+  log "Running post-deploy healthcheck (mode: ${ACTIVE_MODE}, timeout: ${HEALTHCHECK_TIMEOUT_SEC}s)..."
   local elapsed=0
   while [[ "${elapsed}" -lt "${HEALTHCHECK_TIMEOUT_SEC}" ]]; do
-    if curl -fsS --max-time 3 "${HEALTHCHECK_URL}" >/dev/null 2>&1; then
-      log "HEALTHCHECK OK (${elapsed}s): ${HEALTHCHECK_URL}"
-      return 0
+    if [[ "${ACTIVE_MODE}" == "docker" ]]; then
+      # Backend container only exposes 3001 inside scada_net; verify directly inside backend container
+      if docker_compose_cmd exec -T backend node -e "fetch('http://127.0.0.1:3001/api/v1/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then
+        log "HEALTHCHECK OK (${elapsed}s): docker backend http://127.0.0.1:3001/api/v1/ping"
+        return 0
+      fi
+      # Fallback check via gateway-proxy port 8080 (with X-Forwarded-Proto: https to avoid 301 redirect)
+      if curl -fsS --max-time 3 -H "X-Forwarded-Proto: https" "http://127.0.0.1:8080/api/v1/ping" >/dev/null 2>&1; then
+        log "HEALTHCHECK OK (${elapsed}s): gateway-proxy http://127.0.0.1:8080/api/v1/ping"
+        return 0
+      fi
+    else
+      if curl -fsS --max-time 3 "${HEALTHCHECK_URL}" >/dev/null 2>&1; then
+        log "HEALTHCHECK OK (${elapsed}s): ${HEALTHCHECK_URL}"
+        return 0
+      fi
     fi
     sleep 2
     elapsed=$((elapsed + 2))
   done
-  log "ERROR: Healthcheck failed after ${HEALTHCHECK_TIMEOUT_SEC}s (${HEALTHCHECK_URL})!"
+  log "ERROR: Healthcheck failed after ${HEALTHCHECK_TIMEOUT_SEC}s!"
   return 1
 }
 

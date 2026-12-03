@@ -11,8 +11,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-RUN_USER="${SUDO_USER:-$(whoami)}"
+REPO_OWNER="$(stat -c '%U' "${REPO_DIR}" 2>/dev/null || echo root)"
+# Use repo owner (root when repo is owned by root or using Docker Compose) so git & docker never fail on permissions/sudo
+if [[ "${REPO_OWNER}" == "root" ]] || (command -v docker >/dev/null 2>&1 && (docker compose ps -q backend >/dev/null 2>&1 || sudo docker compose ps -q backend >/dev/null 2>&1)); then
+  RUN_USER="root"
+else
+  RUN_USER="${REPO_OWNER:-${SUDO_USER:-$(whoami)}}"
+fi
 MODE=""
+
+# Register Git safe.directory so root/service user can always git fetch/reset cleanly
+git config --global --add safe.directory "${REPO_DIR}" >/dev/null 2>&1 || true
 
 for ((i = 1; i <= $#; i++)); do
   case "${!i}" in
