@@ -19,8 +19,8 @@ const STATIC_FALLBACK_VISION_MODELS = [
 
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 const MODEL_LIST_TIMEOUT_MS = 10_000;
-const DEFAULT_GENERATE_TIMEOUT_MS = 28_000;
-const MAX_MODEL_ATTEMPTS = 4;
+const DEFAULT_GENERATE_TIMEOUT_MS = 55_000;
+const MAX_MODEL_ATTEMPTS = 12;
 
 const EXCLUDED_MODEL_RE =
   /(embedding|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|gemma|learnlm|nano|bisect|customtools)/i;
@@ -33,6 +33,7 @@ interface DiscoveredCacheEntry {
 
 const discoveredModelsCache = new Map<string, DiscoveredCacheEntry>();
 const lastWorkingModelCache = new Map<string, string>();
+const rateLimitedUntilCache = new Map<string, number>();
 
 export class GeminiAuthError extends Error {
   public readonly status: number;
@@ -81,17 +82,18 @@ export function scoreGeminiVisionModel(modelId: string): number {
   if (isFlash && !isLite && !isPreviewOrExp && !isLatestAlias) {
     return 5000 + verScore - snapshotPenalty;
   }
+  if (isFlash && isLite && !isPreviewOrExp && !isLatestAlias) {
+    // High priority for Flash-Lite models (separate, much larger Free Tier daily quota + very fast OCR)
+    return 4950 + verScore - snapshotPenalty;
+  }
+  if (id === "gemini-flash-lite-latest") {
+    return 4850;
+  }
   if (id === "gemini-flash-latest") {
     return 4800;
   }
-  if (isFlash && isLite && !isPreviewOrExp && !isLatestAlias) {
-    return 4400 + verScore - snapshotPenalty;
-  }
-  if (id === "gemini-flash-lite-latest") {
-    return 4300;
-  }
   if (isFlash && isPreviewOrExp) {
-    return 3800 + verScore - (isLite ? 40 : 0) - snapshotPenalty;
+    return 3800 + verScore - (isLite ? 20 : 0) - snapshotPenalty;
   }
   if (isPro && !isPreviewOrExp && !isLatestAlias) {
     return 3000 + verScore - snapshotPenalty;
@@ -215,10 +217,33 @@ export function clearGeminiModelCache(apiKey?: string): void {
     const fp = keyFingerprint(apiKey);
     discoveredModelsCache.delete(fp);
     lastWorkingModelCache.delete(fp);
+    for (const k of rateLimitedUntilCache.keys()) {
+      if (k.startsWith(`${fp}:`)) rateLimitedUntilCache.delete(k);
+    }
   } else {
     discoveredModelsCache.clear();
     lastWorkingModelCache.clear();
+    rateLimitedUntilCache.clear();
   }
+}
+
+function markModelRateLimited(fp: string, model: string, message: string): void {
+  const isDailyLimit = /per\s*day|daily|retry in\s+\d+h/i.test(message);
+  const cooldownMs = isDailyLimit ? 15 * 60_000 : 60_000;
+  rateLimitedUntilCache.set(`${fp}:${model}`, Date.now() + cooldownMs);
+  if (lastWorkingModelCache.get(fp) === model) {
+    lastWorkingModelCache.delete(fp);
+  }
+}
+
+function isModelOnRateLimitCooldown(fp: string, model: string): boolean {
+  const until = rateLimitedUntilCache.get(`${fp}:${model}`);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    rateLimitedUntilCache.delete(`${fp}:${model}`);
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -292,7 +317,10 @@ async function resolveCandidateModels(apiKey: string, forceRefresh = false): Pro
     for (const m of STATIC_FALLBACK_VISION_MODELS) pushUnique(m);
   }
 
-  return ordered;
+  // Move models currently on 429 cooldown to the back so fresh/flash-lite models are tried immediately!
+  const ready = ordered.filter((m) => !isModelOnRateLimitCooldown(fp, m));
+  const cooling = ordered.filter((m) => isModelOnRateLimitCooldown(fp, m));
+  return [...ready, ...cooling];
 }
 
 function extractTextFromGeminiResult(result: any): string {
@@ -474,6 +502,9 @@ export async function callGeminiGenerateContent(params: {
         response.status === 503 ||
         response.status === 500
       ) {
+        if (response.status === 429) {
+          markModelRateLimited(fp, model, message);
+        }
         if (response.status === 404 && lastWorkingModelCache.get(fp) === model) {
           lastWorkingModelCache.delete(fp);
         }

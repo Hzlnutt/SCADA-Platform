@@ -40,7 +40,7 @@ const IMAGES_ROOT_DIR = path.join(DATA_DIR, "crosscheck-images");
 const MONGO_RECORDS_COLLECTION = "pm_crosscheck_records";
 const MONGO_IMAGES_COLLECTION = "pm_crosscheck_images";
 const MONGO_AI_CONFIG_KEY = "pm_crosscheck_ai";
-const GEMINI_BATCH_SIZE = 1;
+const GEMINI_BATCH_SIZE = 4;
 
 export interface CrosscheckAnalyzeJob {
   jobId: string;
@@ -1141,10 +1141,10 @@ Kembalikan HANYA objek JSON valid dengan skema berikut:
     contents: [{ parts }],
     generationConfig: {
       temperature: 0.1,
-      maxOutputTokens: 3072,
+      maxOutputTokens: batch.length > 1 ? 8192 : 3072,
       responseMimeType: "application/json"
     },
-    timeoutMs: 28_000,
+    timeoutMs: batch.length > 1 ? 65_000 : 35_000,
     fastOcr: true,
     logPrefix: "[PM-Crosscheck]"
   });
@@ -1906,37 +1906,87 @@ class PmCrosscheckLocalStore {
     const targetIds = targets.map((t) => t.id);
     const getNow = options.nowWibProvider || (() => options.nowWib);
 
-    // Fire-and-forget background worker (processes 1 image at a time, persists after every photo)
+    // Fire-and-forget background worker:
+    // Batches up to GEMINI_BATCH_SIZE (4) images in ONE Gemini API call to save 4x daily Free Tier quota
+    // (safe from Nginx 504 because the HTTP request already returned 202 Accepted!).
+    // If a multi-image batch fails with a non-quota error, falls back cleanly to 1-by-1 so partial progress is saved.
     void (async () => {
       try {
-        for (let idx = 0; idx < targetIds.length; idx++) {
-          const imgId = targetIds[idx];
+        let abortAll = false;
+        for (let i = 0; i < targetIds.length && !abortAll; i += GEMINI_BATCH_SIZE) {
+          const batchIds = targetIds.slice(i, i + GEMINI_BATCH_SIZE);
           const liveRec = this.records.get(key);
-          const imgObj = liveRec?.images.find((x) => x.id === imgId);
-          if (!imgObj) continue;
+          const batchObjs = batchIds
+            .map((id) => liveRec?.images.find((x) => x.id === id))
+            .filter((x): x is CrosscheckImageItem => Boolean(x));
+          if (batchObjs.length === 0) continue;
 
-          job.currentImageName = imgObj.caption || imgObj.fileName;
+          job.currentImageName =
+            batchObjs.length === 1
+              ? batchObjs[0].caption || batchObjs[0].fileName
+              : `${batchObjs.length} foto (${batchObjs[0].caption || batchObjs[0].fileName}, ...)`;
+
           try {
             const res = await this.analyzePmImages(key, {
               forceReanalyze: true,
-              imageIds: [imgId],
+              imageIds: batchObjs.map((b) => b.id),
               actor: options.actor,
               nowWib: getNow()
             });
-            job.completedImages++;
+            job.completedImages += res.analyzedImageCount || batchObjs.length;
             if (res.record.aiModel) job.activeModel = res.record.aiModel;
             options.onUpdate?.(res.record, res.report);
-          } catch (imgErr: any) {
-            const msg = String(imgErr?.message || imgErr || "Gagal menganalisis foto.");
-            job.failedImages++;
-            job.failedDetails.push(`Foto ${idx + 1} (${imgObj.caption || imgObj.fileName}): ${msg}`);
-            logger.warn(`[PM-Crosscheck] Background job ${jobId} failed on ${imgObj.fileName}: ${msg}`);
-            if (
-              imgErr instanceof GeminiAuthError ||
-              /API Key tidak valid|GEMINI_API_KEY|kuota|429/i.test(msg)
-            ) {
-              job.error = msg;
-              break;
+          } catch (batchErr: any) {
+            const batchMsg = String(batchErr?.message || batchErr || "Gagal menganalisis batch foto.");
+            const isFatalQuotaOrAuth =
+              batchErr instanceof GeminiAuthError ||
+              /API Key tidak valid|GEMINI_API_KEY|kuota|429/i.test(batchMsg);
+
+            if (isFatalQuotaOrAuth || batchObjs.length === 1) {
+              job.failedImages += batchObjs.length;
+              job.failedDetails.push(
+                batchObjs.length === 1
+                  ? `Foto ${i + 1} (${batchObjs[0].caption || batchObjs[0].fileName}): ${batchMsg}`
+                  : `Batch ${batchObjs.length} foto: ${batchMsg}`
+              );
+              logger.warn(`[PM-Crosscheck] Background job ${jobId} failed: ${batchMsg}`);
+              if (isFatalQuotaOrAuth) {
+                job.error = batchMsg;
+                abortAll = true;
+              }
+              continue;
+            }
+
+            // Non-quota batch error (e.g. JSON truncation / transient timeout): retry each image 1-by-1
+            logger.warn(
+              `[PM-Crosscheck] Batch of ${batchObjs.length} failed (${batchMsg}), retrying 1-by-1...`
+            );
+            for (let j = 0; j < batchObjs.length; j++) {
+              const imgObj = batchObjs[j];
+              job.currentImageName = imgObj.caption || imgObj.fileName;
+              try {
+                const res = await this.analyzePmImages(key, {
+                  forceReanalyze: true,
+                  imageIds: [imgObj.id],
+                  actor: options.actor,
+                  nowWib: getNow()
+                });
+                job.completedImages++;
+                if (res.record.aiModel) job.activeModel = res.record.aiModel;
+                options.onUpdate?.(res.record, res.report);
+              } catch (imgErr: any) {
+                const msg = String(imgErr?.message || imgErr || "Gagal menganalisis foto.");
+                job.failedImages++;
+                job.failedDetails.push(`Foto ${i + j + 1} (${imgObj.caption || imgObj.fileName}): ${msg}`);
+                if (
+                  imgErr instanceof GeminiAuthError ||
+                  /API Key tidak valid|GEMINI_API_KEY|kuota|429/i.test(msg)
+                ) {
+                  job.error = msg;
+                  abortAll = true;
+                  break;
+                }
+              }
             }
           }
         }
