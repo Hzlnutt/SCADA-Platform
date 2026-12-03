@@ -60,6 +60,7 @@ export interface Wh7PmSubmission {
 
 export interface Wh7PmOverviewPayload {
   todayIso: string;
+  retentionYear?: number;
   summary: {
     totalActivities: number;
     totalScheduledUnits: number;

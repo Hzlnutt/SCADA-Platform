@@ -266,10 +266,11 @@ export default function Warehouse7Energy() {
   // Live PM226 snapshot
   const [pm226, setPm226] = useState<Pm226Snapshot>(INITIAL_PM226);
 
-  // Today's & Monthly Energy (from real electricity report & equipment-monthly APIs)
+  // Today's & Monthly Energy + Costs (from real electricity report & equipment-monthly APIs)
   const [todayKwh, setTodayKwh] = useState<number | null>(null);
   const [monthKwh, setMonthKwh] = useState<number | null>(null);
   const [todayCostRp, setTodayCostRp] = useState<number | null>(null);
+  const [monthCostRp, setMonthCostRp] = useState<number | null>(null);
   const [hourlyReportMap, setHourlyReportMap] = useState<Record<number, number>>({});
   const [hourlyHistoryRows, setHourlyHistoryRows] = useState<HourlyHistoryRow[]>([]);
 
@@ -386,6 +387,17 @@ export default function Warehouse7Energy() {
       _t: String(Date.now())
     });
 
+    const monthReportParams = new URLSearchParams({
+      category: "energy",
+      factory: "f2",
+      tag: "pm226",
+      machine: "PM226",
+      granularity: "hour",
+      startDate: `${wib.monthStr}-01`,
+      endDate: wib.dateStr,
+      _t: String(Date.now())
+    });
+
     const monthParams = new URLSearchParams({
       machine: "F2 WH-7",
       pmId: "PM226",
@@ -394,7 +406,7 @@ export default function Warehouse7Energy() {
       comparisonMonth: wib.prevMonthStr
     });
 
-    const [minute24hRes, hourlyHistRes, todayReportRes, monthRes] = await Promise.all([
+    const [minute24hRes, hourlyHistRes, todayReportRes, monthReportRes, monthRes] = await Promise.all([
       getJson<{ data?: MinuteHistoryRow[] }>(
         `/analytics/electricity/power-meters/PM226/history?resolution=minute&hours=24&_t=${Date.now()}`
       ).catch(() => null),
@@ -403,6 +415,9 @@ export default function Warehouse7Energy() {
       ).catch(() => null),
       getJson<{ data?: Array<{ timestamp?: string; kwh: number | null }> }>(
         `/analytics/electricity/report?${todayReportParams.toString()}`
+      ).catch(() => null),
+      getJson<{ data?: Array<{ timestamp?: string; kwh: number | null }> }>(
+        `/analytics/electricity/report?${monthReportParams.toString()}`
       ).catch(() => null),
       getJson<{ currentMonth?: { daily?: number[] } }>(
         `/analytics/electricity/equipment-monthly?${monthParams.toString()}`
@@ -444,12 +459,38 @@ export default function Warehouse7Energy() {
     }
     setEnergyLoading(false);
 
+    let calcMonthKwh: number | null = null;
     if (Array.isArray(monthRes?.currentMonth?.daily)) {
       const mTotal = monthRes.currentMonth.daily.reduce((acc, v) => {
         const n = toNum(v);
         return acc + (n !== null && n > 0 ? n : 0);
       }, 0);
-      setMonthKwh(Number(mTotal.toFixed(1)));
+      calcMonthKwh = Number(mTotal.toFixed(1));
+      setMonthKwh(calcMonthKwh);
+    }
+
+    if (Array.isArray(monthReportRes?.data)) {
+      let mSumCost = 0;
+      let mHasAny = false;
+      for (const row of monthReportRes.data) {
+        const val = toNum(row?.kwh);
+        if (val !== null && val > 0) {
+          mHasAny = true;
+          const hrMatch = /(\d{2}):/.exec(String(row?.timestamp || ""));
+          const hr = hrMatch ? Number(hrMatch[1]) : 12;
+          const isWbp = hr >= 17 && hr <= 21;
+          mSumCost += val * (isWbp ? effWbp : effLwbp);
+        }
+      }
+      if (mHasAny) {
+        setMonthCostRp(Math.round(mSumCost));
+      } else if (calcMonthKwh !== null) {
+        setMonthCostRp(Math.round(calcMonthKwh * effLwbp));
+      } else {
+        setMonthCostRp(0);
+      }
+    } else if (calcMonthKwh !== null) {
+      setMonthCostRp(Math.round(calcMonthKwh * effLwbp));
     }
   }, [lwbpRate, wbpRate]);
 
@@ -783,13 +824,6 @@ export default function Warehouse7Energy() {
       ? "text-amber-600 dark:text-amber-400"
       : "text-rose-600 dark:text-rose-400";
 
-  const thdiColorCls =
-    thdiAvg === null
-      ? "text-slate-400"
-      : thdiAvg <= 5
-      ? "text-emerald-600 dark:text-emerald-400"
-      : "text-amber-600 dark:text-amber-400";
-
   const renderExpandButton = (chartKey: Exclude<ExpandedChartKey, null>) => (
     <button
       type="button"
@@ -1082,24 +1116,7 @@ export default function Warehouse7Energy() {
           </div>
         </div>
 
-        {/* 4. Biaya Energi Hari Ini */}
-        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
-            <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
-              {isEn ? "Today's Cost" : "Biaya Energi Hari Ini"}
-            </div>
-            <div className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 truncate">
-              {todayCostRp !== null ? `Rp ${todayCostRp.toLocaleString("id-ID")}` : "—"}
-            </div>
-          </div>
-        </div>
-
-        {/* 5. Power Factor (Avg) */}
+        {/* 4. Power Factor (Avg) */}
         <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-teal-500/10 border border-teal-500/25 flex items-center justify-center shrink-0">
             <svg className="w-5 h-5 text-teal-600 dark:text-teal-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
@@ -1116,20 +1133,36 @@ export default function Warehouse7Energy() {
           </div>
         </div>
 
-        {/* 6. THDi (Avg) */}
+        {/* 5. Biaya Energi Hari Ini */}
         <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-violet-500/10 border border-violet-500/25 flex items-center justify-center shrink-0">
-            <svg className="w-5 h-5 text-violet-600 dark:text-violet-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M3 12h3l2-6 4 12 2-6h7" />
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
           <div className="min-w-0">
             <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
-              THDi (Avg)
+              {isEn ? "Today's Cost" : "Biaya Energi Hari Ini"}
             </div>
-            <div className={`text-lg sm:text-xl font-extrabold font-mono truncate ${thdiColorCls}`}>
-              {formatNum(thdiAvg, 1)}{" "}
-              <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">%</span>
+            <div className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 truncate">
+              {todayCostRp !== null ? `Rp ${todayCostRp.toLocaleString("id-ID")}` : "—"}
+            </div>
+          </div>
+        </div>
+
+        {/* 6. Biaya Energi Bulan Ini */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-emerald-500/35 dark:border-emerald-800/70 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Monthly Energy Cost" : "Biaya Energi Bulan Ini"}
+            </div>
+            <div className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 truncate">
+              {monthCostRp !== null ? `Rp ${monthCostRp.toLocaleString("id-ID")}` : "—"}
             </div>
           </div>
         </div>

@@ -215,6 +215,28 @@ function frequencyLabelFromMonths(months: number): string {
 }
 
 let tablesReadyPromise: Promise<void> | null = null;
+let lastAnnualRetentionYear: number | null = null;
+
+function getWibYearStartIso(year: number): string {
+  return `${year}-01-01T00:00:00+07:00`;
+}
+
+/**
+ * Enforce 1-calendar-year retention for WH-7 PM submissions & approval records.
+ * Automatically resets (purges prior-year records) starting every January 1st (WIB).
+ */
+async function enforceAnnualSubmissionRetention(currentYear: number): Promise<void> {
+  if (lastAnnualRetentionYear === currentYear) return;
+  const pool = getPostgresPool();
+  const yearStartWibIso = getWibYearStartIso(currentYear);
+  await pool.query(
+    `DELETE FROM wh7_pm_submissions
+     WHERE performed_at < ($1::timestamptz AT TIME ZONE current_setting('TimeZone'))
+       AND created_at < ($1::timestamptz AT TIME ZONE current_setting('TimeZone'))`,
+    [yearStartWibIso]
+  );
+  lastAnnualRetentionYear = currentYear;
+}
 
 export async function ensureWh7PmTables(): Promise<void> {
   if (tablesReadyPromise) return tablesReadyPromise;
@@ -357,6 +379,8 @@ export async function getWarehouse7PmOverview(userRole?: string | null) {
   await ensureWh7PmTables();
   const pool = getPostgresPool();
   const today = getWibTodayDate();
+  await enforceAnnualSubmissionRetention(today.year);
+  const yearStartWibIso = getWibYearStartIso(today.year);
 
   const [actRes, subRes, histRes] = await Promise.all([
     pool.query(`SELECT * FROM wh7_pm_activities ORDER BY sort_order ASC, id ASC`),
@@ -364,8 +388,11 @@ export async function getWarehouse7PmOverview(userRole?: string | null) {
       `SELECT s.*, a.code AS activity_code, a.title AS activity_title, a.unit_count AS activity_unit_count, a.unit_label AS activity_unit_label
        FROM wh7_pm_submissions s
        JOIN wh7_pm_activities a ON a.id = s.activity_id
+       WHERE COALESCE(s.performed_at, s.created_at) >= ($1::timestamptz AT TIME ZONE current_setting('TimeZone'))
+          OR s.created_at >= ($1::timestamptz AT TIME ZONE current_setting('TimeZone'))
        ORDER BY s.created_at DESC, s.id DESC
-       LIMIT 100`
+       LIMIT 100`,
+      [yearStartWibIso]
     ),
     pool.query(
       `SELECT h.*, a.code AS activity_code
@@ -607,6 +634,7 @@ export async function getWarehouse7PmOverview(userRole?: string | null) {
 
   return {
     todayIso: today.isoDate,
+    retentionYear: today.year,
     summary: {
       totalActivities,
       totalScheduledUnits,
@@ -669,9 +697,14 @@ export async function listWarehouse7PmSubmissions(params: {
 }) {
   await ensureWh7PmTables();
   const pool = getPostgresPool();
+  const today = getWibTodayDate();
+  await enforceAnnualSubmissionRetention(today.year);
+  const yearStartWibIso = getWibYearStartIso(today.year);
 
-  const where: string[] = [];
-  const values: any[] = [];
+  const values: any[] = [yearStartWibIso];
+  const where: string[] = [
+    `(COALESCE(s.performed_at, s.created_at) >= ($1::timestamptz AT TIME ZONE current_setting('TimeZone')) OR s.created_at >= ($1::timestamptz AT TIME ZONE current_setting('TimeZone')))`
+  ];
 
   if (params.activityCode && params.activityCode !== "all") {
     values.push(params.activityCode);
@@ -682,7 +715,7 @@ export async function listWarehouse7PmSubmissions(params: {
     where.push(`s.status = $${values.length}`);
   }
 
-  const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+  const whereSql = `WHERE ${where.join(" AND ")}`;
   const res = await pool.query(
     `SELECT s.*, a.code AS activity_code, a.title AS activity_title, a.unit_count AS activity_unit_count, a.unit_label AS activity_unit_label
      FROM wh7_pm_submissions s
@@ -699,6 +732,10 @@ export async function listWarehouse7PmSubmissions(params: {
   return res.rows.map(formatSubmissionRow);
 }
 
+export function getWh7PmRetentionYear(): number {
+  return getWibTodayDate().year;
+}
+
 export async function createWarehouse7PmSubmission(input: {
   activityCode: string;
   performedAt: string;
@@ -710,6 +747,7 @@ export async function createWarehouse7PmSubmission(input: {
   actor: { id: string; name: string; role: string };
 }) {
   await ensureWh7PmTables();
+  await enforceAnnualSubmissionRetention(getWibTodayDate().year);
   const pool = getPostgresPool();
 
   const actRes = await pool.query(`SELECT * FROM wh7_pm_activities WHERE code = $1 LIMIT 1`, [

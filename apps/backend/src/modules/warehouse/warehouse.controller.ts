@@ -16,6 +16,7 @@ import {
   canSubmitWh7Pm,
   createWarehouse7PmSubmission,
   getWarehouse7PmOverview,
+  getWh7PmRetentionYear,
   listWarehouse7PmSubmissions,
   reviewWarehouse7PmSubmission,
   updateWarehouse7PmSchedule
@@ -256,6 +257,7 @@ export const listWh7PmSubmissionsHandler = async (req: Request, res: Response, n
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.json({
       success: true,
+      retentionYear: getWh7PmRetentionYear(),
       permissions: {
         canSubmit: canSubmitWh7Pm(req.user?.role),
         canApprove: canApproveWh7Pm(req.user?.role)

@@ -687,12 +687,10 @@ function Warehouse7LineChart({
               if (val === null || val === undefined) return "";
               const idx = ctx.dataIndex;
               const sourceSuffix = ds.sourceDevices?.[idx] ? ` (${ds.sourceDevices[idx]})` : "";
-              const humiVal = ds.humiData?.[idx];
-              const humiText = humiVal !== null && humiVal !== undefined ? `  |  RH ${Number(humiVal).toFixed(1)}%` : "";
               let statusText = t("warehouse7.statusNormal", "Normal");
               if (val > maxTemp) statusText = `${t("warehouse7.statusHigh", "Melebihi Maks")} (${maxTemp}°C)`;
               else if (val < minTemp) statusText = `${t("warehouse7.statusLow", "Di Bawah Min")} (${minTemp}°C)`;
-              return ` ${ds.label}${sourceSuffix}: ${Number(val).toFixed(1)} °C${humiText} · ${statusText}`;
+              return ` ${ds.label}${sourceSuffix}: ${Number(val).toFixed(1)} °C · ${statusText}`;
             }
           }
         }

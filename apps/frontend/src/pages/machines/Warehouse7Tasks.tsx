@@ -340,6 +340,7 @@ export default function Warehouse7Tasks() {
 
   const canSubmit = Boolean(overview?.permissions?.canSubmit);
   const canApprove = Boolean(overview?.permissions?.canApprove);
+  const retentionYear = overview?.retentionYear ?? new Date().getFullYear();
 
   // Helper to predict if approving a pending submission completes 100% of its cycle
   const willCompleteCycleOnApprove = (sub: Wh7PmSubmission): boolean => {
@@ -703,7 +704,7 @@ export default function Warehouse7Tasks() {
         {/* RIGHT COLUMN (7/12): Report List & Unit Head HVAC Approval Queue */}
         <div className="xl:col-span-7 rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden">
           <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <div className="w-7 h-7 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -714,6 +715,18 @@ export default function Warehouse7Tasks() {
                   ? "PM Reports & Unit Head HVAC Verification"
                   : "Daftar Laporan PM & Approval Unit Head HVAC"}
               </h3>
+              <span
+                title={
+                  isEn
+                    ? "PM report & approval records are retained for 1 calendar year and automatically reset every January 1st."
+                    : "Record laporan PM & approval disimpan selama 1 tahun berjalan dan otomatis reset dari awal setiap 1 Januari."
+                }
+                className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-sky-500/15 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/30 whitespace-nowrap"
+              >
+                {isEn
+                  ? `${retentionYear} Record • Resets Jan 1`
+                  : `Periode ${retentionYear} • Reset per 1 Jan`}
+              </span>
             </div>
 
             <select

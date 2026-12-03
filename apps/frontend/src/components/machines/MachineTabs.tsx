@@ -46,6 +46,28 @@ export const MachineTabs = ({
 
   // ── Mode HVAC : tab dinamis per mesin ──────────────────────────
   if (isHvacGroup && groupId && currentUnitId) {
+    // Warehouse 7 (WH-7): custom tab order & Shift Report removed per user specification
+    if (currentUnitId === "hvac-wh-7") {
+      return (
+        <div className="mb-4 border-b border-[#acd3ff] dark:border-slate-800">
+          <nav className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin whitespace-nowrap py-1">
+            <NavItem to={basePath} label={t("warehouse7.tabs.dashboard", "Dashboard")} tone="tabs" end />
+            <NavItem to={`${basePath}/statistics`} label={t("warehouse7.tabs.trend", "Trend Analysis")} tone="tabs" />
+            <NavItem to={`${basePath}/energy`} label={t("warehouse7.tabs.energy", "Energy")} tone="tabs" />
+            <NavItem to={`${basePath}/maintenance`} label={t("warehouse7.tabs.maintenance", "Maintenance")} tone="tabs" />
+            <NavItem to={`${basePath}/tasks`} label={t("warehouse7.tabs.tasks", "Tasks")} tone="tabs" />
+            <NavItem to={`${basePath}/alarm`} label={t("warehouse7.tabs.alarms", "Alarms")} tone="tabs" />
+            {canAccessConfig && (
+              <NavItem to={`${basePath}/configuration`} label={t("warehouse7.tabs.configuration", "Configuration")} tone="tabs" />
+            )}
+            {canAccessConfig && (
+              <NavItem to={`${basePath}/audit-trail`} label={t("warehouse7.tabs.auditTrail", "Audit Trail")} tone="tabs" />
+            )}
+          </nav>
+        </div>
+      );
+    }
+
     // Ambil tab khusus untuk unit ini (jika ada di mapping)
     const customTabs = customTabsMap[currentUnitId] || [];
 

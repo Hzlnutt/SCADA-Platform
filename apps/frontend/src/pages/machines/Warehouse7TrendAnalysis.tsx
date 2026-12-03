@@ -188,12 +188,18 @@ export default function Warehouse7TrendAnalysis() {
   const energyReqSeqRef = useRef<number>(0);
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 2. FIXED 24-HOUR DATA — STRICTLY FOR THE 2 BOTTOM CARDS ONLY!
-  //    (Rekap Kepatuhan Temperatur & Data Summary per Zona)
-  //    NEVER re-queried or altered when the user modifies Pengaturan Historis.
+  // 2. INDEPENDENT BOTTOM CARDS DATA (NEVER ALTERED BY PENGATURAN HISTORIS!)
+  //    - Card 5: Monthly Cumulative Compliance (1st of current month → today)
+  //    - Card 6: Fixed 24-Hour Zone Summary
   // ═══════════════════════════════════════════════════════════════════════════
   const [fixed24hTrend, setFixed24hTrend] = useState<Warehouse7TrendPayload | null>(null);
   const [loadingFixed24h, setLoadingFixed24h] = useState<boolean>(true);
+  const [monthlyComplianceTrend, setMonthlyComplianceTrend] = useState<Warehouse7TrendPayload | null>(null);
+  const [loadingMonthlyCompliance, setLoadingMonthlyCompliance] = useState<boolean>(true);
+  const [monthlyRangeDates, setMonthlyRangeDates] = useState<{ start: string; end: string }>(() => {
+    const today = getTodayDateStr();
+    return { start: `${today.slice(0, 7)}-01`, end: today };
+  });
 
   // Sync draft dates cleanly when user selects a preset period
   const handleDraftPeriodChange = (next: HistoryPeriodOption) => {
@@ -257,7 +263,7 @@ export default function Warehouse7TrendAnalysis() {
     return `${shortDateLabel(appliedFilter.startDate, language)} – ${shortDateLabel(appliedFilter.endDate, language)}`;
   }, [appliedFilter, language]);
 
-  // ── FETCH A: User-controlled WH-7 Temperature & RH Trend (Cards 1 & 4) ──
+  // ── FETCH A: User-controlled WH-7 Temperature Trend (Cards 1 & 4) ──
   const fetchAppliedTrend = useCallback(async () => {
     const seq = ++trendReqSeqRef.current;
     setLoadingTrend(true);
@@ -339,29 +345,52 @@ export default function Warehouse7TrendAnalysis() {
     fetchAppliedEnergy();
   }, [fetchAppliedTrend, fetchAppliedEnergy]);
 
-  // ── FETCH C: STRICTLY FIXED 24-HOUR TREND FOR THE 2 BOTTOM CARDS (INDEPENDENT!) ──
+  // ── FETCH C: INDEPENDENT BOTTOM CARDS (Monthly Cumulative Compliance + Fixed 24h Zone Summary) ──
   useEffect(() => {
     let active = true;
-    const loadFixed24h = async (initial = false) => {
-      if (initial) setLoadingFixed24h(true);
-      try {
-        const res = await getJson<{ success: boolean; data: Warehouse7TrendPayload }>(
-          "/warehouse/wh7/trend?filter=1d&deviceMode=all"
+    const loadIndependentBottomCards = async (initial = false) => {
+      if (initial) {
+        setLoadingFixed24h(true);
+        setLoadingMonthlyCompliance(true);
+      }
+      const todayStr = getTodayDateStr();
+      const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+      if (active) {
+        setMonthlyRangeDates((prev) =>
+          prev.start === monthStartStr && prev.end === todayStr
+            ? prev
+            : { start: monthStartStr, end: todayStr }
         );
-        if (active && res?.data) {
-          setFixed24hTrend(res.data);
-        }
-      } catch {
-        // zero dummy fallback
-      } finally {
-        if (active && initial) setLoadingFixed24h(false);
+      }
+
+      const [res24h, resMonthly] = await Promise.allSettled([
+        getJson<{ success: boolean; data: Warehouse7TrendPayload }>(
+          `/warehouse/wh7/trend?filter=1d&deviceMode=all&_t=${Date.now()}`
+        ),
+        getJson<{ success: boolean; data: Warehouse7TrendPayload }>(
+          `/warehouse/wh7/trend?filter=custom&start=${monthStartStr}&end=${todayStr}&deviceMode=all&_t=${Date.now()}`
+        )
+      ]);
+
+      if (!active) return;
+
+      if (res24h.status === "fulfilled" && res24h.value?.data) {
+        setFixed24hTrend(res24h.value.data);
+      }
+      if (resMonthly.status === "fulfilled" && resMonthly.value?.data) {
+        setMonthlyComplianceTrend(resMonthly.value.data);
+      }
+
+      if (initial) {
+        setLoadingFixed24h(false);
+        setLoadingMonthlyCompliance(false);
       }
     };
 
-    void loadFixed24h(true);
+    void loadIndependentBottomCards(true);
     const iv = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void loadFixed24h(false);
+        void loadIndependentBottomCards(false);
       }
     }, 60_000);
 
@@ -559,17 +588,13 @@ export default function Warehouse7TrendAnalysis() {
     });
   }, [energyPowerPoints, trend?.timestamps]);
 
-  // Card 4: Statistik Periode (Strictly follows appliedFilter!)
+  // Card 4: Statistik Periode (Strictly follows appliedFilter! Temperature only — no RH sensors in WH-7)
   const periodStats = useMemo(() => {
     const temps: number[] = [];
-    const humis: number[] = [];
     for (const dev of trend?.devices || []) {
       if (deviceMode !== "all" && dev.deviceId !== deviceMode) continue;
       for (const pt of dev.points) {
         if (Number.isFinite(pt.suhu)) temps.push(pt.suhu);
-        if (pt.humi !== null && pt.humi !== undefined && Number.isFinite(pt.humi)) {
-          humis.push(pt.humi);
-        }
       }
     }
 
@@ -599,22 +624,36 @@ export default function Warehouse7TrendAnalysis() {
 
     return {
       temp: calc(temps),
-      humi: calc(humis),
       kw: calc(kws),
       totalKwh: hasKwh ? Number(totalKwh.toFixed(1)) : null
     };
   }, [trend?.devices, deviceMode, histEnergyRows]);
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // DERIVED METRICS FOR THE 2 BOTTOM CARDS — STRICTLY FIXED 24 HOURS!
+  // DERIVED METRICS FOR THE 2 BOTTOM CARDS (INDEPENDENT OF PENGATURAN HISTORIS)
   // ═══════════════════════════════════════════════════════════════════════════
   const fixedMinTemp = fixed24hTrend?.limits?.minTemp ?? minTemp;
   const fixedMaxTemp = fixed24hTrend?.limits?.maxTemp ?? maxTemp;
+  const monthMinTemp = monthlyComplianceTrend?.limits?.minTemp ?? fixedMinTemp;
+  const monthMaxTemp = monthlyComplianceTrend?.limits?.maxTemp ?? fixedMaxTemp;
 
-  // Card 5: Rekap Kepatuhan Temperatur (Fixed 24 Jam)
-  const fixedCompliance24h = useMemo(() => {
-    const devices = fixed24hTrend?.devices || [];
-    const totalHours = fixed24hTrend?.timestamps?.length ?? 0;
+  // Compact monthly cumulative range label (e.g. "01–03 Des 2026" or "01 Des 2026")
+  const monthlyComplianceBadge = useMemo(() => {
+    const startParts = monthlyRangeDates.start.split("-");
+    const endParts = monthlyRangeDates.end.split("-");
+    if (startParts.length !== 3 || endParts.length !== 3) return monthlyRangeDates.start;
+    const mArr = language === "en" ? MONTH_SHORT_EN : MONTH_SHORT_ID;
+    const mName = mArr[Math.max(0, Math.min(11, Number(endParts[1]) - 1))] || endParts[1];
+    if (monthlyRangeDates.start === monthlyRangeDates.end) {
+      return `${endParts[2]} ${mName} ${endParts[0]}`;
+    }
+    return `${startParts[2]}–${endParts[2]} ${mName} ${endParts[0]}`;
+  }, [monthlyRangeDates, language]);
+
+  // Card 5: Rekap Kepatuhan Temperatur (Akumulasi Bulanan sejak Tgl 1 bulan berjalan)
+  const monthlyCompliance = useMemo(() => {
+    const devices = monthlyComplianceTrend?.devices || [];
+    const totalHours = monthlyComplianceTrend?.timestamps?.length ?? 0;
 
     let totalReadings = 0;
     let withinCount = 0;
@@ -625,8 +664,8 @@ export default function Warehouse7TrendAnalysis() {
       for (const pt of d.points) {
         if (!Number.isFinite(pt.suhu)) continue;
         totalReadings += 1;
-        if (pt.suhu > fixedMaxTemp) aboveCount += 1;
-        else if (pt.suhu < fixedMinTemp) belowCount += 1;
+        if (pt.suhu > monthMaxTemp) aboveCount += 1;
+        else if (pt.suhu < monthMinTemp) belowCount += 1;
         else withinCount += 1;
       }
     }
@@ -642,7 +681,7 @@ export default function Warehouse7TrendAnalysis() {
       };
     }
 
-    const effectiveHours = totalHours > 0 ? Math.min(24, totalHours) : 0;
+    const effectiveHours = totalHours > 0 ? totalHours : 0;
     return {
       hasData: true,
       compliancePct: Number(((withinCount / totalReadings) * 100).toFixed(2)),
@@ -651,7 +690,7 @@ export default function Warehouse7TrendAnalysis() {
       aboveHours: Number(((aboveCount / totalReadings) * effectiveHours).toFixed(2)),
       belowHours: Number(((belowCount / totalReadings) * effectiveHours).toFixed(2))
     };
-  }, [fixed24hTrend, fixedMinTemp, fixedMaxTemp]);
+  }, [monthlyComplianceTrend, monthMinTemp, monthMaxTemp]);
 
   // Card 6: Data Summary per Zona (Fixed 24 Jam)
   const fixedZoneSummary24h = useMemo(() => {
@@ -701,7 +740,6 @@ export default function Warehouse7TrendAnalysis() {
       [t("warehouse7.colDevice", "Perangkat")]: r.deviceId,
       [t("warehouse7.colLocation", "Lokasi")]: r.locationLabel,
       [t("warehouse7.colTemp", "Suhu (°C)")]: r.suhu,
-      [t("warehouse7.colHumi", "Kelembapan")]: r.humi ?? "-",
       [t("warehouse7.colBattery", "Baterai")]: r.baterai ?? "-",
       [t("warehouse7.colStatus", "Status")]:
         r.suhu > maxTemp
@@ -1119,21 +1157,6 @@ export default function Warehouse7TrendAnalysis() {
 
                     <tr>
                       <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
-                        {language === "en" ? "Humidity (%RH)" : "Kelembapan (%RH)"}
-                      </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
-                        {periodStats.humi.min !== null ? formatNumId(periodStats.humi.min, 1) : "—"}
-                      </td>
-                      <td className="py-2.5 px-2 text-center font-mono font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                        {periodStats.humi.avg !== null ? formatNumId(periodStats.humi.avg, 1) : "—"}
-                      </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
-                        {periodStats.humi.max !== null ? formatNumId(periodStats.humi.max, 1) : "—"}
-                      </td>
-                    </tr>
-
-                    <tr>
-                      <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
                         {language === "en" ? "Active Power (kW)" : "Daya Aktif (kW)"}
                       </td>
                       <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
@@ -1166,10 +1189,10 @@ export default function Warehouse7TrendAnalysis() {
       </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════════
-          BOTTOM ROW — 2 FIXED 24-HOUR CARDS (INDEPENDENT OF PENGATURAN HISTORIS!)
+          BOTTOM ROW — INDEPENDENT SUMMARY CARDS (Monthly Cumulative + Fixed 24h)
          ═══════════════════════════════════════════════════════════════════════════ */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        {/* CARD 5 (Left 5 cols): Rekap Kepatuhan Temperatur (Periode 24 Jam — FIXED) */}
+        {/* CARD 5 (Left 5 cols): Rekap Kepatuhan Temperatur (Akumulasi Bulanan sejak Tgl 1) */}
         <div className="xl:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -1180,12 +1203,19 @@ export default function Warehouse7TrendAnalysis() {
               </span>
               <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
                 {language === "en"
-                  ? "Temperature Compliance Summary (24h Period)"
-                  : "Rekap Kepatuhan Temperatur (Periode 24 Jam)"}
+                  ? "Temperature Compliance (Monthly)"
+                  : "Rekap Kepatuhan Temperatur (Bulanan)"}
               </h3>
             </div>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-slate-800 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-slate-700 shrink-0">
-              {language === "en" ? "Fixed 24h" : "Fixed 24 Jam"}
+            <span
+              title={
+                language === "en"
+                  ? "Accumulates continuously from the 1st of the current month and resets automatically every month."
+                  : "Akumulasi berjalan mulai tanggal 1 bulan ini dan otomatis reset setiap awal bulan berikutnya."
+              }
+              className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-slate-800 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-slate-700 shrink-0"
+            >
+              {monthlyComplianceBadge}
             </span>
           </div>
 
@@ -1197,23 +1227,23 @@ export default function Warehouse7TrendAnalysis() {
               </div>
               <div
                 className={`mt-2 text-3xl sm:text-[34px] font-extrabold font-mono leading-none ${
-                  fixedCompliance24h.compliancePct === null
+                  monthlyCompliance.compliancePct === null
                     ? "text-slate-400"
-                    : fixedCompliance24h.compliancePct >= 95
+                    : monthlyCompliance.compliancePct >= 95
                       ? "text-emerald-600 dark:text-emerald-400"
-                      : fixedCompliance24h.compliancePct >= 85
+                      : monthlyCompliance.compliancePct >= 85
                         ? "text-amber-600 dark:text-amber-400"
                         : "text-rose-600 dark:text-rose-400"
                 }`}
               >
-                {loadingFixed24h && !fixedCompliance24h.hasData
+                {loadingMonthlyCompliance && !monthlyCompliance.hasData
                   ? "—"
-                  : fixedCompliance24h.compliancePct !== null
-                    ? `${formatNumId(fixedCompliance24h.compliancePct, 2)} %`
+                  : monthlyCompliance.compliancePct !== null
+                    ? `${formatNumId(monthlyCompliance.compliancePct, 2)} %`
                     : "— %"}
               </div>
               <div className="mt-2.5 text-[11px] font-bold text-[#47729f] dark:text-slate-400 font-mono">
-                (SOP : {fixedMinTemp} – {fixedMaxTemp} °C)
+                (SOP : {monthMinTemp} – {monthMaxTemp} °C)
               </div>
             </div>
 
@@ -1224,7 +1254,7 @@ export default function Warehouse7TrendAnalysis() {
                   {language === "en" ? "Total Monitoring Time" : "Total Waktu Monitoring"}
                 </span>
                 <span className="font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                  : {formatNumId(fixedCompliance24h.totalHours, 2)} {language === "en" ? "hrs" : "jam"}
+                  : {formatNumId(monthlyCompliance.totalHours, 2)} {language === "en" ? "hrs" : "jam"}
                 </span>
               </div>
 
@@ -1233,37 +1263,37 @@ export default function Warehouse7TrendAnalysis() {
                   {language === "en" ? "Time Within Limits" : "Waktu dalam Batas"}
                 </span>
                 <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                  : {formatNumId(fixedCompliance24h.withinHours, 2)} {language === "en" ? "hrs" : "jam"}
+                  : {formatNumId(monthlyCompliance.withinHours, 2)} {language === "en" ? "hrs" : "jam"}
                 </span>
               </div>
 
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-[#47729f] dark:text-slate-300">
-                  {language === "en" ? `Time Above ${fixedMaxTemp} °C` : `Waktu di Atas ${fixedMaxTemp} °C`}
+                  {language === "en" ? `Time Above ${monthMaxTemp} °C` : `Waktu di Atas ${monthMaxTemp} °C`}
                 </span>
                 <span
                   className={`font-mono font-extrabold whitespace-nowrap ${
-                    fixedCompliance24h.aboveHours > 0
+                    monthlyCompliance.aboveHours > 0
                       ? "text-rose-600 dark:text-rose-400"
                       : "text-[#002b5c] dark:text-slate-200"
                   }`}
                 >
-                  : {formatNumId(fixedCompliance24h.aboveHours, 2)} {language === "en" ? "hrs" : "jam"}
+                  : {formatNumId(monthlyCompliance.aboveHours, 2)} {language === "en" ? "hrs" : "jam"}
                 </span>
               </div>
 
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-[#47729f] dark:text-slate-300">
-                  {language === "en" ? `Time Below ${fixedMinTemp} °C` : `Waktu di Bawah ${fixedMinTemp} °C`}
+                  {language === "en" ? `Time Below ${monthMinTemp} °C` : `Waktu di Bawah ${monthMinTemp} °C`}
                 </span>
                 <span
                   className={`font-mono font-extrabold whitespace-nowrap ${
-                    fixedCompliance24h.belowHours > 0
+                    monthlyCompliance.belowHours > 0
                       ? "text-sky-600 dark:text-sky-400"
                       : "text-[#002b5c] dark:text-slate-200"
                   }`}
                 >
-                  : {formatNumId(fixedCompliance24h.belowHours, 2)} {language === "en" ? "hrs" : "jam"}
+                  : {formatNumId(monthlyCompliance.belowHours, 2)} {language === "en" ? "hrs" : "jam"}
                 </span>
               </div>
             </div>

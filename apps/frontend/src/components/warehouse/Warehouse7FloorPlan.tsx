@@ -721,18 +721,16 @@ export default function Warehouse7FloorPlan({
                         {device.suhu !== null ? `${device.suhu.toFixed(1).replace(".", ",")} °C` : "— °C"}
                       </text>
 
-                      {/* Humidity & Battery sub-row */}
+                      {/* Status & SOP sub-row (RH removed — WH-7 has temperature sensors only) */}
                       <text
                         x={cardX + 10}
                         y={cardY + 48}
-                        fontSize="8"
+                        fontSize="7.5"
                         fontWeight="700"
                         fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                         fill={palette.cardSub}
                       >
-                        {device.humi !== null
-                          ? `${device.humi.toFixed(1).replace(".", ",")} %RH`
-                          : "RH: —"}
+                        SOP {minTemp}–{maxTemp}°C
                       </text>
                       <text
                         x={cardX + 118}

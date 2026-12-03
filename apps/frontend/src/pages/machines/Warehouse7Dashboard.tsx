@@ -163,6 +163,7 @@ export default function Warehouse7Dashboard() {
   const [todayKwh, setTodayKwh] = useState<number | null>(null);
   const [todayCostRp, setTodayCostRp] = useState<number | null>(null);
   const [monthKwh, setMonthKwh] = useState<number | null>(null);
+  const [monthCostRp, setMonthCostRp] = useState<number | null>(null);
 
   // Per-account alarm audio/notification toggle
   const prefVersionRef = useRef(0);
@@ -344,6 +345,15 @@ export default function Warehouse7Dashboard() {
         startDate: todayStr,
         endDate: todayStr
       });
+      const monthReportParams = new URLSearchParams({
+        category: "energy",
+        factory: "f2",
+        tag: "pm226",
+        machine: "PM226",
+        granularity: "hour",
+        startDate: `${currMonth}-01`,
+        endDate: todayStr
+      });
       const monthParams = new URLSearchParams({
         machine: "F2 WH-7",
         pmId: "PM226",
@@ -352,9 +362,12 @@ export default function Warehouse7Dashboard() {
         comparisonMonth: prevMonth
       });
 
-      const [todayRes, monthRes] = await Promise.all([
+      const [todayRes, monthReportRes, monthRes] = await Promise.all([
         getJson<{ data: Array<{ timestamp?: string; kwh: number | null }> }>(
           `/analytics/electricity/report?${todayParams.toString()}`
+        ).catch(() => null),
+        getJson<{ data: Array<{ timestamp?: string; kwh: number | null }> }>(
+          `/analytics/electricity/report?${monthReportParams.toString()}`
         ).catch(() => null),
         getJson<{ currentMonth?: { daily?: number[] } }>(
           `/analytics/electricity/equipment-monthly?${monthParams.toString()}`
@@ -380,12 +393,38 @@ export default function Warehouse7Dashboard() {
         setTodayCostRp(hasAny ? Math.round(sumCost) : 0);
       }
 
+      let calcMonthKwh: number | null = null;
       if (monthRes?.currentMonth?.daily && Array.isArray(monthRes.currentMonth.daily)) {
         const mTotal = monthRes.currentMonth.daily.reduce(
           (acc, v) => acc + (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0),
           0
         );
-        setMonthKwh(Number(mTotal.toFixed(1)));
+        calcMonthKwh = Number(mTotal.toFixed(1));
+        setMonthKwh(calcMonthKwh);
+      }
+
+      if (monthReportRes && Array.isArray(monthReportRes.data)) {
+        let mSumCost = 0;
+        let mHasAny = false;
+        for (const row of monthReportRes.data) {
+          const val = row?.kwh !== null && row?.kwh !== undefined ? Number(row.kwh) : 0;
+          if (Number.isFinite(val) && val > 0) {
+            mHasAny = true;
+            const hrMatch = /(\d{2}):/.exec(String(row.timestamp || ""));
+            const hr = hrMatch ? Number(hrMatch[1]) : 12;
+            const isWbp = hr >= 17 && hr <= 21;
+            mSumCost += val * (isWbp ? effWbp : effLwbp);
+          }
+        }
+        if (mHasAny) {
+          setMonthCostRp(Math.round(mSumCost));
+        } else if (calcMonthKwh !== null) {
+          setMonthCostRp(Math.round(calcMonthKwh * effLwbp));
+        } else {
+          setMonthCostRp(0);
+        }
+      } else if (calcMonthKwh !== null) {
+        setMonthCostRp(Math.round(calcMonthKwh * effLwbp));
       }
     } catch {
       // non-fatal
@@ -1084,14 +1123,6 @@ export default function Warehouse7Dashboard() {
                                 {dev.suhu !== null ? `${formatNumId(dev.suhu, 1)} °C` : "— °C"}
                               </div>
                             </div>
-                            <div className="text-right">
-                              <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
-                                RH
-                              </div>
-                              <div className="text-base sm:text-lg font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 leading-none mt-1">
-                                {dev.humi !== null ? `${formatNumId(dev.humi, 1)} %` : "— %"}
-                              </div>
-                            </div>
                           </div>
                         </div>
                       );
@@ -1222,14 +1253,24 @@ export default function Warehouse7Dashboard() {
                   )}
                 </div>
 
-                {/* Row 5: Biaya Energi Hari Ini */}
-                <div className="flex-1 rounded-xl bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                    {language === "en" ? "Today's Est. Cost" : "Biaya Energi Hari Ini"}
-                  </span>
-                  <span className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
-                    {todayCostRp !== null ? formatCurrencyRp(todayCostRp) : "—"}
-                  </span>
+                {/* Row 5: Biaya Energi Hari Ini & Biaya Energi Bulan Ini (Side-by-side) */}
+                <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="rounded-xl bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/30 px-3 py-2 flex flex-col justify-center gap-0.5 min-w-0">
+                    <span className="text-[10.5px] font-bold text-emerald-800 dark:text-emerald-300 truncate">
+                      {language === "en" ? "Today's Cost" : "Biaya Hari Ini"}
+                    </span>
+                    <span className="text-sm sm:text-[15px] font-extrabold font-mono text-emerald-700 dark:text-emerald-300 truncate">
+                      {todayCostRp !== null ? formatCurrencyRp(todayCostRp) : "—"}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-teal-500/10 dark:bg-teal-950/30 border border-teal-500/30 px-3 py-2 flex flex-col justify-center gap-0.5 min-w-0">
+                    <span className="text-[10.5px] font-bold text-teal-800 dark:text-teal-300 truncate">
+                      {language === "en" ? "Monthly Cost" : "Biaya Bulan Ini"}
+                    </span>
+                    <span className="text-sm sm:text-[15px] font-extrabold font-mono text-teal-700 dark:text-teal-300 truncate">
+                      {monthCostRp !== null ? formatCurrencyRp(monthCostRp) : "—"}
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
