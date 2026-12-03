@@ -811,6 +811,53 @@ export const getPowerMeterHistoryHandler = async (
       });
     }
 
+    // Minute-resolution history from electric_pm_telemetry_minute (supports rolling ?hours=1..48 or full day ?date=YYYY-MM-DD)
+    if (String(req.query.resolution || "").toLowerCase() === "minute") {
+      const hoursParam = req.query.hours !== undefined ? Number(req.query.hours) : NaN;
+      const useRollingHours = Number.isFinite(hoursParam) && hoursParam > 0 && hoursParam <= 48;
+
+      const clientTsParam = Number(req.query._t);
+      const effectiveNowMs =
+        Number.isFinite(clientTsParam) && Math.abs(clientTsParam - syncedNow.getTime()) < 300000
+          ? Math.min(syncedNow.getTime(), clientTsParam)
+          : syncedNow.getTime();
+      const maxWibStr = useRollingHours
+        ? getWibDateTime(new Date(effectiveNowMs)).tStampStr
+        : `${targetDate} 23:59:59`;
+      const minWibStr = useRollingHours
+        ? getWibDateTime(new Date(effectiveNowMs - hoursParam * 3600 * 1000)).tStampStr
+        : `${targetDate} 00:00:00`;
+
+      const minuteDbRes = await pool.query(`
+        SELECT
+          to_char(t_stamp, 'YYYY-MM-DD') as date,
+          to_char(t_stamp, 'HH24:MI') as label,
+          (extract(epoch from (t_stamp AT TIME ZONE 'Asia/Jakarta')) * 1000)::bigint as ts,
+          volt_ab::numeric(10,2) as volt_ab,
+          volt_bc::numeric(10,2) as volt_bc,
+          volt_ca::numeric(10,2) as volt_ca,
+          volt_an::numeric(10,2) as volt_rn,
+          volt_bn::numeric(10,2) as volt_sn,
+          volt_cn::numeric(10,2) as volt_tn,
+          active_power_total::numeric(10,2) as active_power_total
+        FROM electric_pm_telemetry_minute
+        WHERE pm_id = $1
+          AND t_stamp >= $2::timestamp
+          AND t_stamp <= $3::timestamp
+          AND status IS NOT FALSE
+        ORDER BY t_stamp ASC
+      `, [pmId, minWibStr, maxWibStr]);
+
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      return res.json({
+        targetDate,
+        currentHour,
+        resolution: "minute",
+        hours: useRollingHours ? hoursParam : null,
+        data: minuteDbRes.rows
+      });
+    }
+
     let dbRes;
 
     // Handle Incoming Cubicles (PLN, WF1, WF2)
@@ -1205,8 +1252,9 @@ export const getPowerMeterHistoryHandler = async (
             MAX(active_energy)::numeric(14,2) as active_energy,
             MAX(t_stamp) as t_stamp
           FROM electric_pm_telemetry
-          WHERE UPPER(pm_id) = $1
-            AND DATE(t_stamp) = $2::date
+          WHERE pm_id = $1
+            AND t_stamp >= $2::date
+            AND t_stamp < ($2::date + INTERVAL '1 day')
           GROUP BY EXTRACT(HOUR FROM t_stamp)
         ),
         pm_minute AS (
@@ -1228,8 +1276,9 @@ export const getPowerMeterHistoryHandler = async (
             MAX(active_energy)::numeric(14,2) as active_energy,
             MAX(t_stamp) as t_stamp
           FROM electric_pm_telemetry_minute
-          WHERE UPPER(pm_id) = $1
-            AND DATE(t_stamp) = $2::date
+          WHERE pm_id = $1
+            AND t_stamp >= $2::date
+            AND t_stamp < ($2::date + INTERVAL '1 day')
           GROUP BY EXTRACT(HOUR FROM t_stamp)
         )
         SELECT 
@@ -1343,6 +1392,15 @@ export const getPowerMeterHistoryHandler = async (
           }
           if (liveRec.volt_ca !== null && liveRec.volt_ca !== undefined) {
             curSlot.volt_ca = Number(liveRec.volt_ca).toFixed(2);
+          }
+          if (liveRec.volt_an !== null && liveRec.volt_an !== undefined) {
+            curSlot.volt_rn = Number(liveRec.volt_an).toFixed(2);
+          }
+          if (liveRec.volt_bn !== null && liveRec.volt_bn !== undefined) {
+            curSlot.volt_sn = Number(liveRec.volt_bn).toFixed(2);
+          }
+          if (liveRec.volt_cn !== null && liveRec.volt_cn !== undefined) {
+            curSlot.volt_tn = Number(liveRec.volt_cn).toFixed(2);
           }
           if (liveRec.power_factor !== null && liveRec.power_factor !== undefined) {
             curSlot.power_factor = Number(Math.abs(Number(liveRec.power_factor))).toFixed(3);
