@@ -19,7 +19,7 @@ const STATIC_FALLBACK_VISION_MODELS = [
 
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 const MODEL_LIST_TIMEOUT_MS = 10_000;
-const DEFAULT_GENERATE_TIMEOUT_MS = 35_000;
+const DEFAULT_GENERATE_TIMEOUT_MS = 28_000;
 const MAX_MODEL_ATTEMPTS = 4;
 
 const EXCLUDED_MODEL_RE =
@@ -414,11 +414,31 @@ export async function callGeminiGenerateContent(params: {
       const isMimeErr = /responseMimeType|JSON mode|mime type/i.test(message);
       if (isThinkingErr || isMimeErr) {
         const strippedCfg = { ...(effectiveGenCfg || {}) };
-        if (isThinkingErr) delete strippedCfg.thinkingConfig;
+        if (isThinkingErr) {
+          // If thinkingLevel was rejected (e.g., gemini-flash-latest mapping to 2.5), try thinkingBudget: 0 first
+          if (strippedCfg.thinkingConfig?.thinkingLevel) {
+            strippedCfg.thinkingConfig = { thinkingBudget: 0 };
+          } else {
+            delete strippedCfg.thinkingConfig;
+          }
+        }
         if (isMimeErr) delete strippedCfg.responseMimeType;
-        logger.info({ model, isThinkingErr, isMimeErr }, `${logPrefix} Retrying model with relaxed generationConfig`);
+        logger.info({ model, isThinkingErr, isMimeErr, nextThinking: strippedCfg.thinkingConfig ?? null }, `${logPrefix} Retrying model with relaxed generationConfig`);
         try {
           response = await runRequest(Object.keys(strippedCfg).length > 0 ? strippedCfg : undefined);
+          // If thinkingBudget: 0 also got 400 on thinkingConfig, retry once more with thinkingConfig removed completely
+          if (!response.ok && response.status === 400 && strippedCfg.thinkingConfig) {
+            const errText2 = await response.text();
+            const d2 = extractGoogleErrorDetail(errText2, response.statusText);
+            if (/thinkingConfig|thinkingLevel|thinkingBudget|thinking/i.test(d2.message)) {
+              const noThinkCfg = { ...strippedCfg };
+              delete noThinkCfg.thinkingConfig;
+              response = await runRequest(Object.keys(noThinkCfg).length > 0 ? noThinkCfg : undefined);
+            } else {
+              attemptErrors.push({ model, status: 400, message: d2.message });
+              continue;
+            }
+          }
         } catch (retryErr: any) {
           attemptErrors.push({ model, status: 0, message: retryErr?.message || String(retryErr) });
           continue;

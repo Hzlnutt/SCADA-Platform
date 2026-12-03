@@ -581,6 +581,7 @@ export function PmCrosscheckPanel({
   const [uploadingProgress, setUploadingProgress] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeProgress, setAnalyzeProgress] = useState<string | null>(null);
+  const analyzePollRunRef = useRef(0);
   const [capturingLive, setCapturingLive] = useState(false);
   const [showHistoricalPicker, setShowHistoricalPicker] = useState(false);
   const [historicalTimeInput, setHistoricalTimeInput] = useState(() => {
@@ -702,9 +703,15 @@ export function PmCrosscheckPanel({
   );
 
   useEffect(() => {
+    analyzePollRunRef.current += 1;
+    setAnalyzing(false);
+    setAnalyzeProgress(null);
     setNotice(null);
     setLightboxImage(null);
     void fetchPmCrosscheck(activePmId, false);
+    return () => {
+      analyzePollRunRef.current += 1;
+    };
   }, [activePmId, fetchPmCrosscheck]);
 
   const handleUploadFiles = useCallback(
@@ -803,60 +810,136 @@ export function PmCrosscheckPanel({
       return;
     }
 
+    const runId = ++analyzePollRunRef.current;
+    const targetPmId = activePmId;
+
     setAnalyzing(true);
+    setAnalyzeProgress(`0/${targets.length}`);
     setError(null);
     setNotice(null);
 
-    let completedCount = 0;
-    let lastModel = aiConfig?.model || "Gemini Vision";
-    const failedNotes: string[] = [];
+    type JobDto = {
+      jobId: string;
+      status: "running" | "done" | "error";
+      totalImages: number;
+      completedImages: number;
+      failedImages: number;
+      currentImageName: string | null;
+      activeModel: string | null;
+      error: string | null;
+      failedDetails: string[];
+    };
 
     try {
-      // Analyze 1 image per fast HTTP request to prevent Nginx 504 timeouts & stream live incremental progress
-      for (let i = 0; i < targets.length; i++) {
-        const targetImg = targets[i];
-        setAnalyzeProgress(`${i + 1}/${targets.length}`);
+      // Launch non-blocking background AI job (returns 202 immediately in <50ms -> 0% chance of Nginx 504 timeout!)
+      const started = await postJson<{
+        ok: boolean;
+        async?: boolean;
+        job?: JobDto;
+        analyzedImageCount?: number;
+        record: PmCrosscheckRecord;
+        report: PmCrosscheckReport;
+      }>(`/pm-health/crosscheck/${encodeURIComponent(targetPmId)}/analyze`, {
+        forceReanalyze,
+        async: true
+      });
+
+      if (analyzePollRunRef.current !== runId) return;
+
+      // Apply immediate snapshot
+      setRecord(started.record);
+      setReport(started.report);
+      onSummaryUpdated(targetPmId, buildSummaryFromRecordReport(started.record, started.report));
+
+      // Fallback in case older backend answered synchronously without job
+      if (!started.job) {
+        const cnt = started.analyzedImageCount ?? targets.length;
+        setNotice(
+          cnt > 0
+            ? `Selesai! ${cnt} gambar berhasil dibaca AI (${started.record?.aiModel || "Gemini Vision"}) & digabungkan ke tabel crosscheck ${targetPmId}.`
+            : 'Semua gambar sudah teranalisis sebelumnya. Gunakan "Analisis Ulang Semua" jika ingin membaca ulang.'
+        );
+        return;
+      }
+
+      let latestJob: JobDto = started.job;
+      let latestRec: PmCrosscheckRecord = started.record;
+      let consecutivePollErrors = 0;
+
+      const updateProgressLabel = (j: JobDto) => {
+        const doneSoFar = j.completedImages + j.failedImages;
+        const stepNum = Math.min(j.totalImages || targets.length, doneSoFar + (j.status === "running" ? 1 : 0));
+        setAnalyzeProgress(`${stepNum}/${j.totalImages || targets.length}`);
+      };
+      updateProgressLabel(latestJob);
+
+      // Poll lightweight status endpoint every 1.5s (each GET finishes in <20ms) until job finishes
+      while (latestJob.status === "running" && analyzePollRunRef.current === runId) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (analyzePollRunRef.current !== runId) return;
+
         try {
-          const json = await postJson<{
+          const pollRes = await getJson<{
             ok: boolean;
-            analyzedImageCount: number;
+            job: JobDto | null;
             record: PmCrosscheckRecord;
             report: PmCrosscheckReport;
-          }>(`/pm-health/crosscheck/${encodeURIComponent(activePmId)}/analyze`, {
-            forceReanalyze,
-            imageIds: [targetImg.id]
-          });
-          setRecord(json.record);
-          setReport(json.report);
-          if (json.record?.aiModel) {
-            lastModel = json.record.aiModel;
-            setAiConfig((prev) => (prev ? { ...prev, model: json.record.aiModel || prev.model } : prev));
+          }>(
+            `/pm-health/crosscheck/${encodeURIComponent(targetPmId)}/analyze-status?jobId=${encodeURIComponent(
+              latestJob.jobId
+            )}`
+          );
+          consecutivePollErrors = 0;
+          if (analyzePollRunRef.current !== runId) return;
+
+          latestRec = pollRes.record;
+          setRecord(pollRes.record);
+          setReport(pollRes.report);
+          if (pollRes.record?.aiModel || pollRes.job?.activeModel) {
+            const m = pollRes.job?.activeModel || pollRes.record?.aiModel;
+            if (m) setAiConfig((prev) => (prev ? { ...prev, model: m } : prev));
           }
-          onSummaryUpdated(activePmId, buildSummaryFromRecordReport(json.record, json.report));
-          completedCount += json.analyzedImageCount || 1;
-        } catch (imgErr) {
-          const msg = parseApiError(imgErr);
-          failedNotes.push(`Foto ${i + 1} (${targetImg.caption || targetImg.fileName}): ${msg}`);
-          // Stop immediately on invalid API key or hard quota exhaustion instead of failing every remaining photo
-          if (/API Key tidak valid|GEMINI_API_KEY|kuota|429/i.test(msg)) {
+          onSummaryUpdated(targetPmId, buildSummaryFromRecordReport(pollRes.record, pollRes.report));
+
+          if (!pollRes.job) {
             break;
+          }
+          latestJob = pollRes.job;
+          updateProgressLabel(latestJob);
+        } catch (pollErr) {
+          consecutivePollErrors++;
+          if (consecutivePollErrors >= 5) {
+            throw pollErr;
           }
         }
       }
 
-      if (failedNotes.length === 0) {
+      if (analyzePollRunRef.current !== runId) return;
+
+      const modelUsed = latestJob.activeModel || latestRec?.aiModel || aiConfig?.model || "Gemini Vision";
+      if (latestJob.status === "error" || (latestJob.failedImages > 0 && latestJob.completedImages === 0)) {
+        setError(latestJob.error || "Gagal menganalisis gambar crosscheck.");
+      } else if (latestJob.failedImages > 0) {
         setNotice(
-          `Selesai! ${completedCount} gambar berhasil dibaca AI (${lastModel}) & digabungkan ke tabel crosscheck ${activePmId}.`
+          `${latestJob.completedImages} dari ${latestJob.totalImages} gambar berhasil dibaca AI (${modelUsed}) dan tersimpan.`
         );
-      } else if (completedCount > 0) {
-        setNotice(`${completedCount} dari ${targets.length} gambar berhasil dibaca AI (${lastModel}) dan tersimpan.`);
-        setError(failedNotes.join(" | "));
+        if (latestJob.error) setError(latestJob.error);
+      } else if (latestJob.completedImages > 0) {
+        setNotice(
+          `Selesai! ${latestJob.completedImages} gambar berhasil dibaca AI (${modelUsed}) & digabungkan ke tabel crosscheck ${targetPmId}.`
+        );
       } else {
-        setError(failedNotes[0] || "Gagal menganalisis gambar crosscheck.");
+        setNotice('Semua gambar sudah teranalisis sebelumnya. Gunakan "Analisis Ulang Semua" jika ingin membaca ulang.');
+      }
+    } catch (err) {
+      if (analyzePollRunRef.current === runId) {
+        setError(parseApiError(err));
       }
     } finally {
-      setAnalyzing(false);
-      setAnalyzeProgress(null);
+      if (analyzePollRunRef.current === runId) {
+        setAnalyzing(false);
+        setAnalyzeProgress(null);
+      }
     }
   };
 

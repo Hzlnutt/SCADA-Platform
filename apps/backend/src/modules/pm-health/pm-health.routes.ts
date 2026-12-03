@@ -1300,9 +1300,35 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/analyze", ...adminOnly, async (
   try {
     const actor = req.user?.name || req.user?.id || "Admin";
     const forceReanalyze = Boolean(req.body?.forceReanalyze);
+    const isAsync = Boolean(req.body?.async);
     const imageIds = Array.isArray(req.body?.imageIds)
       ? req.body.imageIds.map((x: unknown) => String(x || "").trim()).filter(Boolean)
       : undefined;
+
+    if (isAsync) {
+      const started = await pmCrosscheckStore.startAnalyzeJob(pmId, {
+        forceReanalyze,
+        imageIds,
+        actor,
+        nowWib: formatWibNow(),
+        nowWibProvider: formatWibNow,
+        onUpdate: (record, report) => {
+          broadcastSse("crosscheck_updated", {
+            pmId: record.pmId,
+            summary: toCrosscheckSummary(record, report)
+          });
+        }
+      });
+      res.status(202).json({
+        ok: true,
+        async: true,
+        job: started.job,
+        record: started.record,
+        report: started.report
+      });
+      return;
+    }
+
     const result = await pmCrosscheckStore.analyzePmImages(pmId, {
       forceReanalyze,
       imageIds,
@@ -1322,6 +1348,27 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/analyze", ...adminOnly, async (
   } catch (err: any) {
     logger.warn(`[PM-Crosscheck] Analyze failed for ${pmId}: ${err?.message || err}`);
     res.status(500).json({ ok: false, error: err?.message || "Gagal menganalisis gambar crosscheck." });
+  }
+});
+
+pmHealthRouter.get("/pm-health/crosscheck/:pmId/analyze-status", ...adminOnly, async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const pmId = decodeURIComponent(String(req.params.pmId || "")).trim().toUpperCase();
+  if (!pmId) {
+    res.status(400).json({ ok: false, error: "pmId wajib diisi." });
+    return;
+  }
+  try {
+    const jobId = typeof req.query.jobId === "string" ? req.query.jobId.trim() : null;
+    const status = await pmCrosscheckStore.getAnalyzeJobStatus(pmId, jobId);
+    res.json({
+      ok: true,
+      job: status.job,
+      record: status.record,
+      report: status.report
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Gagal mengambil status analisis AI." });
   }
 });
 

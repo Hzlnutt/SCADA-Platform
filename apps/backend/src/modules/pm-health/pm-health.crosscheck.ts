@@ -40,7 +40,22 @@ const IMAGES_ROOT_DIR = path.join(DATA_DIR, "crosscheck-images");
 const MONGO_RECORDS_COLLECTION = "pm_crosscheck_records";
 const MONGO_IMAGES_COLLECTION = "pm_crosscheck_images";
 const MONGO_AI_CONFIG_KEY = "pm_crosscheck_ai";
-const GEMINI_BATCH_SIZE = 2;
+const GEMINI_BATCH_SIZE = 1;
+
+export interface CrosscheckAnalyzeJob {
+  jobId: string;
+  pmId: string;
+  status: "running" | "done" | "error";
+  totalImages: number;
+  completedImages: number;
+  failedImages: number;
+  currentImageName: string | null;
+  activeModel: string | null;
+  error: string | null;
+  failedDetails: string[];
+  startedAt: string;
+  finishedAt: string | null;
+}
 
 function getSafeMongoDb() {
   try {
@@ -1126,9 +1141,10 @@ Kembalikan HANYA objek JSON valid dengan skema berikut:
     contents: [{ parts }],
     generationConfig: {
       temperature: 0.1,
+      maxOutputTokens: 3072,
       responseMimeType: "application/json"
     },
-    timeoutMs: 35_000,
+    timeoutMs: 28_000,
     fastOcr: true,
     logPrefix: "[PM-Crosscheck]"
   });
@@ -1141,6 +1157,8 @@ class PmCrosscheckLocalStore {
   private records: Map<string, PmCrosscheckRecord> = new Map();
   private loaded = false;
   private mongoHydrated = false;
+  private activeJobsByPm: Map<string, CrosscheckAnalyzeJob> = new Map();
+  private jobsById: Map<string, CrosscheckAnalyzeJob> = new Map();
 
   private ensureLoaded() {
     if (this.loaded) return;
@@ -1791,6 +1809,176 @@ class PmCrosscheckLocalStore {
       record: JSON.parse(JSON.stringify(rec)),
       report,
       analyzedImageCount: prepared.length
+    };
+  }
+
+  /**
+   * Starts a non-blocking background AI analysis job (1 photo per Gemini call, persisted after each photo)
+   * and returns immediately (<20ms) so reverse proxies / Nginx NEVER hit 504 Gateway Timeout.
+   */
+  public async startAnalyzeJob(
+    pmId: string,
+    options: {
+      forceReanalyze?: boolean;
+      imageIds?: string[];
+      actor: string;
+      nowWib: string;
+      nowWibProvider?: () => string;
+      onUpdate?: (record: PmCrosscheckRecord, report: PmCrosscheckReport) => void;
+    }
+  ): Promise<{ job: CrosscheckAnalyzeJob; record: PmCrosscheckRecord; report: PmCrosscheckReport }> {
+    await this.ensureHydratedFromMongo();
+    const key = sanitizePmId(pmId);
+    const rec = this.records.get(key) ?? createEmptyRecord(key);
+
+    // Reuse already-running job for the same PM to prevent duplicate Gemini calls
+    const existing = this.activeJobsByPm.get(key);
+    if (existing && existing.status === "running") {
+      const report = computeCrosscheckReport(rec);
+      return {
+        job: { ...existing, failedDetails: [...existing.failedDetails] },
+        record: JSON.parse(JSON.stringify(rec)),
+        report
+      };
+    }
+
+    const requestedIdSet =
+      Array.isArray(options.imageIds) && options.imageIds.length > 0
+        ? new Set(options.imageIds.map((id) => String(id || "").trim()).filter(Boolean))
+        : null;
+
+    const targets = requestedIdSet
+      ? rec.images.filter((img) => requestedIdSet.has(img.id) && (options.forceReanalyze || !img.analyzedAt))
+      : options.forceReanalyze
+      ? [...rec.images]
+      : rec.images.filter((img) => !img.analyzedAt);
+
+    const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+
+    if (targets.length === 0) {
+      const doneJob: CrosscheckAnalyzeJob = {
+        jobId,
+        pmId: key,
+        status: "done",
+        totalImages: 0,
+        completedImages: 0,
+        failedImages: 0,
+        currentImageName: null,
+        activeModel: rec.aiModel || null,
+        error: null,
+        failedDetails: [],
+        startedAt: options.nowWib,
+        finishedAt: options.nowWib
+      };
+      this.activeJobsByPm.set(key, doneJob);
+      this.jobsById.set(jobId, doneJob);
+      const report = computeCrosscheckReport(rec);
+      return {
+        job: { ...doneJob },
+        record: JSON.parse(JSON.stringify(rec)),
+        report
+      };
+    }
+
+    const job: CrosscheckAnalyzeJob = {
+      jobId,
+      pmId: key,
+      status: "running",
+      totalImages: targets.length,
+      completedImages: 0,
+      failedImages: 0,
+      currentImageName: targets[0].caption || targets[0].fileName,
+      activeModel: rec.aiModel || null,
+      error: null,
+      failedDetails: [],
+      startedAt: options.nowWib,
+      finishedAt: null
+    };
+    this.activeJobsByPm.set(key, job);
+    this.jobsById.set(jobId, job);
+
+    // Prune old jobs map to keep memory bounded
+    if (this.jobsById.size > 100) {
+      const oldest = Array.from(this.jobsById.keys()).slice(0, this.jobsById.size - 100);
+      for (const oldKey of oldest) this.jobsById.delete(oldKey);
+    }
+
+    const targetIds = targets.map((t) => t.id);
+    const getNow = options.nowWibProvider || (() => options.nowWib);
+
+    // Fire-and-forget background worker (processes 1 image at a time, persists after every photo)
+    void (async () => {
+      try {
+        for (let idx = 0; idx < targetIds.length; idx++) {
+          const imgId = targetIds[idx];
+          const liveRec = this.records.get(key);
+          const imgObj = liveRec?.images.find((x) => x.id === imgId);
+          if (!imgObj) continue;
+
+          job.currentImageName = imgObj.caption || imgObj.fileName;
+          try {
+            const res = await this.analyzePmImages(key, {
+              forceReanalyze: true,
+              imageIds: [imgId],
+              actor: options.actor,
+              nowWib: getNow()
+            });
+            job.completedImages++;
+            if (res.record.aiModel) job.activeModel = res.record.aiModel;
+            options.onUpdate?.(res.record, res.report);
+          } catch (imgErr: any) {
+            const msg = String(imgErr?.message || imgErr || "Gagal menganalisis foto.");
+            job.failedImages++;
+            job.failedDetails.push(`Foto ${idx + 1} (${imgObj.caption || imgObj.fileName}): ${msg}`);
+            logger.warn(`[PM-Crosscheck] Background job ${jobId} failed on ${imgObj.fileName}: ${msg}`);
+            if (
+              imgErr instanceof GeminiAuthError ||
+              /API Key tidak valid|GEMINI_API_KEY|kuota|429/i.test(msg)
+            ) {
+              job.error = msg;
+              break;
+            }
+          }
+        }
+
+        job.currentImageName = null;
+        job.finishedAt = getNow();
+        if (job.failedDetails.length > 0 && !job.error) {
+          job.error = job.failedDetails.join(" | ");
+        }
+        job.status = job.completedImages > 0 || job.failedImages === 0 ? "done" : "error";
+      } catch (fatalErr: any) {
+        job.currentImageName = null;
+        job.finishedAt = getNow();
+        job.error = String(fatalErr?.message || fatalErr || "Gagal menjalankan analisis AI.");
+        job.status = "error";
+      }
+    })();
+
+    const report = computeCrosscheckReport(rec);
+    return {
+      job: { ...job, failedDetails: [...job.failedDetails] },
+      record: JSON.parse(JSON.stringify(rec)),
+      report
+    };
+  }
+
+  public async getAnalyzeJobStatus(
+    pmId: string,
+    jobId?: string | null
+  ): Promise<{ job: CrosscheckAnalyzeJob | null; record: PmCrosscheckRecord; report: PmCrosscheckReport }> {
+    await this.ensureHydratedFromMongo();
+    const key = sanitizePmId(pmId);
+    const rec = this.getRecord(key);
+    const report = computeCrosscheckReport(rec);
+    const job =
+      (jobId && this.jobsById.get(String(jobId).trim())) ||
+      this.activeJobsByPm.get(key) ||
+      null;
+    return {
+      job: job ? { ...job, failedDetails: [...job.failedDetails] } : null,
+      record: rec,
+      report
     };
   }
 }

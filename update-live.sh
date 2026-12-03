@@ -27,7 +27,11 @@ sudo docker compose exec -T backend pnpm build
 echo "[2/3] Copying updated frontend build into Nginx..."
 sudo docker cp apps/frontend/dist/. "${FRONTEND_CID}:/usr/share/nginx/html/"
 
-echo "[3/3] Restarting backend, frontend & reloading gateway-proxy..."
+echo "[3/3] Updating Nginx gateway config & restarting services..."
+GATEWAY_CID=$(sudo docker compose ps -q gateway-proxy)
+if [ -n "$GATEWAY_CID" ] && [ -f apps/gateway-proxy/nginx.conf ]; then
+  sudo docker cp apps/gateway-proxy/nginx.conf "${GATEWAY_CID}:/etc/nginx/nginx.conf"
+fi
 sudo docker compose restart backend
 sudo docker compose restart frontend
 sudo docker compose restart gateway-proxy
