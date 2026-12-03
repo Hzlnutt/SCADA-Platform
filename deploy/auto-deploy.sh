@@ -140,7 +140,8 @@ log "==================================================================="
 CHANGED_FILES="$(git diff --name-only "${OLD_SHA}" "${REMOTE_SHA}" 2>/dev/null || true)"
 
 # Pull cleanly without touching untracked files (.env, deploy.env, logs, etc.)
-git checkout -q "${GIT_BRANCH}"
+# Use checkout -f so Linux filemode (chmod +x) differences never block automatic updates
+git checkout -q -f "${GIT_BRANCH}"
 git reset --hard "${GIT_REMOTE}/${GIT_BRANCH}"
 
 # Auto-detect runtime mode if DEPLOY_MODE=auto

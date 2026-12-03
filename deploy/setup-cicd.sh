@@ -20,8 +20,9 @@ else
 fi
 MODE=""
 
-# Register Git safe.directory so root/service user can always git fetch/reset cleanly
+# Register Git safe.directory & ignore fileMode churn (chmod +x on Linux) so git pull/deploy never stalls
 git config --global --add safe.directory "${REPO_DIR}" >/dev/null 2>&1 || true
+git -C "${REPO_DIR}" config core.fileMode false >/dev/null 2>&1 || true
 
 for ((i = 1; i <= $#; i++)); do
   case "${!i}" in
