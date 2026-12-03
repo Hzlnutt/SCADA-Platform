@@ -171,8 +171,14 @@ export const Topbar = () => {
         {/* Currency Widget */}
         <div
           title={fxTooltip}
-          className="rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 text-slate-700 dark:text-slate-300 font-medium flex items-center gap-1 text-[11px]"
+          className="rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 text-slate-700 dark:text-slate-300 font-medium flex items-center gap-1.5 text-[11px]"
         >
+          {usdToIdr !== null && fxIsRealtime && (
+            <span className="inline-flex items-center gap-1 text-[9px] font-extrabold tracking-wider text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              LIVE
+            </span>
+          )}
           <span className="text-slate-400">USD/IDR</span>
           <span className="font-mono text-blue-600 dark:text-sky-400">
             {usdToIdr !== null
