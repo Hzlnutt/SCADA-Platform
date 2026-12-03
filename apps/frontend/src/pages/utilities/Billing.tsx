@@ -30,7 +30,14 @@ export default function Billing() {
       month: string;
       electricity: { kwh: number; cost: number };
       water: { m3: number; cost: number };
-      gas: { sm3: number; cost: number; costUsd: number };
+      gas: {
+        sm3: number;
+        cost: number;
+        costUsd: number;
+        usdIdrRate?: number;
+        usdUnitRate?: number;
+        rateLocked?: boolean;
+      };
       totalCost: number;
     }[];
     yearlyAccumulations: {
@@ -52,7 +59,14 @@ export default function Billing() {
             month: string;
             electricity: { kwh: number; cost: number };
             water: { m3: number; cost: number };
-            gas: { sm3: number; cost: number; costUsd: number };
+            gas: {
+              sm3: number;
+              cost: number;
+              costUsd: number;
+              usdIdrRate?: number;
+              usdUnitRate?: number;
+              rateLocked?: boolean;
+            };
             totalCost: number;
           }[];
           yearlyAccumulations: {
@@ -113,6 +127,9 @@ export default function Billing() {
         "Air (m³)": bill.water.m3,
         "Biaya Air (Rp)": bill.water.cost,
         "Gas (Sm³)": bill.gas.sm3,
+        "Biaya Gas (USD)": bill.gas.costUsd,
+        "Kurs USD/IDR Terkunci (Rp)": bill.gas.usdIdrRate ?? "",
+        "Status Kurs": bill.gas.rateLocked ? "Terkunci (Historis)" : "Live (Bulan Berjalan)",
         "Biaya Gas (Rp)": bill.gas.cost,
         "Total Biaya Utilitas (Rp)": bill.totalCost
       };
@@ -419,7 +436,26 @@ export default function Billing() {
                         </td>
                         <td className="p-3 text-right font-mono">
                           <div>{formatCurrency(bill.gas.cost)}</div>
-                          <div className="text-[10px] text-slate-400">{bill.gas.sm3.toLocaleString("id-ID")} Sm³</div>
+                          <div className="text-[10px] text-slate-400">
+                            {bill.gas.sm3.toLocaleString("id-ID")} Sm³ • ${bill.gas.costUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                          </div>
+                          {bill.gas.usdIdrRate && (
+                            <div
+                              title={
+                                bill.gas.rateLocked
+                                  ? "Kurs USD/IDR & tarif USD terkunci permanen untuk bulan historis ini"
+                                  : "Kurs live bulan berjalan (otomatis terkunci setelah bulan selesai)"
+                              }
+                              className={`text-[9.5px] font-bold ${
+                                bill.gas.rateLocked
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-sky-600 dark:text-sky-400"
+                              }`}
+                            >
+                              @ Rp {Math.round(bill.gas.usdIdrRate).toLocaleString("id-ID")}/USD{" "}
+                              {bill.gas.rateLocked ? "🔒" : "(Live)"}
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 text-right font-mono text-blue-600 dark:text-blue-400 font-bold">
                           {formatCurrency(bill.totalCost)}

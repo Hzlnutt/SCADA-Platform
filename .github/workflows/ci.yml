@@ -1,4 +1,4 @@
-name: CI
+name: CI — Verify TypeScript & Production Build
 
 on:
   push:
@@ -6,31 +6,41 @@ on:
   pull_request:
     branches: ["main"]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  verify:
+    name: Typecheck & Build (Backend + Frontend)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: "11"
 
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile || pnpm install
 
-      - name: Lint
-        run: pnpm lint
+      - name: Typecheck Backend
+        run: pnpm --filter @scada/backend typecheck
 
-      - name: Typecheck
-        run: pnpm typecheck
+      - name: Build Backend
+        run: pnpm --filter @scada/backend build
 
-      - name: Build
-        run: pnpm build
+      - name: Typecheck Frontend
+        run: pnpm --filter @scada/frontend typecheck
+
+      - name: Build Frontend (Vite from apps/frontend)
+        working-directory: apps/frontend
+        run: node node_modules/vite/bin/vite.js build

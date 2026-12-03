@@ -5291,6 +5291,14 @@ export const startScheduler = () => {
     logger.warn({ err }, "Failed to start PLTS weather polling");
   }
 
+  // Start Live & Historical USD/IDR Exchange Rate poller (open.er-api + frankfurter.dev backfill)
+  try {
+    const { startExchangeRatePolling } = require("../services/exchange-rate.service");
+    startExchangeRatePolling();
+  } catch (err) {
+    logger.warn({ err }, "Failed to start USD/IDR exchange rate polling");
+  }
+
   // Initial rollup and cleanup on start
   runElectricityRollupAndCleanup().catch((err) => {
     logger.error({ err }, "Initial electricity rollup/cleanup failed");

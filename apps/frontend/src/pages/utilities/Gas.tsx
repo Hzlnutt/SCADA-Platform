@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { UtilityBarChart } from "../../components/charts/UtilityBarChart";
 import { MultiLineChart } from "../../components/charts/MultiLineChart";
 import { DonutChart } from "../../components/charts/DonutChart";
 import { machineGroups } from "../../data/machines";
 import { buildTimeAwareSeries, buildTimeLabels, getElapsedIndex } from "../../utils/series";
+import { useCurrencyStore } from "../../store/currency.store";
 
 const dailyEnergyTotal = machineGroups.reduce((sum, group) => {
   const energy = group.summaryCards.find((card) => card.label === "Total Energy")?.value ?? 0;
@@ -26,6 +27,15 @@ const formatCurrency = (value: number, currency: "IDR" | "USD") =>
 
 export default function Gas() {
   const [range, setRange] = useState<(typeof ranges)[number]["id"]>("ytd");
+  const usdToIdr = useCurrencyStore((s) => s.rate);
+  const fxRateDate = useCurrencyStore((s) => s.rateDate);
+  const fetchUsdIdr = useCurrencyStore((s) => s.fetchUsdIdr);
+
+  useEffect(() => {
+    void fetchUsdIdr();
+  }, [fetchUsdIdr]);
+
+  const effectiveUsdIdr = usdToIdr ?? 16200;
   const config = ranges.find((item) => item.id === range) ?? ranges[0];
 
   const maxIdx = useMemo(() => getElapsedIndex(config.type), [config.type]);
@@ -39,7 +49,7 @@ export default function Gas() {
 
   const total = series.reduce((sum, v) => sum + (v ?? 0), 0);
   const costUsd = total * gasRateUsd;
-  const costIdr = costUsd * 16200;
+  const costIdr = costUsd * effectiveUsdIdr;
   const nonNull = series.filter((v): v is number => v !== null);
   const peak = nonNull.length > 0 ? Math.max(...nonNull) : 0;
 
@@ -85,8 +95,12 @@ export default function Gas() {
             <span className="text-xs font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">Kurs IDR</span>
             <span className="text-lg">💱</span>
           </div>
-          <div className="mt-3 text-2xl font-extrabold text-slate-800 dark:text-white font-mono">Rp 16.200</div>
-          <div className="mt-1 text-xs text-slate-400 dark:text-slate-500">Per USD</div>
+          <div className="mt-3 text-2xl font-extrabold text-slate-800 dark:text-white font-mono">
+            {usdToIdr !== null ? `Rp ${usdToIdr.toLocaleString("id-ID", { maximumFractionDigits: 0 })}` : "—"}
+          </div>
+          <div className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+            Per USD{fxRateDate ? ` • ${fxRateDate}` : ""}
+          </div>
         </div>
 
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm transition hover:shadow-md hover:border-cyan-400 dark:hover:border-cyan-500">

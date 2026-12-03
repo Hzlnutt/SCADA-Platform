@@ -1,0 +1,7 @@
+# Ensure shell scripts & systemd/workflow files always keep Unix LF line endings on Linux servers
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.mjs text eol=lf

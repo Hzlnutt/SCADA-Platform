@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { EnergyTrendStackedChart } from "../../components/charts/EnergyTrendStackedChart";
 import { MultiLineChart } from "../../components/charts/MultiLineChart";
@@ -6,6 +6,7 @@ import { DonutChart } from "../../components/charts/DonutChart";
 import { utilityEquipment } from "../../data/equipment";
 import { machineGroups } from "../../data/machines";
 import { buildTimeAwareSeries, buildTimeLabels, getElapsedIndex } from "../../utils/series";
+import { useCurrencyStore } from "../../store/currency.store";
 
 const dailyEnergyTotal = machineGroups.reduce((sum, group) => {
   const energy = group.summaryCards.find((card) => card.label === "Total Energy")?.value ?? 0;
@@ -39,6 +40,14 @@ const formatCurrency = (value: number, currency: "IDR" | "USD") =>
 
 export default function UtilityOverview() {
   const [range, setRange] = useState<(typeof ranges)[number]["id"]>("ytd");
+  const usdToIdr = useCurrencyStore((s) => s.rate);
+  const fetchUsdIdr = useCurrencyStore((s) => s.fetchUsdIdr);
+
+  useEffect(() => {
+    void fetchUsdIdr();
+  }, [fetchUsdIdr]);
+
+  const effectiveUsdIdr = usdToIdr ?? 16200;
   const config = ranges.find((item) => item.id === range) ?? ranges[0];
 
   const maxIdx = useMemo(() => getElapsedIndex(config.type), [config.type]);
@@ -102,7 +111,7 @@ export default function UtilityOverview() {
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-4 transition hover:border-slate-700 hover:bg-slate-950/80">
           <div className="text-xs uppercase tracking-[0.2em] text-slate-500">Total (IDR Equiv)</div>
-          <div className="mt-2 text-2xl font-semibold text-slate-100">{formatCurrency(electricityCost + waterCost + gasCostUsd * 16200, "IDR")}</div>
+          <div className="mt-2 text-2xl font-semibold text-slate-100">{formatCurrency(electricityCost + waterCost + gasCostUsd * effectiveUsdIdr, "IDR")}</div>
           <div className="mt-1 text-xs text-slate-400">Total biaya energi</div>
         </div>
       </section>

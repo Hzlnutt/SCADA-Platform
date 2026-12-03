@@ -2,6 +2,11 @@ import { getPostgresPool } from "../../database/postgres";
 import { getMongoDb } from "../../database/mongo";
 import { GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
 import { defaultGasConfig } from "../config/config.controller";
+import {
+  getLatestUsdIdrRate,
+  getOrLockUsdCostSnapshot,
+  getUsdIdrRatesForDateRange
+} from "../../services/exchange-rate.service";
 
 // ─── WIB Timezone helpers (GMT+7) ───────────────────────────────────────────
 
@@ -41,6 +46,7 @@ export interface GasAnalyticsResult {
     monthlyCostUsd: number;
     yearlyCostUsd: number;
     totalCostUsd: number;
+    currentUsdIdrRate: number;
 
     perDeviceSummary: {
       deviceId: string;
@@ -54,8 +60,8 @@ export interface GasAnalyticsResult {
   charts: {
     hourly: number[];
     prevHourly: number[];
-    daily: { day: string; value: number }[];
-    monthly: { month: string; value: number }[];
+    daily: { day: string; value: number; costUsd?: number; costIdr?: number; usdIdrRate?: number }[];
+    monthly: { month: string; value: number; costUsd?: number; costIdr?: number }[];
     perDeviceMonthly: {
       deviceId: string;
       monthly: { month: string; value: number }[];
@@ -82,18 +88,25 @@ export const getGasAnalytics = async (
 ): Promise<GasAnalyticsResult> => {
   const pool = getPostgresPool();
 
-  // Load configuration from Mongo
+  // Load configuration from PostgreSQL global_configs first (fallback Mongo -> defaults)
   let gasTariff = defaultGasConfig.pricePerSm3;
   let gasUsdMmbtu = defaultGasConfig.usdPerMmbtu;
   try {
-    const db = getMongoDb();
-    const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
-    if (config?.gasConfig) {
-      gasTariff = config.gasConfig.pricePerSm3 ?? defaultGasConfig.pricePerSm3;
-      gasUsdMmbtu = config.gasConfig.usdPerMmbtu ?? defaultGasConfig.usdPerMmbtu;
+    const pgCfg = await pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
+    const pgGasCfg = pgCfg.rows[0]?.value?.gasConfig;
+    if (pgGasCfg) {
+      gasTariff = pgGasCfg.pricePerSm3 ?? defaultGasConfig.pricePerSm3;
+      gasUsdMmbtu = pgGasCfg.usdPerMmbtu ?? defaultGasConfig.usdPerMmbtu;
+    } else {
+      const db = getMongoDb();
+      const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
+      if (config?.gasConfig) {
+        gasTariff = config.gasConfig.pricePerSm3 ?? defaultGasConfig.pricePerSm3;
+        gasUsdMmbtu = config.gasConfig.usdPerMmbtu ?? defaultGasConfig.usdPerMmbtu;
+      }
     }
   } catch (e) {
-    console.warn("Failed to load gas config from Mongo, using defaults:", e);
+    console.warn("Failed to load gas config, using defaults:", e);
   }
 
   const selectedYear =
@@ -105,9 +118,24 @@ export const getGasAnalytics = async (
     ? new Date(toStr.includes("T") ? toStr : `${toStr}T23:59:59.999+07:00`)
     : new Date(`${selectedYear}-12-31T23:59:59.999+07:00`);
 
-  // Query gas_telemetry
+  const liveFx = await getLatestUsdIdrRate().catch(() => ({ rate: 16200 }));
+  const currentUsdIdrRate = liveFx.rate;
+  const startIso = getWibDateString(from);
+  const endIso = getWibDateString(to);
+  const historicalFxMap = await getUsdIdrRatesForDateRange(startIso, endIso).catch(
+    () => new Map<string, number>()
+  );
+
+  // Query gas_telemetry including locked historical FX & cost snapshots
   let query = `
-    SELECT t_stamp AS ts, gas_sm3::float AS value, id_device
+    SELECT
+      t_stamp AS ts,
+      gas_sm3::float AS value,
+      id_device,
+      usd_per_mmbtu::float AS usd_per_mmbtu,
+      usd_idr_rate::float AS usd_idr_rate,
+      cost_usd::float AS cost_usd,
+      cost_idr::float AS cost_idr
     FROM gas_telemetry
     WHERE t_stamp >= $1 AND t_stamp <= $2
   `;
@@ -120,13 +148,27 @@ export const getGasAnalytics = async (
 
   query += ` ORDER BY id_device, t_stamp ASC`;
 
-  let records: { ts: Date; value: number; id_device: string }[] = [];
+  type GasTelemetryRow = {
+    ts: Date;
+    value: number;
+    id_device: string;
+    usd_per_mmbtu: number | null;
+    usd_idr_rate: number | null;
+    cost_usd: number | null;
+    cost_idr: number | null;
+  };
+
+  let records: GasTelemetryRow[] = [];
   try {
     const res = await pool.query(query, params);
     records = res.rows.map((row) => ({
       ts: row.ts,
       value: row.value,
-      id_device: row.id_device
+      id_device: row.id_device,
+      usd_per_mmbtu: row.usd_per_mmbtu !== null && row.usd_per_mmbtu !== undefined ? Number(row.usd_per_mmbtu) : null,
+      usd_idr_rate: row.usd_idr_rate !== null && row.usd_idr_rate !== undefined ? Number(row.usd_idr_rate) : null,
+      cost_usd: row.cost_usd !== null && row.cost_usd !== undefined ? Number(row.cost_usd) : null,
+      cost_idr: row.cost_idr !== null && row.cost_idr !== undefined ? Number(row.cost_idr) : null
     }));
   } catch (err) {
     console.warn("PostgreSQL query failed for gas analytics:", err);
@@ -140,12 +182,12 @@ export const getGasAnalytics = async (
   const devices = Array.from(deviceSet).sort();
 
   // Group records by device
-  const recordsByDevice = new Map<string, { ts: Date; value: number }[]>();
+  const recordsByDevice = new Map<string, GasTelemetryRow[]>();
   for (const r of records) {
     if (!recordsByDevice.has(r.id_device)) {
       recordsByDevice.set(r.id_device, []);
     }
-    recordsByDevice.get(r.id_device)!.push({ ts: r.ts, value: r.value });
+    recordsByDevice.get(r.id_device)!.push(r);
   }
 
   const todayStr = getWibDateString(new Date());
@@ -153,13 +195,19 @@ export const getGasAnalytics = async (
 
   // Totals across all devices
   const dailyMap = new Map<string, number>();
+  const dailyCostUsdMap = new Map<string, number>();
+  const dailyCostIdrMap = new Map<string, number>();
   const monthlyMap = new Map<string, number>();
+  const monthlyCostUsdMap = new Map<string, number>();
+  const monthlyCostIdrMap = new Map<string, number>();
   const dailyHourlyMap = new Map<string, number[]>();
 
   // Totals per device
   const perDeviceTotal = new Map<string, number>();
   const perDeviceToday = new Map<string, number>();
   const perDeviceCurrentMonth = new Map<string, number>();
+  const perDeviceTotalCostUsd = new Map<string, number>();
+  const perDeviceTotalCostIdr = new Map<string, number>();
 
   const perDeviceMonthly = new Map<string, Map<string, number>>();
   const perDeviceDaily = new Map<string, Map<string, number>>();
@@ -170,6 +218,8 @@ export const getGasAnalytics = async (
     perDeviceTotal.set(devId, 0);
     perDeviceToday.set(devId, 0);
     perDeviceCurrentMonth.set(devId, 0);
+    perDeviceTotalCostUsd.set(devId, 0);
+    perDeviceTotalCostIdr.set(devId, 0);
     perDeviceMonthly.set(devId, new Map<string, number>());
     perDeviceDaily.set(devId, new Map<string, number>());
     perDeviceHourly.set(devId, new Map<string, number[]>());
@@ -181,7 +231,18 @@ export const getGasAnalytics = async (
   let yearlySm3 = 0;
   let peakHourlySm3 = 0;
 
-  // Process consumption diffs
+  let totalCostUsd = 0;
+  let totalCostIdr = 0;
+  let todayCostUsd = 0;
+  let todayCostIdr = 0;
+  let monthlyCostUsd = 0;
+  let monthlyCostIdr = 0;
+  let yearlyCostUsd = 0;
+  let yearlyCostIdr = 0;
+
+  const sm3ToMmbtu = (sm3: number) => sm3 * 0.03531;
+
+  // Process consumption diffs with IMMUTABLE historical USD tariff & USD/IDR FX locking
   for (const [devId, devRecords] of recordsByDevice) {
     const devMonthlyMap = perDeviceMonthly.get(devId)!;
     const devDailyMap = perDeviceDaily.get(devId)!;
@@ -203,17 +264,50 @@ export const getGasAnalytics = async (
       const isToday = dateStr === todayStr;
       const isCurrentMonth = monthStr === currentMonthStr;
 
+      // Prefer locked historical cost & FX snapshot saved on the row; otherwise use that exact date's historical FX
+      const hasLockedSnapshot =
+        curr.cost_usd !== null &&
+        curr.cost_idr !== null &&
+        curr.usd_idr_rate !== null &&
+        Number.isFinite(curr.cost_usd) &&
+        Number.isFinite(curr.cost_idr);
+
+      const dateFxRate = curr.usd_idr_rate ?? historicalFxMap.get(dateStr) ?? currentUsdIdrRate;
+      const effectiveUsdRate = curr.usd_per_mmbtu ?? gasUsdMmbtu;
+      const intervalCostUsd = hasLockedSnapshot ? curr.cost_usd! : sm3ToMmbtu(diff) * effectiveUsdRate;
+      const intervalCostIdr = hasLockedSnapshot
+        ? curr.cost_idr!
+        : intervalCostUsd > 0
+          ? intervalCostUsd * dateFxRate
+          : diff * gasTariff;
+
       if (diff > peakHourlySm3) peakHourlySm3 = diff;
 
       totalSm3 += diff;
       yearlySm3 += diff;
+      totalCostUsd += intervalCostUsd;
+      totalCostIdr += intervalCostIdr;
+      yearlyCostUsd += intervalCostUsd;
+      yearlyCostIdr += intervalCostIdr;
 
-      if (isToday) todaySm3 += diff;
-      if (isCurrentMonth) monthlySm3 += diff;
+      if (isToday) {
+        todaySm3 += diff;
+        todayCostUsd += intervalCostUsd;
+        todayCostIdr += intervalCostIdr;
+      }
+      if (isCurrentMonth) {
+        monthlySm3 += diff;
+        monthlyCostUsd += intervalCostUsd;
+        monthlyCostIdr += intervalCostIdr;
+      }
 
       // Aggregations
       dailyMap.set(dateStr, (dailyMap.get(dateStr) || 0) + diff);
+      dailyCostUsdMap.set(dateStr, (dailyCostUsdMap.get(dateStr) || 0) + intervalCostUsd);
+      dailyCostIdrMap.set(dateStr, (dailyCostIdrMap.get(dateStr) || 0) + intervalCostIdr);
       monthlyMap.set(monthStr, (monthlyMap.get(monthStr) || 0) + diff);
+      monthlyCostUsdMap.set(monthStr, (monthlyCostUsdMap.get(monthStr) || 0) + intervalCostUsd);
+      monthlyCostIdrMap.set(monthStr, (monthlyCostIdrMap.get(monthStr) || 0) + intervalCostIdr);
 
       if (!dailyHourlyMap.has(dateStr)) {
         dailyHourlyMap.set(dateStr, Array.from({ length: 24 }, () => 0));
@@ -225,6 +319,8 @@ export const getGasAnalytics = async (
 
       // Device calculations
       perDeviceTotal.set(devId, (perDeviceTotal.get(devId) || 0) + diff);
+      perDeviceTotalCostUsd.set(devId, (perDeviceTotalCostUsd.get(devId) || 0) + intervalCostUsd);
+      perDeviceTotalCostIdr.set(devId, (perDeviceTotalCostIdr.get(devId) || 0) + intervalCostIdr);
       devMonthlyMap.set(monthStr, (devMonthlyMap.get(monthStr) || 0) + diff);
       devDailyMap.set(dateStr, (devDailyMap.get(dateStr) || 0) + diff);
 
@@ -245,6 +341,48 @@ export const getGasAnalytics = async (
     }
   }
 
+  // Persist immutable daily snapshots for completed past days that recorded gas consumption
+  if (!deviceId) {
+    for (const [dKey, dSm3] of dailyMap.entries()) {
+      if (dSm3 > 0) {
+        const dUsd = dailyCostUsdMap.get(dKey) || 0;
+        const dIdr = dailyCostIdrMap.get(dKey) || 0;
+        const dFx = historicalFxMap.get(dKey) ?? currentUsdIdrRate;
+        const snap = await getOrLockUsdCostSnapshot({
+          periodType: "day",
+          periodKey: dKey,
+          utilityType: "gas",
+          deviceId: "ALL",
+          consumptionQty: dSm3,
+          consumptionUnit: "Sm3",
+          usdUnitRate: gasUsdMmbtu,
+          usdIdrRate: dFx,
+          costUsd: dUsd,
+          costIdr: dIdr,
+          isPastPeriod: dKey < todayStr
+        }).catch(() => null);
+        if (snap && snap.isLocked) {
+          // Use locked historical snapshot values so past days NEVER drift if tariff changes later
+          const deltaUsd = snap.costUsd - dUsd;
+          const deltaIdr = snap.costIdr - dIdr;
+          dailyCostUsdMap.set(dKey, snap.costUsd);
+          dailyCostIdrMap.set(dKey, snap.costIdr);
+          totalCostUsd += deltaUsd;
+          totalCostIdr += deltaIdr;
+          yearlyCostUsd += deltaUsd;
+          yearlyCostIdr += deltaIdr;
+          const mKey = dKey.substring(0, 7);
+          monthlyCostUsdMap.set(mKey, (monthlyCostUsdMap.get(mKey) || 0) + deltaUsd);
+          monthlyCostIdrMap.set(mKey, (monthlyCostIdrMap.get(mKey) || 0) + deltaIdr);
+          if (mKey === currentMonthStr) {
+            monthlyCostUsd += deltaUsd;
+            monthlyCostIdr += deltaIdr;
+          }
+        }
+      }
+    }
+  }
+
   // ── Build charts ──────────────────────────────────────────────────────────
 
   let latestWibDate =
@@ -256,23 +394,28 @@ export const getGasAnalytics = async (
   const yesterdayStr = getWibDateString(yesterdayDate);
   const prevHourlyValues = dailyHourlyMap.get(yesterdayStr) || Array.from({ length: 24 }, () => 0);
 
-  const monthly: { month: string; value: number }[] = [];
+  const monthly: { month: string; value: number; costUsd?: number; costIdr?: number }[] = [];
   for (let m = 1; m <= 12; m++) {
     const monthKey = `${selectedYear}-${String(m).padStart(2, "0")}`;
     monthly.push({
       month: monthKey,
-      value: monthlyMap.get(monthKey) || 0
+      value: monthlyMap.get(monthKey) || 0,
+      costUsd: Number((monthlyCostUsdMap.get(monthKey) || 0).toFixed(2)),
+      costIdr: Number((monthlyCostIdrMap.get(monthKey) || 0).toFixed(0))
     });
   }
 
-  const daily: { day: string; value: number }[] = [];
+  const daily: { day: string; value: number; costUsd?: number; costIdr?: number; usdIdrRate?: number }[] = [];
   for (let m = 1; m <= 12; m++) {
     const numDays = daysInMonth(selectedYear, m);
     for (let d = 1; d <= numDays; d++) {
       const dayKey = `${selectedYear}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       daily.push({
         day: dayKey,
-        value: dailyMap.get(dayKey) || 0
+        value: dailyMap.get(dayKey) || 0,
+        costUsd: Number((dailyCostUsdMap.get(dayKey) || 0).toFixed(2)),
+        costIdr: Number((dailyCostIdrMap.get(dayKey) || 0).toFixed(0)),
+        usdIdrRate: historicalFxMap.get(dayKey)
       });
     }
   }
@@ -312,12 +455,6 @@ export const getGasAnalytics = async (
     return { deviceId: devId, hourly: devHourly };
   });
 
-  // Calculate costs using MMBTU and IDR conversions
-  const sm3ToMmbtu = (sm3: number) => sm3 * 0.03531;
-
-  const calculateCostIdr = (sm3: number) => sm3 * gasTariff;
-  const calculateCostUsd = (sm3: number) => sm3ToMmbtu(sm3) * gasUsdMmbtu;
-
   const perDeviceSummary = devices.map((devId) => {
     const devTotal = perDeviceTotal.get(devId) || 0;
     const devMonth = perDeviceCurrentMonth.get(devId) || 0;
@@ -327,8 +464,8 @@ export const getGasAnalytics = async (
       totalSm3: Number(devTotal.toFixed(3)),
       monthlySm3: Number(devMonth.toFixed(3)),
       todaySm3: Number(devToday.toFixed(3)),
-      totalCostIdr: Number(calculateCostIdr(devTotal).toFixed(0)),
-      totalCostUsd: Number(calculateCostUsd(devTotal).toFixed(2))
+      totalCostIdr: Number((perDeviceTotalCostIdr.get(devId) || 0).toFixed(0)),
+      totalCostUsd: Number((perDeviceTotalCostUsd.get(devId) || 0).toFixed(2))
     };
   });
 
@@ -340,15 +477,16 @@ export const getGasAnalytics = async (
       totalSm3: Number(totalSm3.toFixed(3)),
       peakHourlySm3: Number(peakHourlySm3.toFixed(3)),
 
-      todayCostIdr: Number(calculateCostIdr(todaySm3).toFixed(0)),
-      monthlyCostIdr: Number(calculateCostIdr(monthlySm3).toFixed(0)),
-      yearlyCostIdr: Number(calculateCostIdr(yearlySm3).toFixed(0)),
-      totalCostIdr: Number(calculateCostIdr(totalSm3).toFixed(0)),
+      todayCostIdr: Number(todayCostIdr.toFixed(0)),
+      monthlyCostIdr: Number(monthlyCostIdr.toFixed(0)),
+      yearlyCostIdr: Number(yearlyCostIdr.toFixed(0)),
+      totalCostIdr: Number(totalCostIdr.toFixed(0)),
 
-      todayCostUsd: Number(calculateCostUsd(todaySm3).toFixed(2)),
-      monthlyCostUsd: Number(calculateCostUsd(monthlySm3).toFixed(2)),
-      yearlyCostUsd: Number(calculateCostUsd(yearlySm3).toFixed(2)),
-      totalCostUsd: Number(calculateCostUsd(totalSm3).toFixed(2)),
+      todayCostUsd: Number(todayCostUsd.toFixed(2)),
+      monthlyCostUsd: Number(monthlyCostUsd.toFixed(2)),
+      yearlyCostUsd: Number(yearlyCostUsd.toFixed(2)),
+      totalCostUsd: Number(totalCostUsd.toFixed(2)),
+      currentUsdIdrRate,
 
       perDeviceSummary
     },

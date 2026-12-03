@@ -8,6 +8,7 @@ import { getJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
 import { useSystemStore } from "../../store/system.store";
 import { useAuthStore } from "../../store/auth.store";
+import { useCurrencyStore } from "../../store/currency.store";
 import { canAccessConfigAndAudit } from "../../utils/roles";
 
 // Format currency helper
@@ -50,6 +51,12 @@ interface GasCategory {
 export default function GasOverview() {
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
+  const usdToIdr = useCurrencyStore((state) => state.rate);
+  const fetchUsdIdr = useCurrencyStore((state) => state.fetchUsdIdr);
+
+  useEffect(() => {
+    void fetchUsdIdr();
+  }, [fetchUsdIdr]);
 
   // Filter ranges
   const [range, setRange] = useState<"hour" | "day" | "month" | "custom">("day");
@@ -222,14 +229,21 @@ export default function GasOverview() {
     return Number((currentTotalFlow * hourFactor * 0.78).toFixed(1));
   }, [analyticsData, currentTotalFlow]);
 
-  const todayCostIdr = useMemo(() => {
-    return todayConsumptionNm3 * gasConfig.pricePerSm3;
-  }, [todayConsumptionNm3, gasConfig]);
-
   const todayCostUsd = useMemo(() => {
+    const dbTodayUsd = analyticsData?.summary?.todayCostUsd;
+    if (typeof dbTodayUsd === "number" && dbTodayUsd > 0) return dbTodayUsd;
     // 1 SM3 to MMBTU = 0.03531
     return todayConsumptionNm3 * 0.03531 * gasConfig.usdPerMmbtu;
-  }, [todayConsumptionNm3, gasConfig]);
+  }, [analyticsData, todayConsumptionNm3, gasConfig]);
+
+  const effectiveFxRate = analyticsData?.summary?.currentUsdIdrRate || usdToIdr || 16200;
+
+  const todayCostIdr = useMemo(() => {
+    // Prefer backend historically-locked IDR cost when real DB telemetry exists
+    const dbTodayIdr = analyticsData?.summary?.todayCostIdr;
+    if (typeof dbTodayIdr === "number" && dbTodayIdr > 0) return dbTodayIdr;
+    return todayCostUsd > 0 ? todayCostUsd * effectiveFxRate : todayConsumptionNm3 * gasConfig.pricePerSm3;
+  }, [analyticsData, todayCostUsd, effectiveFxRate, todayConsumptionNm3, gasConfig]);
 
   // Main 24h line chart data
   const mainLineData = useMemo(() => {
@@ -450,7 +464,7 @@ export default function GasOverview() {
             {formatCurrency(todayCostIdr)}
           </div>
           <div className="mt-1 text-xs font-semibold text-slate-400 dark:text-slate-500 z-10 relative">
-            Setara {formatUsd(todayCostUsd)} ({gasConfig.usdPerMmbtu} USD/MMBTU)
+            Setara {formatUsd(todayCostUsd)} ({gasConfig.usdPerMmbtu} USD/MMBTU • Kurs Rp {Math.round(effectiveFxRate).toLocaleString("id-ID")})
           </div>
           <Sparkline color="#dc2626" />
         </div>

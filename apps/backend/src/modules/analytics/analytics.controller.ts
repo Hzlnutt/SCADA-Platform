@@ -8,7 +8,11 @@ import { getPltsWeatherForAnalytics } from "../../services/plts-weather.service"
 import { getMongoDb } from "../../database/mongo";
 import { GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
 import { getPostgresPool } from "../../database/postgres";
-import { defaultWaterConfig } from "../config/config.controller";
+import { defaultGasConfig, defaultWaterConfig } from "../config/config.controller";
+import {
+  getOrLockUsdCostSnapshot,
+  getUsdIdrRateForMonth
+} from "../../services/exchange-rate.service";
 import { calculateWaterCost } from "../../utils/water";
 import { getElectricityExportData, generateElectricityExcelWorkbook } from "./electricity.export";
 import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive } from "../../core/scheduler";
@@ -317,12 +321,24 @@ export const getBillingAnalyticsHandler = async (req: Request, res: Response, ne
     }
 
     let waterConfig = defaultWaterConfig;
+    let gasUsdMmbtu = defaultGasConfig.usdPerMmbtu;
     try {
-      const db = getMongoDb();
-      if (db && typeof db.collection === "function") {
-        const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
-        if (config?.waterConfig) {
-          waterConfig = config.waterConfig;
+      const poolCfg = getPostgresPool();
+      const pgRes = await poolCfg.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
+      const pgCfg = pgRes.rows[0]?.value;
+      if (pgCfg?.waterConfig) {
+        waterConfig = pgCfg.waterConfig;
+      }
+      if (typeof pgCfg?.gasConfig?.usdPerMmbtu === "number") {
+        gasUsdMmbtu = pgCfg.gasConfig.usdPerMmbtu;
+      } else {
+        const db = getMongoDb();
+        if (db && typeof db.collection === "function") {
+          const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
+          if (config?.waterConfig) waterConfig = config.waterConfig;
+          if (typeof config?.gasConfig?.usdPerMmbtu === "number") {
+            gasUsdMmbtu = config.gasConfig.usdPerMmbtu;
+          }
         }
       }
     } catch {}
@@ -396,18 +412,42 @@ export const getBillingAnalyticsHandler = async (req: Request, res: Response, ne
       const waterM3 = waterMonthlyMap.get(monthKey) || 0;
       const waterCost = calculateWaterCost(waterM3, waterConfig);
 
-      // Gas (simulated based on electricity: gasSm3 = electricityKwh / 7)
+      // Gas (USD -> IDR locked permanently per historical month using that month's real historical USD/IDR rate!)
       const gasSm3 = elecKwh / 7;
-      const gasCostUsd = gasSm3 * 0.38;
-      const gasCostIdr = gasCostUsd * 16200;
+      const { rate: monthUsdIdrRate, isPastMonth } = await getUsdIdrRateForMonth(monthKey);
+      const rawGasCostUsd = gasSm3 * 0.03531 * gasUsdMmbtu;
+      const rawGasCostIdr = rawGasCostUsd * monthUsdIdrRate;
 
+      const gasSnap = await getOrLockUsdCostSnapshot({
+        periodType: "month",
+        periodKey: monthKey,
+        utilityType: "gas_billing",
+        deviceId: "ALL",
+        consumptionQty: gasSm3,
+        consumptionUnit: "Sm3",
+        usdUnitRate: gasUsdMmbtu,
+        usdIdrRate: monthUsdIdrRate,
+        costUsd: rawGasCostUsd,
+        costIdr: rawGasCostIdr,
+        isPastPeriod: isPastMonth
+      });
+
+      const gasCostUsd = gasSnap.costUsd;
+      const gasCostIdr = gasSnap.costIdr;
       const totalCost = elecCost + waterCost + gasCostIdr;
 
       bills.push({
         month: monthKey,
         electricity: { kwh: Number(elecKwh.toFixed(0)), cost: Number(elecCost.toFixed(0)) },
         water: { m3: Number(waterM3.toFixed(1)), cost: Number(waterCost.toFixed(0)) },
-        gas: { sm3: Number(gasSm3.toFixed(1)), cost: Number(gasCostIdr.toFixed(0)), costUsd: Number(gasCostUsd.toFixed(2)) },
+        gas: {
+          sm3: Number(gasSm3.toFixed(1)),
+          cost: Number(gasCostIdr.toFixed(0)),
+          costUsd: Number(gasCostUsd.toFixed(2)),
+          usdIdrRate: Number(gasSnap.usdIdrRate.toFixed(2)),
+          usdUnitRate: Number(gasSnap.usdUnitRate.toFixed(2)),
+          rateLocked: gasSnap.isLocked
+        },
         totalCost: Number(totalCost.toFixed(0))
       });
 

@@ -189,8 +189,55 @@ export const ensurePostgresTables = async () => {
         id SERIAL PRIMARY KEY,
         t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL,
         gas_sm3 NUMERIC(15,3),
-        id_device VARCHAR(50) NOT NULL
+        id_device VARCHAR(50) NOT NULL,
+        usd_per_mmbtu NUMERIC(12,4),
+        usd_idr_rate NUMERIC(14,4),
+        cost_usd NUMERIC(18,4),
+        cost_idr NUMERIC(18,2)
       );
+    `);
+
+    // Ensure historical USD tariff & FX snapshot columns exist on legacy gas_telemetry tables
+    await pool.query(`
+      ALTER TABLE gas_telemetry ADD COLUMN IF NOT EXISTS usd_per_mmbtu NUMERIC(12,4);
+      ALTER TABLE gas_telemetry ADD COLUMN IF NOT EXISTS usd_idr_rate NUMERIC(14,4);
+      ALTER TABLE gas_telemetry ADD COLUMN IF NOT EXISTS cost_usd NUMERIC(18,4);
+      ALTER TABLE gas_telemetry ADD COLUMN IF NOT EXISTS cost_idr NUMERIC(18,2);
+    `).catch(() => {});
+
+    // --- HISTORICAL USD/IDR EXCHANGE RATE & IMMUTABLE USD COST SNAPSHOTS ---
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS exchange_rate_history (
+        rate_date DATE NOT NULL,
+        base_currency VARCHAR(10) NOT NULL DEFAULT 'USD',
+        quote_currency VARCHAR(10) NOT NULL DEFAULT 'IDR',
+        rate NUMERIC(14,4) NOT NULL,
+        source VARCHAR(80) NOT NULL DEFAULT 'open.er-api.com',
+        fetched_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (rate_date, base_currency, quote_currency)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fx_history_lookup
+        ON exchange_rate_history (base_currency, quote_currency, rate_date DESC);
+
+      CREATE TABLE IF NOT EXISTS utility_usd_cost_snapshots (
+        id SERIAL PRIMARY KEY,
+        period_type VARCHAR(16) NOT NULL,
+        period_key VARCHAR(16) NOT NULL,
+        utility_type VARCHAR(32) NOT NULL DEFAULT 'gas',
+        device_id VARCHAR(64) NOT NULL DEFAULT 'ALL',
+        consumption_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+        consumption_unit VARCHAR(24) NOT NULL DEFAULT 'Sm3',
+        usd_unit_rate NUMERIC(14,4) NOT NULL,
+        usd_idr_rate NUMERIC(14,4) NOT NULL,
+        cost_usd NUMERIC(18,4) NOT NULL,
+        cost_idr NUMERIC(18,2) NOT NULL,
+        is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+        UNIQUE (period_type, period_key, utility_type, device_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_usd_cost_snap_lookup
+        ON utility_usd_cost_snapshots (utility_type, period_type, period_key DESC);
     `);
 
     // --- BOILER-5 DEDICATED TELEMETRY TABLES (MINUTE BUFFER + HOURLY ROLLUP) ---

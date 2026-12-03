@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import { useAlarmStore } from "../../store/alarm.store";
 import { useSystemStore } from "../../store/system.store";
 import { useAuthStore } from "../../store/auth.store";
+import { useCurrencyStore, type LiveUsdIdrData } from "../../store/currency.store";
+import { getSocket } from "../../services/socket.service";
 import { useTranslation } from "../../i18n/useTranslation";
 import { UserMenu } from "./UserMenu";
 import { NetworkSignalIndicator } from "./NetworkSignalIndicator";
@@ -17,7 +19,17 @@ export const Topbar = () => {
     (state) => state.activeList.filter((alarm) => alarm.status !== "ack").length
   );
   const statusLabel = socketStatus === "connected" ? t("topbar.realtimeOnline") : t("topbar.realtimeOffline");
-  const [usdToIdr, setUsdToIdr] = useState(16200);
+  const usdToIdr = useCurrencyStore((state) => state.rate);
+  const fxPreviousRate = useCurrencyStore((state) => state.previousRate);
+  const fxChange = useCurrencyStore((state) => state.change);
+  const fxChangePercent = useCurrencyStore((state) => state.changePercent);
+  const fxDirection = useCurrencyStore((state) => state.direction);
+  const fxRateDate = useCurrencyStore((state) => state.rateDate);
+  const fxSource = useCurrencyStore((state) => state.source);
+  const fxIsRealtime = useCurrencyStore((state) => state.isRealtime);
+  const fxMarketTime = useCurrencyStore((state) => state.marketTime);
+  const fetchUsdIdr = useCurrencyStore((state) => state.fetchUsdIdr);
+  const setLivePayload = useCurrencyStore((state) => state.setLivePayload);
   const [timeStr, setTimeStr] = useState("");
 
   useEffect(() => {
@@ -35,16 +47,54 @@ export const Topbar = () => {
   }, [language]);
 
   useEffect(() => {
-    fetch("https://api.exchangerate.host/latest?base=USD&symbols=IDR")
-      .then((res) => res.json())
-      .then((data) => {
-        const rate = data?.rates?.IDR;
-        if (typeof rate === "number") {
-          setUsdToIdr(rate);
-        }
-      })
-      .catch(() => undefined);
-  }, []);
+    void fetchUsdIdr();
+    const socket = getSocket();
+    const handleLiveFx = (payload: LiveUsdIdrData) => {
+      setLivePayload(payload);
+    };
+    socket.on("currency:usd_idr", handleLiveFx);
+
+    // 1-minute safety poll when tab is visible in case Socket.IO reconnects
+    const iv = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchUsdIdr();
+      }
+    }, 60 * 1000);
+
+    return () => {
+      socket.off("currency:usd_idr", handleLiveFx);
+      window.clearInterval(iv);
+    };
+  }, [fetchUsdIdr, setLivePayload]);
+
+  const fxMarketTimeWib = (() => {
+    if (!fxMarketTime) return fxRateDate || "";
+    const d = new Date(fxMarketTime);
+    if (Number.isNaN(d.getTime())) return fxRateDate || "";
+    return `${d.toLocaleTimeString("id-ID", {
+      timeZone: "Asia/Jakarta",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    })} WIB`;
+  })();
+
+  const fxTooltip =
+    usdToIdr !== null
+      ? language === "en"
+        ? `${fxIsRealtime ? "Real-Time" : "Daily"} USD/IDR: Rp ${usdToIdr.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${
+            fxPreviousRate !== null
+              ? ` (${fxChange >= 0 ? "+" : ""}${fxChange.toLocaleString("id-ID", { maximumFractionDigits: 2 })} / ${fxChangePercent >= 0 ? "+" : ""}${fxChangePercent.toFixed(2)}% vs prev)`
+              : ""
+          }${fxMarketTimeWib ? ` • ${fxMarketTimeWib}` : ""}${fxSource ? ` • ${fxSource}` : ""}`
+        : `Kurs ${fxIsRealtime ? "Real-Time" : "Harian"} USD/IDR: Rp ${usdToIdr.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${
+            fxPreviousRate !== null
+              ? ` (${fxChange >= 0 ? "+" : ""}${fxChange.toLocaleString("id-ID", { maximumFractionDigits: 2 })} / ${fxChangePercent >= 0 ? "+" : ""}${fxChangePercent.toFixed(2)}% vs kemarin)`
+              : ""
+          }${fxMarketTimeWib ? ` • ${fxMarketTimeWib}` : ""}${fxSource ? ` • ${fxSource}` : ""}`
+      : language === "en"
+        ? "Loading real-time USD/IDR exchange rate..."
+        : "Memuat kurs real-time USD/IDR...";
 
   const displayName = fullName
     .trim()
@@ -119,12 +169,29 @@ export const Topbar = () => {
         </div>
 
         {/* Currency Widget */}
-        <div className="rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 text-slate-700 dark:text-slate-300 font-medium flex items-center gap-1 text-[11px]">
+        <div
+          title={fxTooltip}
+          className="rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 text-slate-700 dark:text-slate-300 font-medium flex items-center gap-1 text-[11px]"
+        >
           <span className="text-slate-400">USD/IDR</span>
           <span className="font-mono text-blue-600 dark:text-sky-400">
-            Rp {usdToIdr.toLocaleString("id-ID", { maximumFractionDigits: 0 })}
+            {usdToIdr !== null
+              ? `Rp ${usdToIdr.toLocaleString("id-ID", { maximumFractionDigits: 0 })}`
+              : "…"}
           </span>
-          <span className="text-[9px] text-emerald-500 font-bold">▲</span>
+          {usdToIdr !== null && (
+            <span
+              className={`text-[9px] font-bold ${
+                fxDirection === "up"
+                  ? "text-emerald-500"
+                  : fxDirection === "down"
+                    ? "text-rose-500"
+                    : "text-slate-400"
+              }`}
+            >
+              {fxDirection === "up" ? "▲" : fxDirection === "down" ? "▼" : "•"}
+            </span>
+          )}
         </div>
 
         {/* Language Toggle: ID / EN */}

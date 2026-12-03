@@ -3,6 +3,8 @@ import { getPostgresPool } from "../../database/postgres";
 import { TELEMETRY_COLLECTION } from "../../database/collections";
 import type { TelemetryPointInput } from "./telemetry.validation";
 import { updateRunningHours } from "./running-hours.service";
+import { getUsdIdrRateForDate } from "../../services/exchange-rate.service";
+import { defaultGasConfig } from "../config/config.controller";
 
 type RangeQuery = {
   tagId: string;
@@ -95,16 +97,53 @@ export const ingestTelemetry = async (points: TelemetryPointInput[]) => {
   if (gasPoints.length > 0) {
     try {
       const pool = getPostgresPool();
+      // Load active USD/MMBTU gas tariff from PostgreSQL global_configs so historical cost locks exact tariff at ingest time
+      let activeUsdPerMmbtu = defaultGasConfig.usdPerMmbtu;
+      try {
+        const cfgRes = await pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
+        const cfgUsd = cfgRes.rows[0]?.value?.gasConfig?.usdPerMmbtu;
+        if (typeof cfgUsd === "number" && Number.isFinite(cfgUsd) && cfgUsd >= 0) {
+          activeUsdPerMmbtu = cfgUsd;
+        }
+      } catch {
+        // fallback to defaultGasConfig.usdPerMmbtu
+      }
+
       for (const p of gasPoints) {
         const gas_sm3 = Number(p.value);
         if (!isNaN(gas_sm3)) {
           const ts = p.ts ? new Date(p.ts) : new Date();
           const deviceId = p.deviceId || "unknown";
-          await pool.query(
-            `INSERT INTO gas_telemetry (t_stamp, gas_sm3, id_device) VALUES ($1, $2, $3)`,
-            [ts, gas_sm3, deviceId]
+
+          // Compute WIB calendar date for historical USD/IDR lookup
+          const wibMs = ts.getTime() + 7 * 60 * 60 * 1000;
+          const wibDate = new Date(wibMs);
+          const dateIso = `${wibDate.getUTCFullYear()}-${String(wibDate.getUTCMonth() + 1).padStart(2, "0")}-${String(wibDate.getUTCDate()).padStart(2, "0")}`;
+
+          // Snapshot exact USD/IDR exchange rate and interval cost at record time (immutable historical pricing)
+          const usdIdrRate = await getUsdIdrRateForDate(dateIso);
+          const prevRes = await pool.query(
+            `SELECT gas_sm3::float AS prev_sm3 FROM gas_telemetry
+             WHERE id_device = $1 AND t_stamp <= $2
+             ORDER BY t_stamp DESC LIMIT 1`,
+            [deviceId, ts]
           );
-          console.log(`Successfully synced gas_sm3 (${gas_sm3}) to PostgreSQL`);
+          const prevSm3 = prevRes.rows[0]?.prev_sm3;
+          const diffSm3 =
+            typeof prevSm3 === "number" && Number.isFinite(prevSm3) && gas_sm3 >= prevSm3
+              ? gas_sm3 - prevSm3
+              : 0;
+          const costUsd = Number((diffSm3 * 0.03531 * activeUsdPerMmbtu).toFixed(4));
+          const costIdr = Number((costUsd * usdIdrRate).toFixed(2));
+
+          await pool.query(
+            `INSERT INTO gas_telemetry (t_stamp, gas_sm3, id_device, usd_per_mmbtu, usd_idr_rate, cost_usd, cost_idr)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [ts, gas_sm3, deviceId, activeUsdPerMmbtu, usdIdrRate, costUsd, costIdr]
+          );
+          console.log(
+            `Successfully synced gas_sm3 (${gas_sm3}) to PostgreSQL with locked FX Rp ${usdIdrRate}/USD`
+          );
         }
       }
     } catch (err: any) {

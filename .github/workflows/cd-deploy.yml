@@ -1,0 +1,83 @@
+name: CD — Auto Deploy to Production Server
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "Force rebuild & restart even if server is already on latest commit"
+        type: boolean
+        default: true
+      force_frontend_build:
+        description: "Force full Vite frontend rebuild on server"
+        type: boolean
+        default: false
+
+concurrency:
+  group: production-deploy-main
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pre-Deploy Build Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "11"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Typecheck Backend & Frontend
+        run: |
+          pnpm --filter @scada/backend typecheck
+          pnpm --filter @scada/frontend typecheck
+
+      - name: Build Backend
+        run: pnpm --filter @scada/backend build
+
+  deploy-self-hosted:
+    name: Deploy to On-Prem Server (Self-Hosted Runner)
+    needs: verify
+    # Runs automatically once GitHub Repository Variable ENABLE_SELF_HOSTED_CD = "true"
+    # (or whenever triggered manually via Actions -> Run workflow)
+    if: ${{ vars.ENABLE_SELF_HOSTED_CD == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: [self-hosted, linux, production]
+    steps:
+      - name: Pull latest main & restart SCADA production services
+        env:
+          SCADA_DEPLOY_DIR: ${{ vars.SCADA_DEPLOY_DIR }}
+          FORCE_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.force_deploy || 'false' }}
+          FORCE_FRONTEND: ${{ github.event_name == 'workflow_dispatch' && inputs.force_frontend_build || 'false' }}
+        run: |
+          set -euo pipefail
+          TARGET_DIR="${SCADA_DEPLOY_DIR:-$HOME/company-scada-platform}"
+          if [[ ! -d "${TARGET_DIR}/.git" ]]; then
+            echo "ERROR: Repository not found at '${TARGET_DIR}'."
+            echo "Set GitHub Repository Variable SCADA_DEPLOY_DIR to your server repo path."
+            exit 1
+          fi
+
+          DEPLOY_ARGS=()
+          if [[ "${FORCE_DEPLOY}" == "true" ]]; then
+            DEPLOY_ARGS+=(--force)
+          fi
+          if [[ "${FORCE_FRONTEND}" == "true" ]]; then
+            DEPLOY_ARGS+=(--force-frontend)
+          fi
+
+          cd "${TARGET_DIR}"
+          chmod +x deploy/auto-deploy.sh
+          bash deploy/auto-deploy.sh "${DEPLOY_ARGS[@]}"

@@ -1126,59 +1126,59 @@ export default function Warehouse7TrendAnalysis() {
               </span>
             </div>
 
-            <div className="p-3 flex-1 flex flex-col justify-center">
-              <div className="overflow-x-auto scrollbar-thin">
-                <table className="w-full min-w-[260px] text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[11px] font-bold text-[#47729f] dark:text-slate-400">
-                      <th className="py-2 px-2 text-left">{language === "en" ? "Parameter" : "Parameter"}</th>
-                      <th className="py-2 px-1.5 text-center">Min</th>
-                      <th className="py-2 px-2 text-center bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 rounded-t-md">
+            <div className="p-2.5 sm:p-3 flex-1 flex flex-col">
+              <div className="overflow-x-auto scrollbar-thin flex-1 flex flex-col">
+                <table className="w-full h-full flex-1 min-w-[260px] text-xs sm:text-[13px] border-collapse">
+                  <thead className="h-10">
+                    <tr className="h-10 border-b border-[#acd3ff]/50 dark:border-slate-800 text-[11px] sm:text-xs font-bold text-[#47729f] dark:text-slate-400">
+                      <th className="py-2.5 px-2.5 text-left">{language === "en" ? "Parameter" : "Parameter"}</th>
+                      <th className="py-2.5 px-2 text-center">Min</th>
+                      <th className="py-2.5 px-2.5 text-center bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 rounded-t-lg">
                         {language === "en" ? "Avg" : "Rata-rata"}
                       </th>
-                      <th className="py-2 px-1.5 text-center">{language === "en" ? "Max" : "Maks"}</th>
+                      <th className="py-2.5 px-2 text-center">{language === "en" ? "Max" : "Maks"}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    <tr>
-                      <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                    <tr className="h-1/3">
+                      <td className="py-4 px-2.5 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
                         {language === "en" ? "Temp (°C)" : "Temperatur (°C)"}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
+                      <td className="py-4 px-2 text-center font-mono text-[13px] sm:text-sm font-bold text-[#002b5c] dark:text-slate-200">
                         {periodStats.temp.min !== null ? formatNumId(periodStats.temp.min, 1) : "—"}
                       </td>
-                      <td className="py-2.5 px-2 text-center font-mono font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                      <td className="py-4 px-2.5 text-center font-mono text-[13px] sm:text-sm font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
                         {periodStats.temp.avg !== null ? formatNumId(periodStats.temp.avg, 1) : "—"}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
+                      <td className="py-4 px-2 text-center font-mono text-[13px] sm:text-sm font-bold text-[#002b5c] dark:text-slate-200">
                         {periodStats.temp.max !== null ? formatNumId(periodStats.temp.max, 1) : "—"}
                       </td>
                     </tr>
 
-                    <tr>
-                      <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                    <tr className="h-1/3 bg-[#f8fbff]/70 dark:bg-slate-900/35">
+                      <td className="py-4 px-2.5 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
                         {language === "en" ? "Active Power (kW)" : "Daya Aktif (kW)"}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
+                      <td className="py-4 px-2 text-center font-mono text-[13px] sm:text-sm font-bold text-[#002b5c] dark:text-slate-200">
                         {periodStats.kw.min !== null ? formatNumId(periodStats.kw.min, 1) : "—"}
                       </td>
-                      <td className="py-2.5 px-2 text-center font-mono font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                      <td className="py-4 px-2.5 text-center font-mono text-[13px] sm:text-sm font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
                         {periodStats.kw.avg !== null ? formatNumId(periodStats.kw.avg, 1) : "—"}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200">
+                      <td className="py-4 px-2 text-center font-mono text-[13px] sm:text-sm font-bold text-[#002b5c] dark:text-slate-200">
                         {periodStats.kw.max !== null ? formatNumId(periodStats.kw.max, 1) : "—"}
                       </td>
                     </tr>
 
-                    <tr>
-                      <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                    <tr className="h-1/3">
+                      <td className="py-4 px-2.5 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
                         {language === "en" ? "Energy (kWh)" : "Energi (kWh)"}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-slate-400">-</td>
-                      <td className="py-2.5 px-2 text-center font-mono font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 rounded-b-md">
+                      <td className="py-4 px-2 text-center font-mono text-[13px] sm:text-sm font-bold text-slate-400">-</td>
+                      <td className="py-4 px-2.5 text-center font-mono text-[13px] sm:text-sm font-extrabold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 rounded-b-lg">
                         {periodStats.totalKwh !== null ? formatNumId(periodStats.totalKwh, 1) : "—"}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-bold text-slate-400">-</td>
+                      <td className="py-4 px-2 text-center font-mono text-[13px] sm:text-sm font-bold text-slate-400">-</td>
                     </tr>
                   </tbody>
                 </table>

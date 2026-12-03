@@ -34,4 +34,9 @@ __pycache__/
 # Large database dumps and import files
 import-data/
 .last_sync_success.txt
-apps/backend/data/pm-health/
+apps/backend/data/pm-health/
+
+# Server-local CI/CD configuration & logs
+deploy/deploy.env
+deploy/logs/
+

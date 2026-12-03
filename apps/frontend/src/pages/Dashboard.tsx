@@ -15,6 +15,7 @@ import { getJson } from "../services/api.client";
 import { getSocket } from "../services/socket.service";
 import { useTimeRangeStore } from "../store/timeRange.store";
 import { useConfigStore } from "../store/config.store";
+import { useCurrencyStore } from "../store/currency.store";
 import { calculateWaterCost } from "../utils/water";
 import { useTelemetryStore } from "../store/telemetry.store";
 import { useAlarmStore } from "../store/alarm.store";
@@ -106,7 +107,8 @@ const rangeOptions = [
 export default function Dashboard() {
   const [periodIndex, setPeriodIndex] = useState(0);
   const [consumptionRange, setConsumptionRange] = useState<(typeof consumptionRanges)[number]["id"]>("hour");
-  const [usdToIdr, setUsdToIdr] = useState(16200);
+  const usdToIdr = useCurrencyStore((state) => state.rate);
+  const fetchUsdIdr = useCurrencyStore((state) => state.fetchUsdIdr);
   const [thresholds, setThresholds] = useState<ThresholdItem[]>([]);
   const [ytdChecks, setYtdChecks] = useState({ electricity: true, gas: true, water: true, solar: false, solarFuel: false });
   const [electricityData, setElectricityData] = useState<any>(null);
@@ -233,16 +235,8 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
-    fetch("https://api.exchangerate.host/latest?base=USD&symbols=IDR")
-      .then((res) => res.json())
-      .then((data) => {
-        const rate = data?.rates?.IDR;
-        if (typeof rate === "number") {
-          setUsdToIdr(rate);
-        }
-      })
-      .catch(() => undefined);
-  }, []);
+    void fetchUsdIdr();
+  }, [fetchUsdIdr]);
 
   const wbpRate = useConfigStore((state) => state.wbpRate);
   const lwbpRate = useConfigStore((state) => state.lwbpRate);
@@ -949,7 +943,10 @@ export default function Dashboard() {
               tone="amber"
             />
             <div className="mt-2 text-xs text-[#47729f] dark:text-slate-400">
-              USD/IDR Exchange Rate: {usdToIdr.toLocaleString()}
+              USD/IDR Exchange Rate:{" "}
+              {usdToIdr !== null
+                ? `Rp ${usdToIdr.toLocaleString("id-ID", { maximumFractionDigits: 0 })}`
+                : "—"}
             </div>
           </div>
 
