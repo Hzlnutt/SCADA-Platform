@@ -1300,8 +1300,12 @@ pmHealthRouter.post("/pm-health/crosscheck/:pmId/analyze", ...adminOnly, async (
   try {
     const actor = req.user?.name || req.user?.id || "Admin";
     const forceReanalyze = Boolean(req.body?.forceReanalyze);
+    const imageIds = Array.isArray(req.body?.imageIds)
+      ? req.body.imageIds.map((x: unknown) => String(x || "").trim()).filter(Boolean)
+      : undefined;
     const result = await pmCrosscheckStore.analyzePmImages(pmId, {
       forceReanalyze,
+      imageIds,
       actor,
       nowWib: formatWibNow()
     });

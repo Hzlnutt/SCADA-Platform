@@ -19,8 +19,8 @@ const STATIC_FALLBACK_VISION_MODELS = [
 
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 const MODEL_LIST_TIMEOUT_MS = 10_000;
-const DEFAULT_GENERATE_TIMEOUT_MS = 90_000;
-const MAX_MODEL_ATTEMPTS = 6;
+const DEFAULT_GENERATE_TIMEOUT_MS = 35_000;
+const MAX_MODEL_ATTEMPTS = 4;
 
 const EXCLUDED_MODEL_RE =
   /(embedding|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|gemma|learnlm|nano|bisect|customtools)/i;
@@ -313,6 +313,31 @@ function extractTextFromGeminiResult(result: any): string {
 }
 
 /**
+ * Builds model-appropriate low-latency thinkingConfig for structured OCR tasks so Gemini 2.5/3.x
+ * reasoning models do not spend 40-90s in hidden thinking tokens before returning JSON.
+ */
+function buildEffectiveGenerationConfig(
+  model: string,
+  baseCfg?: Record<string, any>,
+  fastOcr?: boolean
+): Record<string, any> | undefined {
+  if (!baseCfg && !fastOcr) return undefined;
+  const cfg: Record<string, any> = { ...(baseCfg || {}) };
+  if (fastOcr && !cfg.thinkingConfig) {
+    const id = model.toLowerCase();
+    const verMatch = id.match(/^gemini-(\d+)(?:\.(\d+))?/);
+    const major = verMatch ? Number(verMatch[1]) : 0;
+    const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+    if (major >= 3 || id === "gemini-flash-latest" || id === "gemini-flash-lite-latest") {
+      cfg.thinkingConfig = { thinkingLevel: "minimal" };
+    } else if (major === 2 && minor >= 5) {
+      cfg.thinkingConfig = { thinkingBudget: 0 };
+    }
+  }
+  return Object.keys(cfg).length > 0 ? cfg : undefined;
+}
+
+/**
  * Calls Gemini `generateContent` with automatic live model discovery & resilient multi-model
  * fallback across HTTP 404 (deprecated/retired model), 429 (per-model quota), and 503.
  */
@@ -321,6 +346,7 @@ export async function callGeminiGenerateContent(params: {
   contents: any[];
   generationConfig?: Record<string, any>;
   timeoutMs?: number;
+  fastOcr?: boolean;
   logPrefix?: string;
 }): Promise<{ text: string; model: string; raw: any }> {
   const apiKey = params.apiKey.trim();
@@ -362,18 +388,20 @@ export async function callGeminiGenerateContent(params: {
       );
     };
 
+    const effectiveGenCfg = buildEffectiveGenerationConfig(model, params.generationConfig, params.fastOcr);
+
     let response: Response;
     try {
-      response = await runRequest(params.generationConfig);
+      response = await runRequest(effectiveGenCfg);
     } catch (netErr: any) {
-      const msg = netErr?.name === "AbortError" ? "Timeout menghubungi Gemini API" : netErr?.message || String(netErr);
+      const msg = netErr?.name === "AbortError" ? `Timeout (> ${Math.round(timeoutMs / 1000)} dtk) menghubungi Gemini API` : netErr?.message || String(netErr);
       logger.warn({ model, err: msg }, `${logPrefix} Gemini network/timeout error`);
       attemptErrors.push({ model, status: 0, message: msg });
       continue;
     }
 
-    // If a specific model rejects responseMimeType JSON mode with 400, retry same model once without responseMimeType
-    if (!response.ok && response.status === 400 && params.generationConfig?.responseMimeType) {
+    // If a specific model rejects thinkingConfig or responseMimeType with 400, strip unsupported fields and retry same model once
+    if (!response.ok && response.status === 400 && (effectiveGenCfg?.thinkingConfig || effectiveGenCfg?.responseMimeType)) {
       const errText = await response.text();
       const { message, reason } = extractGoogleErrorDetail(errText, response.statusText);
       if (isApiKeyAuthError(response.status, message, reason)) {
@@ -382,18 +410,20 @@ export async function callGeminiGenerateContent(params: {
           response.status
         );
       }
-      if (/responseMimeType|JSON mode|mime type/i.test(message)) {
-        const strippedCfg = { ...params.generationConfig };
-        delete strippedCfg.responseMimeType;
-        logger.info({ model }, `${logPrefix} Retrying model without responseMimeType`);
+      const isThinkingErr = /thinkingConfig|thinkingLevel|thinkingBudget|thinking/i.test(message);
+      const isMimeErr = /responseMimeType|JSON mode|mime type/i.test(message);
+      if (isThinkingErr || isMimeErr) {
+        const strippedCfg = { ...(effectiveGenCfg || {}) };
+        if (isThinkingErr) delete strippedCfg.thinkingConfig;
+        if (isMimeErr) delete strippedCfg.responseMimeType;
+        logger.info({ model, isThinkingErr, isMimeErr }, `${logPrefix} Retrying model with relaxed generationConfig`);
         try {
-          response = await runRequest(strippedCfg);
+          response = await runRequest(Object.keys(strippedCfg).length > 0 ? strippedCfg : undefined);
         } catch (retryErr: any) {
           attemptErrors.push({ model, status: 0, message: retryErr?.message || String(retryErr) });
           continue;
         }
       } else {
-        // Re-wrap error handling below using already-read errText
         logger.warn({ model, status: response.status, message }, `${logPrefix} Gemini API 400`);
         attemptErrors.push({ model, status: response.status, message });
         if (/not found|not supported|deprecated|retired|invalid model/i.test(message)) {

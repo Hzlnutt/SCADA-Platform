@@ -214,9 +214,25 @@ function parseApiError(err: unknown): string {
     if (typeof parsed?.error === "string" && parsed.error.trim()) return parsed.error.trim();
     if (typeof parsed?.message === "string" && parsed.message.trim()) return parsed.message.trim();
   } catch {
-    // plain text
+    // plain text or HTML gateway page
   }
-  return raw;
+  const trimmed = raw.trim();
+  if (/^<!doctype\s+html|^<html\b/i.test(trimmed)) {
+    if (/504\b|Gateway Time-?out/i.test(trimmed)) {
+      return "Gateway Timeout (504): Server AI terlalu lama merespons. Sistem sekarang memproses foto satu per satu — klik Analisis lagi untuk melanjutkan foto yang tersisa.";
+    }
+    if (/502\b|Bad Gateway/i.test(trimmed)) {
+      return "Bad Gateway (502): Backend sedang restart atau sementara tidak dapat dijangkau. Coba ulangi beberapa detik lagi.";
+    }
+    if (/503\b|Service Unavailable/i.test(trimmed)) {
+      return "Service Unavailable (503): Server sementara sibuk. Silakan coba lagi sebentar.";
+    }
+    if (/413\b|Entity Too Large/i.test(trimmed)) {
+      return "Ukuran file gambar terlalu besar untuk gateway (413). Kompres atau unggah satu per satu.";
+    }
+    return "Terjadi gangguan gateway server saat menghubungi AI. Silakan coba ulangi.";
+  }
+  return trimmed;
 }
 
 /**
@@ -564,6 +580,7 @@ export function PmCrosscheckPanel({
   const [isDragging, setIsDragging] = useState(false);
   const [uploadingProgress, setUploadingProgress] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeProgress, setAnalyzeProgress] = useState<string | null>(null);
   const [capturingLive, setCapturingLive] = useState(false);
   const [showHistoricalPicker, setShowHistoricalPicker] = useState(false);
   const [historicalTimeInput, setHistoricalTimeInput] = useState(() => {
@@ -776,33 +793,70 @@ export function PmCrosscheckPanel({
       setError("Unggah minimal 1 gambar terlebih dahulu sebelum menjalankan analisis otomatis.");
       return;
     }
+
+    const targets = forceReanalyze
+      ? record.images
+      : record.images.filter((img) => !img.analyzedAt);
+
+    if (targets.length === 0) {
+      setNotice('Semua gambar sudah teranalisis sebelumnya. Gunakan "Analisis Ulang Semua" jika ingin membaca ulang.');
+      return;
+    }
+
     setAnalyzing(true);
     setError(null);
     setNotice(null);
+
+    let completedCount = 0;
+    let lastModel = aiConfig?.model || "Gemini Vision";
+    const failedNotes: string[] = [];
+
     try {
-      const json = await postJson<{
-        ok: boolean;
-        analyzedImageCount: number;
-        record: PmCrosscheckRecord;
-        report: PmCrosscheckReport;
-      }>(`/pm-health/crosscheck/${encodeURIComponent(activePmId)}/analyze`, {
-        forceReanalyze
-      });
-      setRecord(json.record);
-      setReport(json.report);
-      if (json.record?.aiModel) {
-        setAiConfig((prev) => (prev ? { ...prev, model: json.record.aiModel || prev.model } : prev));
+      // Analyze 1 image per fast HTTP request to prevent Nginx 504 timeouts & stream live incremental progress
+      for (let i = 0; i < targets.length; i++) {
+        const targetImg = targets[i];
+        setAnalyzeProgress(`${i + 1}/${targets.length}`);
+        try {
+          const json = await postJson<{
+            ok: boolean;
+            analyzedImageCount: number;
+            record: PmCrosscheckRecord;
+            report: PmCrosscheckReport;
+          }>(`/pm-health/crosscheck/${encodeURIComponent(activePmId)}/analyze`, {
+            forceReanalyze,
+            imageIds: [targetImg.id]
+          });
+          setRecord(json.record);
+          setReport(json.report);
+          if (json.record?.aiModel) {
+            lastModel = json.record.aiModel;
+            setAiConfig((prev) => (prev ? { ...prev, model: json.record.aiModel || prev.model } : prev));
+          }
+          onSummaryUpdated(activePmId, buildSummaryFromRecordReport(json.record, json.report));
+          completedCount += json.analyzedImageCount || 1;
+        } catch (imgErr) {
+          const msg = parseApiError(imgErr);
+          failedNotes.push(`Foto ${i + 1} (${targetImg.caption || targetImg.fileName}): ${msg}`);
+          // Stop immediately on invalid API key or hard quota exhaustion instead of failing every remaining photo
+          if (/API Key tidak valid|GEMINI_API_KEY|kuota|429/i.test(msg)) {
+            break;
+          }
+        }
       }
-      onSummaryUpdated(activePmId, buildSummaryFromRecordReport(json.record, json.report));
-      setNotice(
-        json.analyzedImageCount > 0
-          ? `Selesai! ${json.analyzedImageCount} gambar berhasil dibaca AI (${json.record?.aiModel || "Gemini Vision"}) & digabungkan ke tabel crosscheck ${activePmId}.`
-          : `Semua gambar sudah teranalisis sebelumnya. Gunakan "Analisis Ulang Semua" jika ingin membaca ulang.`
-      );
-    } catch (err) {
-      setError(parseApiError(err));
+
+      if (failedNotes.length === 0) {
+        setNotice(
+          `Selesai! ${completedCount} gambar berhasil dibaca AI (${lastModel}) & digabungkan ke tabel crosscheck ${activePmId}.`
+        );
+      } else if (completedCount > 0) {
+        setNotice(`${completedCount} dari ${targets.length} gambar berhasil dibaca AI (${lastModel}) dan tersimpan.`);
+        setError(failedNotes.join(" | "));
+      } else {
+        setError(failedNotes[0] || "Gagal menganalisis gambar crosscheck.");
+      }
     } finally {
       setAnalyzing(false);
+      setAnalyzeProgress(null);
     }
   };
 
@@ -1373,7 +1427,7 @@ export function PmCrosscheckPanel({
                   </svg>
                   {analyzing ? (
                     <span className="inline-flex items-center">
-                      Menganalisis AI
+                      Menganalisis AI{analyzeProgress ? ` (${analyzeProgress})` : ""}
                       <WaveDotsInline />
                     </span>
                   ) : unanalyzedCount > 0 ? (

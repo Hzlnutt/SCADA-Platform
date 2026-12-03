@@ -40,7 +40,7 @@ const IMAGES_ROOT_DIR = path.join(DATA_DIR, "crosscheck-images");
 const MONGO_RECORDS_COLLECTION = "pm_crosscheck_records";
 const MONGO_IMAGES_COLLECTION = "pm_crosscheck_images";
 const MONGO_AI_CONFIG_KEY = "pm_crosscheck_ai";
-const GEMINI_BATCH_SIZE = 5;
+const GEMINI_BATCH_SIZE = 2;
 
 function getSafeMongoDb() {
   try {
@@ -1128,6 +1128,8 @@ Kembalikan HANYA objek JSON valid dengan skema berikut:
       temperature: 0.1,
       responseMimeType: "application/json"
     },
+    timeoutMs: 35_000,
+    fastOcr: true,
     logPrefix: "[PM-Crosscheck]"
   });
 
@@ -1650,19 +1652,26 @@ class PmCrosscheckLocalStore {
   }
 
   /**
-   * Analyzes all uploaded images (or only newly unanalyzed images unless forceReanalyze=true)
-   * using Gemini 2.5 Flash Vision in chunks of GEMINI_BATCH_SIZE, merges multi-image results,
-   * and returns the updated record + full 3-way comparison report.
+   * Analyzes uploaded images (all, only unanalyzed, or a targeted subset via `imageIds` for fast
+   * per-image progress without hitting Nginx proxy timeouts), merges multi-image results, persists
+   * incrementally after every chunk, and returns the updated record + full 3-way comparison report.
    */
   public async analyzePmImages(
     pmId: string,
-    options: { forceReanalyze?: boolean; actor: string; nowWib: string }
+    options: { forceReanalyze?: boolean; imageIds?: string[]; actor: string; nowWib: string }
   ): Promise<{ record: PmCrosscheckRecord; report: PmCrosscheckReport; analyzedImageCount: number }> {
     await this.ensureHydratedFromMongo();
     const key = sanitizePmId(pmId);
     const rec = this.records.get(key) ?? createEmptyRecord(key);
 
-    const targets = options.forceReanalyze
+    const requestedIdSet =
+      Array.isArray(options.imageIds) && options.imageIds.length > 0
+        ? new Set(options.imageIds.map((id) => String(id || "").trim()).filter(Boolean))
+        : null;
+
+    const targets = requestedIdSet
+      ? rec.images.filter((img) => requestedIdSet.has(img.id) && (options.forceReanalyze || !img.analyzedAt))
+      : options.forceReanalyze
       ? rec.images
       : rec.images.filter((img) => !img.analyzedAt);
 
@@ -1764,17 +1773,18 @@ class PmCrosscheckLocalStore {
         img.extractedCount = Object.keys(extracted).length;
         img.analyzedAt = options.nowWib;
       }
-    }
 
-    rec.lastAnalyzedAt = options.nowWib;
-    rec.lastAnalyzedBy = options.actor || "Admin";
-    rec.aiModel = activeModelUsed || rec.aiModel || "gemini-flash-latest";
-    if (summaries.length > 0) {
-      rec.aiSummary = summaries.join(" ");
+      // Persist incrementally after each chunk so completed images are never lost on partial failures
+      rec.lastAnalyzedAt = options.nowWib;
+      rec.lastAnalyzedBy = options.actor || "Admin";
+      rec.aiModel = activeModelUsed || rec.aiModel || "gemini-flash-latest";
+      if (summaries.length > 0) {
+        rec.aiSummary = summaries[summaries.length - 1];
+      }
+      rec.updatedAt = options.nowWib;
+      this.records.set(key, rec);
+      this.persist(key);
     }
-    rec.updatedAt = options.nowWib;
-    this.records.set(key, rec);
-    this.persist(key);
 
     const report = computeCrosscheckReport(rec);
     return {
