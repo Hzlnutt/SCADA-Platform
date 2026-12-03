@@ -642,7 +642,7 @@ export default function Warehouse7TrendAnalysis() {
       };
     }
 
-    const effectiveHours = totalHours > 0 ? totalHours : 0;
+    const effectiveHours = totalHours > 0 ? Math.min(24, totalHours) : 0;
     return {
       hasData: true,
       compliancePct: Number(((withinCount / totalReadings) * 100).toFixed(2)),

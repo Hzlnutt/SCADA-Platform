@@ -1136,7 +1136,8 @@ export async function getWarehouse7Trend(params: {
   } else if (params.filter === "1m") {
     startMs = endMs - 30 * 24 * 3600 * 1000;
   } else {
-    startMs = endMs - 24 * 3600 * 1000;
+    // 23h ago floored to :00:00 through current hour inclusive = exactly 24 hourly buckets (not 25)
+    startMs = endMs - 23 * 3600 * 1000;
   }
 
   const wFrom = getWibDateTime(new Date(startMs));
