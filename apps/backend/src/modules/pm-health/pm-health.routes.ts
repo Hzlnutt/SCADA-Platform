@@ -248,6 +248,8 @@ function formatRecordStampWib(stamp: Date | string | null | undefined): string {
 function hasAnyNumericLiveValue(r: ElectricPmRecord): boolean {
   const vals: Array<number | null | undefined> = [
     r.active_energy,
+    r.kvarh,
+    r.kvah,
     r.active_power_total,
     r.reactive_power_total,
     r.apparent_power_total,
@@ -298,7 +300,9 @@ function mapLiveRecordToFullRow(r: ElectricPmRecord): FullPmTelemetryRow {
     thd_current_a: toOptNum(r.thd_current_a),
     thd_current_b: toOptNum(r.thd_current_b),
     thd_current_c: toOptNum(r.thd_current_c),
-    active_energy: toOptNum(r.active_energy)
+    active_energy: toOptNum(r.active_energy),
+    kvarh: toOptNum(r.kvarh),
+    kvah: toOptNum(r.kvah)
   };
 }
 

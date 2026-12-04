@@ -927,80 +927,39 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
 
     const pmStatus = getStatus();
 
-    const vAb = getVal(["VoltAB"]);
-    const vBc = getVal(["VoltBC"]);
-    const vCa = getVal(["VoltCA"]);
-    let vLl = getVal(["Volt_LL", "VoltLL"]);
-    if (vLl !== null && vLl < 50) {
-      vLl = null; // Sanitize mismapped unbalance register (e.g. PM288)
-    }
-
-    let pTot = getVal(["Active_Power_Total", "Active_Power", "ActivePower", "KW", "kW", "kw", "Power", "Power_Total"]);
-    let qTot = getVal(["Reactive_Power_Total", "Reactive_Power"]);
-    let sTot = getVal(["Apparent_Power_Total", "Apparent_Power"]);
-
-    // Scale Watts to kW if needed
-    if (pTot !== null && Math.abs(pTot) > 10000 && Math.abs(pTot) < 50000000) {
-      pTot = +(pTot / 1000.0).toFixed(3);
-    }
-    if (qTot !== null && Math.abs(qTot) > 10000 && Math.abs(qTot) < 50000000) {
-      qTot = +(qTot / 1000.0).toFixed(3);
-    }
-    if (sTot !== null) {
-      if (sTot > 100000) {
-        sTot = null; // Sanitize float register corruption (e.g. 4.57e18)
-      } else if (sTot > 10000) {
-        sTot = +(sTot / 1000.0).toFixed(3);
-      }
-    }
-
-    let pf = normalizePowerFactor(getVal(["Power_Factor", "PF"]));
-
-    // Ambil nilai energi aktual murni langsung dari endpoint tanpa perubahan/konversi sama sekali
-    const rawAe = getVal(["ActiveEnergy", "Active_Energy", "Total_Active_Energy", "Energy_Active_Total", "KWh", "kWh", "kwh"]);
-    const ae = rawAe !== null && Number.isFinite(rawAe) ? rawAe : null;
-    const rawKvarh = getVal(KVARH_KEY_CANDIDATES, KVARH_KEY_REGEX);
-    const kvarh = rawKvarh !== null && Number.isFinite(rawKvarh) ? rawKvarh : null;
-    const rawKvah = getVal(KVAH_KEY_CANDIDATES, KVAH_KEY_REGEX);
-    const kvah = rawKvah !== null && Number.isFinite(rawKvah) ? rawKvah : null;
-
-    const isOffline = pmStatus === false;
-
+    // Pure raw pass-through: store exact values directly from Ignition endpoint JSON without sanitization, rescaling, or offline overrides
     return {
       t_stamp: ts,
       group_id: groupId,
       pm_id: pmId,
       status: pmStatus,
-      volt_ab: isOffline ? null : vAb,
-      volt_bc: isOffline ? null : vBc,
-      volt_ca: isOffline ? null : vCa,
-      volt_ll: isOffline ? null : vLl,
-      volt_an: isOffline ? null : getVal(["VoltAN", "Volt_AN"]),
-      volt_bn: isOffline ? null : getVal(["VoltBN", "Volt_BN"]),
-      volt_cn: isOffline ? null : getVal(["VoltCN", "Volt_CN"]),
-      volt_ln: isOffline ? null : getVal(["VoltLN", "Volt_LN"]),
-      current_a: isOffline ? null : getVal(["Current_A"]),
-      current_b: isOffline ? null : getVal(["Current_B"]),
-      current_c: isOffline ? null : getVal(["Current_C"]),
-      frequency: isOffline ? null : (() => {
-        const f = getVal(["Frequency"]);
-        return (f !== null && f >= 40 && f <= 65) ? f : null;
-      })(),
-      active_power_total: isOffline ? 0 : pTot,
-      reactive_power_total: isOffline ? 0 : qTot,
-      apparent_power_total: isOffline ? 0 : sTot,
-      power_factor: isOffline ? null : pf,
-      voltage_unbalance: isOffline ? null : getVal(["Volatage_Unbalance", "Voltage_Unbalance"]),
-      current_unbalance: isOffline ? null : getVal(["Current_Umbalance", "Current_Unbalance"]),
-      thd_volt_a: isOffline ? null : getVal(["THD_Volt_A"]),
-      thd_volt_b: isOffline ? null : getVal(["THD_Volt_B"]),
-      thd_volt_c: isOffline ? null : getVal(["THD_Volt_C"]),
-      thd_current_a: isOffline ? null : getVal(["THD_Current_A"]),
-      thd_current_b: isOffline ? null : getVal(["THD_Current_B"]),
-      thd_current_c: isOffline ? null : getVal(["THD_Current_C"]),
-      active_energy: ae,
-      kvarh,
-      kvah
+      volt_ab: getVal(["VoltAB", "Volt_AB"]),
+      volt_bc: getVal(["VoltBC", "Volt_BC"]),
+      volt_ca: getVal(["VoltCA", "Volt_CA"]),
+      volt_ll: getVal(["Volt_LL", "VoltLL"]),
+      volt_an: getVal(["VoltAN", "Volt_AN"]),
+      volt_bn: getVal(["VoltBN", "Volt_BN"]),
+      volt_cn: getVal(["VoltCN", "Volt_CN"]),
+      volt_ln: getVal(["VoltLN", "Volt_LN"]),
+      current_a: getVal(["Current_A", "CurrentA"]),
+      current_b: getVal(["Current_B", "CurrentB"]),
+      current_c: getVal(["Current_C", "CurrentC"]),
+      frequency: getVal(["Frequency", "Freq"]),
+      active_power_total: getVal(["Active_Power_Total", "Active_Power", "ActivePower", "KW", "kW", "kw", "Power", "Power_Total"]),
+      reactive_power_total: getVal(["Reactive_Power_Total", "Reactive_Power"]),
+      apparent_power_total: getVal(["Apparent_Power_Total", "Apparent_Power"]),
+      power_factor: getVal(["Power_Factor", "PF"]),
+      voltage_unbalance: getVal(["Volatage_Unbalance", "Voltage_Unbalance"]),
+      current_unbalance: getVal(["Current_Umbalance", "Current_Unbalance"]),
+      thd_volt_a: getVal(["THD_Volt_A"]),
+      thd_volt_b: getVal(["THD_Volt_B"]),
+      thd_volt_c: getVal(["THD_Volt_C"]),
+      thd_current_a: getVal(["THD_Current_A"]),
+      thd_current_b: getVal(["THD_Current_B"]),
+      thd_current_c: getVal(["THD_Current_C"]),
+      active_energy: getVal(["ActiveEnergy", "Active_Energy", "Total_Active_Energy", "Energy_Active_Total", "KWh", "kWh", "kwh"]),
+      kvarh: getVal(KVARH_KEY_CANDIDATES, KVARH_KEY_REGEX),
+      kvah: getVal(KVAH_KEY_CANDIDATES, KVAH_KEY_REGEX)
     };
   };
 
@@ -2738,7 +2697,9 @@ export const startIncomingElectricityPolling = () => {
       thd_current_a: plnParsed.thd_current_a,
       thd_current_b: plnParsed.thd_current_b,
       thd_current_c: plnParsed.thd_current_c,
-      active_energy: plnParsed.active_energy
+      active_energy: plnParsed.active_energy,
+      kvarh: plnParsed.kvarh ?? null,
+      kvah: plnParsed.kvah ?? null
     };
 
     // 2. Process WF1
@@ -2786,7 +2747,9 @@ export const startIncomingElectricityPolling = () => {
       thd_current_a: wf1Parsed.thd_current_a,
       thd_current_b: wf1Parsed.thd_current_b,
       thd_current_c: wf1Parsed.thd_current_c,
-      active_energy: wf1Parsed.active_energy
+      active_energy: wf1Parsed.active_energy,
+      kvarh: wf1Parsed.kvarh ?? null,
+      kvah: wf1Parsed.kvah ?? null
     };
 
     // 3. Process WF2
@@ -2834,7 +2797,9 @@ export const startIncomingElectricityPolling = () => {
       thd_current_a: wf2Parsed.thd_current_a,
       thd_current_b: wf2Parsed.thd_current_b,
       thd_current_c: wf2Parsed.thd_current_c,
-      active_energy: wf2Parsed.active_energy
+      active_energy: wf2Parsed.active_energy,
+      kvarh: wf2Parsed.kvarh ?? null,
+      kvah: wf2Parsed.kvah ?? null
     };
 
     // 4. Process PLTS (Solar POI 1 & POI 2)
@@ -3745,18 +3710,9 @@ export const runElectricityRollupAndCleanup = async () => {
             AVG(thd_current_a) as thd_current_a,
             AVG(thd_current_b) as thd_current_b,
             AVG(thd_current_c) as thd_current_c,
-            COALESCE(
-              (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1],
-              MIN(active_energy)
-            ) as active_energy,
-            COALESCE(
-              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1],
-              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1]
-            ) as kvarh,
-            COALESCE(
-              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1],
-              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1]
-            ) as kvah
+            (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL))[1] as active_energy,
+            (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1] as kvarh,
+            (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1] as kvah
           FROM electric_pm_telemetry_minute
           WHERE t_stamp >= $1 AND t_stamp < $1::timestamp + INTERVAL '1 hour'
             AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)

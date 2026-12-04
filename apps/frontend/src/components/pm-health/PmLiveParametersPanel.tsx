@@ -17,38 +17,88 @@ interface ParamRowDef {
   unit: string;
   digits?: number;
   highlight?: boolean;
+  isStatus?: boolean;
+  statusBool?: boolean | null;
 }
 
-function formatVolt(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  return fmtNumber(val, Math.abs(val) < 100 ? 2 : 1);
+function isAnomalousMagnitude(val: number): boolean {
+  const abs = Math.abs(val);
+  return (abs > 0 && abs < 0.0001) || abs >= 1e12;
 }
 
-function ParamRow({ row, isVolt = false }: { row: ParamRowDef; isVolt?: boolean }) {
-  const formatted = isVolt ? formatVolt(row.value) : fmtNumber(row.value, row.digits ?? 2);
+function formatRawLiveNumber(val: number | null | undefined, digits = 2): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "null";
+  if (isAnomalousMagnitude(val)) {
+    return val.toExponential(2);
+  }
+  return fmtNumber(val, digits);
+}
+
+function ParamRow({ row, hasLiveItem }: { row: ParamRowDef; hasLiveItem: boolean }) {
+  if (row.isStatus) {
+    const st = row.statusBool;
+    const hasVal = st !== null && st !== undefined;
+    return (
+      <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100/80 dark:border-slate-800/70 last:border-b-0">
+        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+          {row.label}
+        </span>
+        {!hasLiveItem ? (
+          <span className="font-mono text-xs text-slate-300 dark:text-slate-600">—</span>
+        ) : !hasVal ? (
+          <span className="px-1.5 py-0.2 rounded bg-rose-500/15 border border-rose-500/35 font-mono text-[10px] font-extrabold text-rose-700 dark:text-rose-300">
+            null
+          </span>
+        ) : (
+          <span
+            className={`font-mono tabular-nums text-xs font-extrabold whitespace-nowrap ${
+              st ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+            }`}
+          >
+            {st ? "1 (Online)" : "0 (Offline)"}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   const hasValue = row.value !== null && row.value !== undefined && Number.isFinite(row.value);
+  const anomalous = hasValue && isAnomalousMagnitude(row.value as number);
+  const formatted = hasValue ? formatRawLiveNumber(row.value, row.digits ?? 2) : "—";
 
   return (
     <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100/80 dark:border-slate-800/70 last:border-b-0">
       <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
         {row.label}
       </span>
-      <span
-        className={`font-mono tabular-nums text-xs whitespace-nowrap ${
-          !hasValue
-            ? "text-slate-300 dark:text-slate-600"
-            : row.highlight
-            ? "font-extrabold text-sky-700 dark:text-sky-300"
-            : "font-bold text-slate-800 dark:text-slate-100"
-        }`}
-      >
-        {formatted}
-        {hasValue && row.unit ? (
-          <span className="ml-1 text-[10px] font-semibold text-slate-400 dark:text-slate-500">
-            {row.unit}
-          </span>
-        ) : null}
-      </span>
+      {!hasLiveItem ? (
+        <span className="font-mono text-xs text-slate-300 dark:text-slate-600">—</span>
+      ) : !hasValue ? (
+        <span
+          title="Nilai dari endpoint Ignition saat ini adalah null / belum tersedia"
+          className="px-1.5 py-0.2 rounded bg-rose-500/15 border border-rose-500/35 font-mono text-[10px] font-extrabold text-rose-700 dark:text-rose-300"
+        >
+          null
+        </span>
+      ) : (
+        <span
+          title={`Nilai mentah aktual endpoint: ${String(row.value)}`}
+          className={`font-mono tabular-nums text-xs whitespace-nowrap ${
+            anomalous
+              ? "font-extrabold text-rose-600 dark:text-rose-400"
+              : row.highlight
+              ? "font-extrabold text-sky-700 dark:text-sky-300"
+              : "font-bold text-slate-800 dark:text-slate-100"
+          }`}
+        >
+          {formatted}
+          {row.unit ? (
+            <span className="ml-1 text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+              {row.unit}
+            </span>
+          ) : null}
+        </span>
+      )}
     </div>
   );
 }
@@ -62,9 +112,12 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
   compact = false
 }: PmLiveParametersPanelProps) {
   const sMeta = simpleStatusMeta(status);
+  const hasLiveItem = Boolean(liveItem);
 
   const energyPowerRows: ParamRowDef[] = [
     { label: "Active Energy", value: liveItem?.active_energy, unit: "kWh", digits: 2, highlight: true },
+    { label: "Reactive Energy", value: liveItem?.kvarh, unit: "kVARh", digits: 2 },
+    { label: "Apparent Energy", value: liveItem?.kvah, unit: "kVAh", digits: 2 },
     { label: "Active Power", value: liveItem?.active_power_total, unit: "kW", digits: 2, highlight: true },
     { label: "Reactive Power", value: liveItem?.reactive_power_total, unit: "kVAR", digits: 2 },
     { label: "Apparent Power", value: liveItem?.apparent_power_total, unit: "kVA", digits: 2 },
@@ -72,17 +125,18 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
   ];
 
   const voltageRows: ParamRowDef[] = [
-    { label: "Vab (R–S)", value: liveItem?.volt_ab, unit: "V" },
-    { label: "Vbc (S–T)", value: liveItem?.volt_bc, unit: "V" },
-    { label: "Vca (T–R)", value: liveItem?.volt_ca, unit: "V" },
-    { label: "Volt L–L Avg", value: liveItem?.volt_ll, unit: "V", highlight: true },
-    { label: "Van (R–N)", value: liveItem?.volt_an, unit: "V" },
-    { label: "Vbn (S–N)", value: liveItem?.volt_bn, unit: "V" },
-    { label: "Vcn (T–N)", value: liveItem?.volt_cn, unit: "V" },
-    { label: "Volt L–N Avg", value: liveItem?.volt_ln, unit: "V" }
+    { label: "Vab (R–S)", value: liveItem?.volt_ab, unit: "V", digits: 2 },
+    { label: "Vbc (S–T)", value: liveItem?.volt_bc, unit: "V", digits: 2 },
+    { label: "Vca (T–R)", value: liveItem?.volt_ca, unit: "V", digits: 2 },
+    { label: "Volt L–L Avg", value: liveItem?.volt_ll, unit: "V", digits: 2, highlight: true },
+    { label: "Van (R–N)", value: liveItem?.volt_an, unit: "V", digits: 2 },
+    { label: "Vbn (S–N)", value: liveItem?.volt_bn, unit: "V", digits: 2 },
+    { label: "Vcn (T–N)", value: liveItem?.volt_cn, unit: "V", digits: 2 },
+    { label: "Volt L–N Avg", value: liveItem?.volt_ln, unit: "V", digits: 2 }
   ];
 
   const currentFreqRows: ParamRowDef[] = [
+    { label: "Status PM", value: liveItem?.status === null || liveItem?.status === undefined ? null : liveItem.status ? 1 : 0, unit: "", isStatus: true, statusBool: liveItem?.status ?? null },
     { label: "Arus Fasa R (Ia)", value: liveItem?.current_a, unit: "A", digits: 2 },
     { label: "Arus Fasa S (Ib)", value: liveItem?.current_b, unit: "A", digits: 2 },
     { label: "Arus Fasa T (Ic)", value: liveItem?.current_c, unit: "A", digits: 2 },
@@ -106,9 +160,13 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
     ...currentFreqRows,
     ...qualityRows
   ];
-  const activeParamCount = allValues.filter(
-    (r) => r.value !== null && r.value !== undefined && Number.isFinite(r.value)
+  const totalParams = allValues.length; // 28
+  const activeParamCount = allValues.filter((r) =>
+    r.isStatus
+      ? r.statusBool !== null && r.statusBool !== undefined
+      : r.value !== null && r.value !== undefined && Number.isFinite(r.value)
   ).length;
+  const nullParamCount = hasLiveItem ? totalParams - activeParamCount : 0;
 
   return (
     <div
@@ -146,21 +204,26 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
               }`}
             />
             <span>
-              {liveSource === "live_endpoint" ? "Live 1 Detik" : "Snapshot DB"}
+              {liveSource === "live_endpoint" ? "Live 1 Detik (Raw)" : "Snapshot DB"}
             </span>
             {liveItem?.t_stamp && (
               <span className="text-slate-400">• {liveItem.t_stamp.slice(11)} WIB</span>
             )}
           </span>
-          <span className="font-mono text-[10px] font-semibold text-slate-400">
-            {activeParamCount}/25 param aktif
+          <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+            {activeParamCount}/{totalParams} param aktif
           </span>
+          {nullParamCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 font-mono text-[10px] font-extrabold text-rose-700 dark:text-rose-300">
+              {nullParamCount} null
+            </span>
+          )}
         </div>
       </div>
 
-      {/* 4-Group Responsive Parameter Grid (25 Endpoint Parameters) */}
+      {/* 4-Group Responsive Parameter Grid (All 28 Raw Endpoint Parameters) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        {/* Group 1: Energi & Daya */}
+        {/* Group 1: Energi & Daya (7) */}
         <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-3 shadow-xs">
           <div className="flex items-center justify-between gap-2 pb-2 mb-1.5 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
@@ -169,16 +232,16 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
                 Energi &amp; Daya
               </span>
             </div>
-            <span className="font-mono text-[10px] text-slate-400">5</span>
+            <span className="font-mono text-[10px] text-slate-400">{energyPowerRows.length}</span>
           </div>
           <div>
             {energyPowerRows.map((row) => (
-              <ParamRow key={row.label} row={row} />
+              <ParamRow key={row.label} row={row} hasLiveItem={hasLiveItem} />
             ))}
           </div>
         </div>
 
-        {/* Group 2: Tegangan */}
+        {/* Group 2: Tegangan (8) */}
         <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-3 shadow-xs">
           <div className="flex items-center justify-between gap-2 pb-2 mb-1.5 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
@@ -187,29 +250,29 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
                 Tegangan
               </span>
             </div>
-            <span className="font-mono text-[10px] text-slate-400">8</span>
+            <span className="font-mono text-[10px] text-slate-400">{voltageRows.length}</span>
           </div>
           <div>
             {voltageRows.map((row) => (
-              <ParamRow key={row.label} row={row} isVolt />
+              <ParamRow key={row.label} row={row} hasLiveItem={hasLiveItem} />
             ))}
           </div>
         </div>
 
-        {/* Group 3: Arus & Frekuensi */}
+        {/* Group 3: Status, Arus & Frekuensi (5) */}
         <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-3 shadow-xs">
           <div className="flex items-center justify-between gap-2 pb-2 mb-1.5 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-teal-500" />
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                Arus &amp; Frekuensi
+                Status, Arus &amp; Freq
               </span>
             </div>
-            <span className="font-mono text-[10px] text-slate-400">4</span>
+            <span className="font-mono text-[10px] text-slate-400">{currentFreqRows.length}</span>
           </div>
           <div>
             {currentFreqRows.map((row) => (
-              <ParamRow key={row.label} row={row} />
+              <ParamRow key={row.label} row={row} hasLiveItem={hasLiveItem} />
             ))}
           </div>
           <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px] text-slate-400">
@@ -234,7 +297,7 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
           </div>
         </div>
 
-        {/* Group 4: Power Quality & Harmonik */}
+        {/* Group 4: Power Quality & Harmonik (8) */}
         <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-3 shadow-xs">
           <div className="flex items-center justify-between gap-2 pb-2 mb-1.5 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
@@ -243,11 +306,11 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
                 Power Quality
               </span>
             </div>
-            <span className="font-mono text-[10px] text-slate-400">8</span>
+            <span className="font-mono text-[10px] text-slate-400">{qualityRows.length}</span>
           </div>
           <div>
             {qualityRows.map((row) => (
-              <ParamRow key={row.label} row={row} />
+              <ParamRow key={row.label} row={row} hasLiveItem={hasLiveItem} />
             ))}
           </div>
         </div>

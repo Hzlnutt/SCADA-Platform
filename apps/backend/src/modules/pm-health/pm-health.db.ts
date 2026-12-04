@@ -523,6 +523,8 @@ export interface FullPmTelemetryRow {
   thd_current_b: number | null;
   thd_current_c: number | null;
   active_energy: number | null;
+  kvarh: number | null;
+  kvah: number | null;
 }
 
 /**
@@ -536,7 +538,7 @@ export async function fetchLatestFullAllPms(): Promise<Record<string, FullPmTele
   for (const table of tables) {
     try {
       const avail = await getAvailableColumns(table);
-      const selectable = FULL_PARAM_COLUMNS.filter((c) => avail.has(c));
+      const selectable = FULL_PARAM_COLUMNS.filter((c) => c !== "status" && avail.has(c));
       if (selectable.length === 0) continue;
 
       const sql = `
@@ -593,7 +595,9 @@ export async function fetchLatestFullAllPms(): Promise<Record<string, FullPmTele
           thd_current_a: toNum(row.thd_current_a),
           thd_current_b: toNum(row.thd_current_b),
           thd_current_c: toNum(row.thd_current_c),
-          active_energy: toNum(row.active_energy)
+          active_energy: toNum(row.active_energy),
+          kvarh: toNum(row.kvarh),
+          kvah: toNum(row.kvah)
         };
       }
       if (Object.keys(result).length > 0) break;

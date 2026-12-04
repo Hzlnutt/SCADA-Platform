@@ -43,6 +43,8 @@ export interface LivePmTelemetryItem {
   thd_current_b: number | null;
   thd_current_c: number | null;
   active_energy: number | null;
+  kvarh: number | null;
+  kvah: number | null;
 }
 
 export interface LiveTelemetryResponse {

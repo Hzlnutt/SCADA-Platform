@@ -101,7 +101,7 @@ export default function PmHealthMonitor() {
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
 
-  // Conflict-free 1-second live endpoint telemetry (all 25 parameters per PM)
+  // Conflict-free 1-second live endpoint telemetry (all 28 raw parameters per PM)
   const [liveTelemetryMap, setLiveTelemetryMap] = useState<Record<string, LivePmTelemetryItem>>({});
   const [liveSource, setLiveSource] = useState<"live_endpoint" | "db_fallback" | null>(null);
   const [liveLastTickWib, setLiveLastTickWib] = useState<string | null>(null);
@@ -409,7 +409,7 @@ export default function PmHealthMonitor() {
     void fetchCrosscheckSummaries();
   }, [isAdmin, fetchChecklist, fetchCrosscheckSummaries]);
 
-  // Stable, conflict-free 1-second sequential poller for ALL 25 live endpoint parameters per PM.
+  // Stable, conflict-free 1-second sequential poller for ALL 28 live endpoint parameters per PM.
   // Uses recursive setTimeout + AbortController + single-flight execution so requests NEVER overlap.
   useEffect(() => {
     if (!isAdmin) return;
@@ -881,7 +881,7 @@ export default function PmHealthMonitor() {
   };
 
   // Merge overview DB summaries with catalog & live 1-second endpoint telemetry so ALL 59 PMs
-  // render immediately with live 25-parameter telemetry even while DB history is loading.
+  // render immediately with live 28-parameter telemetry even while DB history is loading.
   const mergedPms: PmHealthSummary[] = useMemo(() => {
     const byId = new Map<string, PmHealthSummary>();
 
@@ -1286,7 +1286,7 @@ export default function PmHealthMonitor() {
           </div>
           <p className="mt-1.5 text-[11px] text-slate-400">
             {mergedPms.length > 0
-              ? `${pmStatusStats.liveActiveCount}/${pmStatusStats.totalPms} endpoint aktif • 25 parameter/PM`
+              ? `${pmStatusStats.liveActiveCount}/${pmStatusStats.totalPms} endpoint aktif • 28 parameter/PM`
               : "Memuat perangkat Power Meter..."}
           </p>
         </button>
@@ -1785,9 +1785,9 @@ export default function PmHealthMonitor() {
                                     ? "border-sky-500 bg-sky-500/12 text-sky-700 dark:text-sky-300"
                                     : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-400 hover:text-sky-600"
                                 }`}
-                                title="Tampilkan semua 25 parameter live endpoint untuk PM ini"
+                                title="Tampilkan semua 28 parameter live endpoint untuk PM ini"
                               >
-                                <span>25 Param</span>
+                                <span>28 Param</span>
                                 <span className={`inline-block transition-transform ${isExpanded ? "rotate-180" : ""}`}>
                                   ▾
                                 </span>
@@ -1955,7 +1955,7 @@ export default function PmHealthMonitor() {
                                   : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-400"
                               }`}
                             >
-                              {isExpanded ? "Tutup ▴" : "25 Param ▾"}
+                              {isExpanded ? "Tutup ▴" : "28 Param ▾"}
                             </button>
                             <button
                               type="button"
@@ -1983,7 +1983,7 @@ export default function PmHealthMonitor() {
 
           <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>
-              Menampilkan {filteredPms.length} dari {pmStatusStats.totalPms} Power Meter • Klik baris atau <strong>25 Param</strong> untuk melihat seluruh parameter live endpoint
+              Menampilkan {filteredPms.length} dari {pmStatusStats.totalPms} Power Meter • Klik baris atau <strong>28 Param</strong> untuk melihat seluruh parameter live endpoint
             </span>
             <span className="font-mono">
               {liveLastTickWib ? `Update live: ${liveLastTickWib} WIB` : "Menghubungkan live telemetry..."}
@@ -2414,7 +2414,7 @@ export default function PmHealthMonitor() {
         </section>
       )}
 
-      {/* Detail Chart & Live 25-Parameter Modal */}
+      {/* Detail Chart & Live 28-Parameter Modal */}
       <PmHealthDetailModal
         pmId={selectedPmId}
         initialHours={windowHours}

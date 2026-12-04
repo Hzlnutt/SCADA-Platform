@@ -1579,17 +1579,20 @@ export const getElectricityReportHandler = async (
     const normalizeThd = (val: any): number | null => {
       if (val === null || val === undefined || isNaN(Number(val))) return null;
       const num = Number(val);
-      if (num < 0) return 0;
-      if (num > 100) return null; // Sanitize overflow / invalid registers (e.g. PM133 32069)
-      if (isPlnDecimalThd && num > 0 && num < 1.0) {
-        // PM8000 PLN sends THD as decimal ratio (e.g. 0.0244 -> 2.44%); sub-PMs & WF1/WF2 already send %
-        return +(num * 100).toFixed(2);
+      if (isPlnDecimalThd) {
+        if (num < 0) return 0;
+        if (num > 100) return null;
+        if (num > 0 && num < 1.0) {
+          // PM8000 PLN sends THD as decimal ratio (e.g. 0.0244 -> 2.44%)
+          return +(num * 100).toFixed(2);
+        }
       }
+      // For electric_pm tables: pass through raw actual DB value without clamping or filtering
       return +num.toFixed(2);
     };
 
     // 1. Query electric_pm_telemetry / minute with exact timestamp deduplication (no double-counting :00:00)
-    //    and Standar A cumulative energy delta (Meter(H+1:00) - Meter(H:00) for completed hours; last - first for ongoing hour)
+    //    and pure raw actual values (zero sanitization/clamping/interpolation) + Standar A cumulative energy delta
     const isExplicitCubicle = ["pm410", "pm411", "pm412", "incoming cubicle wf1", "incoming cubicle wf2", "incoming cubicle pln"].includes(tag.toLowerCase());
     let queryRows: any[] = [];
     if (!(isExplicitCubicle && (!machine || machine === "all"))) {
@@ -1601,15 +1604,11 @@ export const getElectricityReportHandler = async (
                    current_a, current_b, current_c, current_unbalance,
                    active_power_total, reactive_power_total, apparent_power_total,
                    power_factor, frequency,
-                   CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
-                   CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
-                   CASE WHEN thd_volt_c >= 0 AND thd_volt_c <= 100 THEN thd_volt_c ELSE NULL END AS thd_volt_c,
-                   CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
-                   CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
-                   CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy,
-                   CASE WHEN kvarh > 0 THEN kvarh::numeric ELSE NULL END AS kvarh,
-                   CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
+                   thd_volt_a, thd_volt_b, thd_volt_c,
+                   thd_current_a, thd_current_b, thd_current_c,
+                   active_energy::float AS active_energy,
+                   kvarh::numeric AS kvarh,
+                   kvah::numeric AS kvah
             FROM electric_pm_telemetry
             WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
@@ -1620,15 +1619,11 @@ export const getElectricityReportHandler = async (
                    current_a, current_b, current_c, current_unbalance,
                    active_power_total, reactive_power_total, apparent_power_total,
                    power_factor, frequency,
-                   CASE WHEN thd_volt_a >= 0 AND thd_volt_a <= 100 THEN thd_volt_a ELSE NULL END AS thd_volt_a,
-                   CASE WHEN thd_volt_b >= 0 AND thd_volt_b <= 100 THEN thd_volt_b ELSE NULL END AS thd_volt_b,
-                   CASE WHEN thd_volt_c >= 0 AND thd_volt_c <= 100 THEN thd_volt_c ELSE NULL END AS thd_volt_c,
-                   CASE WHEN thd_current_a >= 0 AND thd_current_a <= 100 THEN thd_current_a ELSE NULL END AS thd_current_a,
-                   CASE WHEN thd_current_b >= 0 AND thd_current_b <= 100 THEN thd_current_b ELSE NULL END AS thd_current_b,
-                   CASE WHEN thd_current_c >= 0 AND thd_current_c <= 100 THEN thd_current_c ELSE NULL END AS thd_current_c,
-                   CASE WHEN active_energy > 0 THEN active_energy::float ELSE NULL END AS active_energy,
-                   CASE WHEN kvarh > 0 THEN kvarh::numeric ELSE NULL END AS kvarh,
-                   CASE WHEN kvah > 0 THEN kvah::numeric ELSE NULL END AS kvah
+                   thd_volt_a, thd_volt_b, thd_volt_c,
+                   thd_current_a, thd_current_b, thd_current_c,
+                   active_energy::float AS active_energy,
+                   kvarh::numeric AS kvarh,
+                   kvah::numeric AS kvah
             FROM electric_pm_telemetry_minute
             WHERE (($1 != '%' AND pm_id ILIKE $1) OR ($1 = '%' AND group_id ILIKE $2))
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
@@ -1646,7 +1641,7 @@ export const getElectricityReportHandler = async (
               AVG(volt_ab) as volt_ab,
               AVG(volt_bc) as volt_bc,
               AVG(volt_ca) as volt_ca,
-              AVG(CASE WHEN volt_ll > 50 THEN volt_ll ELSE NULL END) as volt_ll,
+              AVG(volt_ll) as volt_ll,
               AVG(volt_an) as volt_an,
               AVG(volt_bn) as volt_bn,
               AVG(volt_cn) as volt_cn,
@@ -1661,17 +1656,17 @@ export const getElectricityReportHandler = async (
               AVG(thd_current_a) as thd_current_a,
               AVG(thd_current_b) as thd_current_b,
               AVG(thd_current_c) as thd_current_c,
-              AVG(CASE WHEN active_power_total >= 0 AND active_power_total < 10000 THEN active_power_total ELSE NULL END) as kw,
-              AVG(CASE WHEN reactive_power_total IS NOT NULL AND ABS(reactive_power_total) < 10000 THEN reactive_power_total ELSE NULL END) as kvar,
-              AVG(CASE WHEN apparent_power_total IS NOT NULL AND apparent_power_total >= 0 AND apparent_power_total < 10000 THEN apparent_power_total ELSE NULL END) as kva,
-              AVG(CASE WHEN power_factor IS NOT NULL AND ABS(power_factor) <= 1.0 AND power_factor != 0 THEN ABS(power_factor) ELSE NULL END) as pf,
-              AVG(CASE WHEN frequency >= 40 AND frequency <= 65 THEN frequency ELSE NULL END) as freq,
-              (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as first_e,
-              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL AND active_energy > 0))[1] as last_e,
-              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1] as first_kvarh,
-              (ARRAY_AGG(kvarh ORDER BY t_stamp DESC) FILTER (WHERE kvarh IS NOT NULL AND kvarh > 0))[1] as last_kvarh,
-              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1] as first_kvah,
-              (ARRAY_AGG(kvah ORDER BY t_stamp DESC) FILTER (WHERE kvah IS NOT NULL AND kvah > 0))[1] as last_kvah,
+              AVG(active_power_total) as kw,
+              AVG(reactive_power_total) as kvar,
+              AVG(apparent_power_total) as kva,
+              AVG(power_factor) as pf,
+              AVG(frequency) as freq,
+              (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL))[1] as first_e,
+              (ARRAY_AGG(active_energy ORDER BY t_stamp DESC) FILTER (WHERE active_energy IS NOT NULL))[1] as last_e,
+              (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1] as first_kvarh,
+              (ARRAY_AGG(kvarh ORDER BY t_stamp DESC) FILTER (WHERE kvarh IS NOT NULL))[1] as last_kvarh,
+              (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1] as first_kvah,
+              (ARRAY_AGG(kvah ORDER BY t_stamp DESC) FILTER (WHERE kvah IS NOT NULL))[1] as last_kvah,
               MIN(t_stamp) as h_min_ts,
               MAX(t_stamp) as h_max_ts
             FROM raw_pm
@@ -1702,51 +1697,28 @@ export const getElectricityReportHandler = async (
               thd_current_a, thd_current_b, thd_current_c,
               kw, kvar, kva, pf, freq,
               CASE
-                WHEN first_e IS NOT NULL AND next_first_e IS NOT NULL
-                     AND next_bucket = h_bucket + INTERVAL '1 hour'
-                     AND (next_first_e - first_e) >= 0 AND (next_first_e - first_e) < 50000
+                WHEN first_e IS NULL THEN NULL
+                WHEN next_first_e IS NOT NULL AND next_bucket = h_bucket + INTERVAL '1 hour'
                   THEN (next_first_e - first_e)
-                WHEN first_e IS NOT NULL AND next_first_e IS NOT NULL
-                     AND next_bucket > h_bucket + INTERVAL '1 hour'
-                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
-                     AND (next_first_e - first_e) >= 0 AND (next_first_e - first_e) < 50000
-                  THEN (next_first_e - first_e) / GREATEST(1, EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)
-                WHEN first_e IS NOT NULL AND last_e IS NOT NULL
-                     AND (last_e - first_e) >= 0 AND (last_e - first_e) < 50000
+                WHEN last_e IS NOT NULL
                   THEN (last_e - first_e)
-                ELSE 0
+                ELSE NULL
               END as h_kwh,
               CASE
                 WHEN first_kvarh IS NULL THEN NULL
-                WHEN next_first_kvarh IS NOT NULL
-                     AND next_bucket = h_bucket + INTERVAL '1 hour'
-                     AND (next_first_kvarh - first_kvarh) >= 0 AND (next_first_kvarh - first_kvarh) < 50000
+                WHEN next_first_kvarh IS NOT NULL AND next_bucket = h_bucket + INTERVAL '1 hour'
                   THEN (next_first_kvarh - first_kvarh)
-                WHEN next_first_kvarh IS NOT NULL
-                     AND next_bucket > h_bucket + INTERVAL '1 hour'
-                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
-                     AND (next_first_kvarh - first_kvarh) >= 0 AND (next_first_kvarh - first_kvarh) < 50000
-                  THEN (next_first_kvarh - first_kvarh) / GREATEST(1.0::numeric, (EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)::numeric)
                 WHEN last_kvarh IS NOT NULL
-                     AND (last_kvarh - first_kvarh) >= 0 AND (last_kvarh - first_kvarh) < 50000
                   THEN (last_kvarh - first_kvarh)
-                ELSE 0::numeric
+                ELSE NULL
               END as h_kvarh,
               CASE
                 WHEN first_kvah IS NULL THEN NULL
-                WHEN next_first_kvah IS NOT NULL
-                     AND next_bucket = h_bucket + INTERVAL '1 hour'
-                     AND (next_first_kvah - first_kvah) >= 0 AND (next_first_kvah - first_kvah) < 50000
+                WHEN next_first_kvah IS NOT NULL AND next_bucket = h_bucket + INTERVAL '1 hour'
                   THEN (next_first_kvah - first_kvah)
-                WHEN next_first_kvah IS NOT NULL
-                     AND next_bucket > h_bucket + INTERVAL '1 hour'
-                     AND next_bucket <= h_bucket + INTERVAL '6 hours'
-                     AND (next_first_kvah - first_kvah) >= 0 AND (next_first_kvah - first_kvah) < 50000
-                  THEN (next_first_kvah - first_kvah) / GREATEST(1.0::numeric, (EXTRACT(EPOCH FROM (next_bucket - h_bucket)) / 3600.0)::numeric)
                 WHEN last_kvah IS NOT NULL
-                     AND (last_kvah - first_kvah) >= 0 AND (last_kvah - first_kvah) < 50000
                   THEN (last_kvah - first_kvah)
-                ELSE 0::numeric
+                ELSE NULL
               END as h_kvah
             FROM hourly_with_lead
             WHERE h_bucket >= $3::timestamp
