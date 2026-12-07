@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { Bar, Doughnut, Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
@@ -7,6 +6,7 @@ import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
   ManualDataBadge,
+  ReportEditIconLink,
   StaticApiBadge,
   WaterSubNav,
   WaterZoomModal,
@@ -992,12 +992,11 @@ export default function WaterDistribution() {
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <ManualDataBadge compact />
-              <Link
+              <ReportEditIconLink
                 to={`/air/laporan?date=${todayIso}`}
-                className="px-2.5 py-0.5 rounded-md text-[10.5px] font-extrabold bg-[#1f6fb5] hover:bg-[#185a96] text-white transition"
-              >
-                {isEn ? "+ Input Report" : "+ Input Laporan"}
-              </Link>
+                label={isEn ? "Input Report" : "Input Laporan"}
+                title={isEn ? "Enter daily distribution values in Water Report" : "Isi nilai konsumsi harian di halaman Laporan"}
+              />
             </div>
           </div>
 

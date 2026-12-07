@@ -194,6 +194,20 @@ export const ensurePostgresTables = async () => {
         ON water_distribution_daily_logs (log_date DESC);
       CREATE INDEX IF NOT EXISTS idx_water_dist_logs_line
         ON water_distribution_daily_logs (line_key, log_date DESC);
+
+      CREATE TABLE IF NOT EXISTS water_enpi_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enb_sec NUMERIC(10,4),
+        target_sec NUMERIC(10,4),
+        baseline_period VARCHAR(120),
+        baseline_method VARCHAR(160),
+        relevant_variables TEXT,
+        review_notes TEXT,
+        meter_calibration_date DATE,
+        meter_calibration_note VARCHAR(255),
+        updated_by VARCHAR(100),
+        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+      );
     `);
 
     await pool.query(`

@@ -1,527 +1,1055 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { Bar, Doughnut, Line } from "react-chartjs-2";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useConfigStore } from "../../store/config.store";
 import { useSystemStore } from "../../store/system.store";
-import { getJson } from "../../services/api.client";
-import { PageHeader } from "../../components/ui/PageHeader";
+import { useTranslation } from "../../i18n/useTranslation";
+import { StaticApiBadge, WaterSubNav } from "../../components/water/WaterShared";
+import Warehouse7ChartZoomModal from "../../components/warehouse/Warehouse7ChartZoomModal";
+import Warehouse7VoltageTrendChart, {
+  type Wh7VoltagePoint
+} from "../../components/warehouse/Warehouse7VoltageTrendChart";
+import Warehouse7RealtimeKwChart, {
+  type Wh7RealtimeKwPoint
+} from "../../components/warehouse/Warehouse7RealtimeKwChart";
+import Warehouse7EnergyBarChart, {
+  type Wh7HourlyEnergyBarPoint
+} from "../../components/warehouse/Warehouse7EnergyBarChart";
 
-// Canvas-based Power Demand real-time scrolling wave
-function PowerDemandOscilloscope() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const theme = useSystemStore((state) => state.theme);
-  const isDark = theme === "dark";
+// =============================================================================
+// Water Energy & Power Quality Page — Exact Layout Match with WH-7 Energy
+// Currently populated with deterministic static preview values (StaticApiBadge)
+// until the dedicated Water Power Meter API / endpoint is connected.
+// =============================================================================
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+type RealtimeWindowKey = "1h" | "6h" | "24h";
+type ExpandedChartKey = "voltage" | "realtime_kw" | "energy_bar" | null;
 
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+// Static preview snapshot structured identically to WH-7 PM226 snapshot
+const WATER_PM_PREVIEW = {
+  voltAb: 387.1,
+  voltBc: 390.0,
+  voltCa: 381.8,
+  voltLl: 386.3,
+  voltAn: 223.5,
+  voltBn: 225.2,
+  voltCn: 220.4,
+  voltLn: 223.0,
+  currentA: 29.4,
+  currentB: 30.2,
+  currentC: 28.9,
+  activePowerKw: 18.6,
+  reactivePowerKvar: 10.9,
+  apparentPowerKva: 21.6,
+  powerFactor: 0.86,
+  frequency: 50.03,
+  thdVoltA: 2.1,
+  thdVoltB: 2.3,
+  thdVoltC: 2.0,
+  thdCurrentA: 4.1,
+  thdCurrentB: 4.3,
+  thdCurrentC: 3.9,
+  voltageUnbalance: 0.24,
+  currentUnbalance: 2.18,
+  todayKwh: 392.4,
+  monthKwh: 11842.6
+};
 
-    let animationId: number;
-    const points: number[] = Array.from({ length: 150 }, () => 110 + Math.random() * 10);
-    let offset = 0;
-
-    const resizeCanvas = () => {
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * window.devicePixelRatio;
-      canvas.height = rect.height * window.devicePixelRatio;
-      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-    };
-
-    resizeCanvas();
-    window.addEventListener("resize", resizeCanvas);
-
-    const draw = () => {
-      const w = canvas.width / window.devicePixelRatio;
-      const h = canvas.height / window.devicePixelRatio;
-
-      ctx.clearRect(0, 0, w, h);
-
-      // Draw background grid lines
-      ctx.strokeStyle = isDark ? "rgba(30, 41, 59, 0.4)" : "rgba(203, 213, 225, 0.4)";
-      ctx.lineWidth = 1;
-      
-      const gridSize = 25;
-      for (let x = 0; x < w; x += gridSize) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, h);
-        ctx.stroke();
-      }
-      for (let y = 0; y < h; y += gridSize) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(w, y);
-        ctx.stroke();
-      }
-
-      // Add new telemetry point
-      const lastVal = points[points.length - 1];
-      const targetVal = 110 + Math.sin(offset * 0.05) * 8 + Math.cos(offset * 0.12) * 3 + Math.random() * 2;
-      const nextVal = lastVal + (targetVal - lastVal) * 0.1;
-      points.push(nextVal);
-      if (points.length > w) points.shift();
-
-      offset++;
-
-      // Draw Wave line
-      ctx.strokeStyle = "#f97316"; // Orange active line
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-
-      const mapY = (val: number) => {
-        const minKw = 95;
-        const maxKw = 130;
-        const pct = (val - minKw) / (maxKw - minKw);
-        return h - pct * h;
-      };
-
-      for (let i = 0; i < points.length; i++) {
-        const x = i;
-        const y = mapY(points[i]);
-        if (i === 0) {
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, y);
-        }
-      }
-      ctx.stroke();
-
-      // Render overlay text value
-      ctx.fillStyle = isDark ? "#f1f5f9" : "#0f172a";
-      ctx.font = "bold 11px 'IBM Plex Mono', monospace";
-      ctx.fillText(`CURRENT DEMAND: ${nextVal.toFixed(1)} kW`, 15, 20);
-
-      animationId = requestAnimationFrame(draw);
-    };
-
-    draw();
-
-    return () => {
-      window.removeEventListener("resize", resizeCanvas);
-      cancelAnimationFrame(animationId);
-    };
-  }, [isDark]);
-
-  return (
-    <div className="relative w-full h-full">
-      <canvas ref={canvasRef} className="w-full h-full block rounded-lg bg-slate-950 dark:bg-[#070b13]" />
-    </div>
-  );
+function formatNum(val: number | null, digits = 1): string {
+  if (val === null || !Number.isFinite(val)) return "—";
+  return val.toLocaleString("id-ID", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  });
 }
 
-// Radial Gauge Component matching Power Quality Mockup
-function RadialGauge({ label, value, unit, min = 0, max = 100, color = "#10b981" }: { label: string, value: number, unit: string, min?: number, max?: number, color?: string }) {
-  const pct = Math.max(0, Math.min(1, (value - min) / (max - min)));
-  const r = 35;
-  const circ = 2 * Math.PI * r;
-  const angleRange = 240;
-  const arcLength = (angleRange / 360) * circ;
-  const strokeDashoffset = arcLength - pct * arcLength;
-
-  return (
-    <div className="flex flex-col items-center justify-between p-4 bg-[#f8fafc] dark:bg-slate-900/40 border border-slate-100 dark:border-slate-900 rounded-xl shadow-sm transition hover:scale-[1.01]">
-      <div className="relative w-28 h-20 flex items-center justify-center">
-        <svg className="w-full h-full transform -rotate-[210deg]" viewBox="0 0 100 100">
-          <circle
-            cx="50"
-            cy="50"
-            r={r}
-            fill="none"
-            stroke="#e2e8f0"
-            className="dark:stroke-slate-800"
-            strokeWidth="8"
-            strokeDasharray={`${arcLength} ${circ}`}
-            strokeLinecap="round"
-          />
-          <circle
-            cx="50"
-            cy="50"
-            r={r}
-            fill="none"
-            stroke={color}
-            strokeWidth="8"
-            strokeDasharray={`${arcLength} ${circ}`}
-            strokeDashoffset={strokeDashoffset}
-            strokeLinecap="round"
-          />
-        </svg>
-        <div className="absolute bottom-2 flex flex-col items-center">
-          <span className="text-xs font-extrabold font-mono text-[#002b5c] dark:text-slate-100">{value.toFixed(2)}{unit}</span>
-        </div>
-      </div>
-      <span className="text-[9px] font-extrabold uppercase text-[#47729f] dark:text-slate-500 tracking-wider text-center mt-2">
-        {label}
-      </span>
-    </div>
-  );
-}
-
-// Progress Bar Row Component for Tegangan & Arus
-function ProgressBarRow({ label, val, unit, nominal }: { label: string, val: number, unit: string, nominal: number }) {
-  const pct = Math.max(0, Math.min(100, (val / (nominal * 1.25)) * 100));
-  const barColors: Record<string, string> = {
-    L1: "bg-rose-500",
-    L2: "bg-amber-400",
-    L3: "bg-sky-400"
+function getWibNowParts() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || "00";
+  const yr = Number(get("year"));
+  const mo = Number(get("month"));
+  const dy = get("day");
+  const hr = Number(get("hour")) % 24;
+  const mi = Number(get("minute"));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    dateStr: `${yr}-${pad(mo)}-${dy}`,
+    hour: hr,
+    minute: mi
   };
-
-  return (
-    <div className="space-y-1">
-      <div className="flex justify-between items-center text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-        <span className="font-extrabold">{label}</span>
-        <span className="font-mono font-bold text-[#002b5c] dark:text-slate-200">{val.toFixed(1)} {unit}</span>
-      </div>
-      <div className="w-full bg-slate-100 dark:bg-slate-900 rounded-full h-2 overflow-hidden border border-slate-200/30 dark:border-slate-800/40">
-        <div className={`h-full ${barColors[label] || "bg-sky-500"} rounded-full transition-all duration-500`} style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  );
 }
 
-function WaterSubNav() {
-  return (
-    <div className="flex border-b border-slate-200 dark:border-slate-800 mb-6 overflow-x-auto scrollbar-thin whitespace-nowrap">
-      <Link
-        to="/air"
-        className="border-b-2 border-transparent hover:border-slate-300 dark:hover:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400 tracking-wider uppercase transition-all duration-200"
-      >
-        Overview
-      </Link>
-      <Link
-        to="/air/distribusi"
-        className="border-b-2 border-transparent hover:border-slate-300 dark:hover:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400 tracking-wider uppercase transition-all duration-200"
-      >
-        Distribusi Air
-      </Link>
-      <Link
-        to="/air/energy"
-        className="border-b-2 border-cyan-500 px-4 py-2.5 text-xs font-extrabold text-cyan-600 dark:text-cyan-400 tracking-wider uppercase transition-all duration-200"
-      >
-        Energy
-      </Link>
-    </div>
-  );
+function formatWibTimeLabel(tsMs: number): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).formatToParts(new Date(tsMs));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || "00";
+  const hr = String(Number(get("hour")) % 24).padStart(2, "0");
+  return `${hr}:${get("minute")}`;
+}
+
+function formatWibFullLabel(tsMs: number): string {
+  const d = new Date(tsMs);
+  const datePart = d.toLocaleDateString("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "short",
+    year: "numeric"
+  });
+  return `${datePart} • ${formatWibTimeLabel(tsMs)}:00 WIB`;
 }
 
 export default function WaterEnergy() {
-  const theme = useSystemStore((state) => state.theme);
+  const { language } = useTranslation();
+  const isEn = language === "en";
+  const theme = useSystemStore((s) => s.theme);
+  const { wbpRate, lwbpRate, fetchRates } = useConfigStore();
   const isDark = theme === "dark";
 
-  // Interactive rates
-  const [electricityLwbpRate, setElectricityLwbpRate] = useState(1112);
-  const [electricityWbpRate, setElectricityWbpRate] = useState(1600);
-  const [waterRate, setWaterRate] = useState(7500);
+  // UI Toggles & Zoom Modal (identical to WH-7 Energy)
+  const [tableVoltMode, setTableVoltMode] = useState<"ll" | "ln">("ll");
+  const [chartVoltMode, setChartVoltMode] = useState<"ll" | "ln">("ll");
+  const [rtWindow, setRtWindow] = useState<RealtimeWindowKey>("1h");
+  const [energyBarMode, setEnergyBarMode] = useState<"hourly" | "cumulative">("hourly");
+  const [expandedChart, setExpandedChart] = useState<ExpandedChartKey>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Telemetry data
-  const [analyticsData, setAnalyticsData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-
-  // Simulated power quality indicators
-  const [pqData, setPqData] = useState({
-    activePower: 101.4,
-    reactivePower: 46.1,
-    apparentPower: 111.4,
-    pf: 0.91,
-    vll1: 399.5, vll2: 400.2, vll3: 402.8,
-    vln1: 229.1, vln2: 229.2, vln3: 228.9,
-    current1: 165.3, current2: 163.7, current3: 165.2,
-    freq: 49.92,
-    vUnb: 1.04,
-    iUnb: 2.64,
-    thdV: 3.15,
-    thdI: 9.82
-  });
-
-  // Drift simulation
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setPqData((prev) => {
-        const drift = (v: number, pct = 0.01) => v + (Math.random() * 2 - 1) * v * pct;
-        return {
-          activePower: drift(prev.activePower, 0.015),
-          reactivePower: drift(prev.reactivePower, 0.02),
-          apparentPower: drift(prev.apparentPower, 0.01),
-          pf: Math.max(0.85, Math.min(0.99, drift(prev.pf, 0.005))),
-          vll1: drift(prev.vll1, 0.002),
-          vll2: drift(prev.vll2, 0.002),
-          vll3: drift(prev.vll3, 0.002),
-          vln1: drift(prev.vln1, 0.002),
-          vln2: drift(prev.vln2, 0.002),
-          vln3: drift(prev.vln3, 0.002),
-          current1: drift(prev.current1, 0.02),
-          current2: drift(prev.current2, 0.02),
-          current3: drift(prev.current3, 0.02),
-          freq: Math.max(49.5, Math.min(50.5, drift(prev.freq, 0.001))),
-          vUnb: Math.max(0.5, Math.min(3, drift(prev.vUnb, 0.05))),
-          iUnb: Math.max(1, Math.min(6, drift(prev.iUnb, 0.04))),
-          thdV: Math.max(1, Math.min(5, drift(prev.thdV, 0.05))),
-          thdI: Math.max(5, Math.min(15, drift(prev.thdI, 0.05)))
-        };
-      });
-    }, 4000);
-    return () => clearInterval(interval);
-  }, []);
+  // Live WIB Clock
+  const [wibClock, setWibClock] = useState<string>(() =>
+    new Date().toLocaleString(isEn ? "en-US" : "id-ID", {
+      timeZone: "Asia/Jakarta",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false
+    })
+  );
 
   useEffect(() => {
-    // Fetch generic analytics
-    getJson<{ data: any }>("/analytics/water")
-      .then((res) => {
-        if (res && res.data) {
-          setAnalyticsData(res.data);
-        }
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to fetch water energy analytics:", err);
-        setLoading(false);
+    fetchRates().catch(() => {});
+  }, [fetchRates]);
+
+  useEffect(() => {
+    const updateClock = () => {
+      setWibClock(
+        new Date().toLocaleString(isEn ? "en-US" : "id-ID", {
+          timeZone: "Asia/Jakarta",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false
+        })
+      );
+    };
+    updateClock();
+    const timer = setInterval(updateClock, 1000);
+    return () => clearInterval(timer);
+  }, [isEn]);
+
+  const handleManualRefresh = useCallback(() => {
+    setIsRefreshing(true);
+    setTimeout(() => setIsRefreshing(false), 350);
+  }, []);
+
+  const effLwbp = typeof lwbpRate === "number" && lwbpRate > 0 ? lwbpRate : 1035.78;
+  const effWbp = typeof wbpRate === "number" && wbpRate > 0 ? wbpRate : 1553.67;
+
+  const todayCostRp = useMemo(
+    () => Math.round(WATER_PM_PREVIEW.todayKwh * (effLwbp * 0.79 + effWbp * 0.21)),
+    [effLwbp, effWbp]
+  );
+  const monthCostRp = useMemo(
+    () => Math.round(WATER_PM_PREVIEW.monthKwh * (effLwbp * 0.79 + effWbp * 0.21)),
+    [effLwbp, effWbp]
+  );
+
+  const currentAvg = Number(
+    ((WATER_PM_PREVIEW.currentA + WATER_PM_PREVIEW.currentB + WATER_PM_PREVIEW.currentC) / 3).toFixed(1)
+  );
+  const thdiAvg = Number(
+    ((WATER_PM_PREVIEW.thdCurrentA + WATER_PM_PREVIEW.thdCurrentB + WATER_PM_PREVIEW.thdCurrentC) / 3).toFixed(2)
+  );
+  const thdvAvg = Number(
+    ((WATER_PM_PREVIEW.thdVoltA + WATER_PM_PREVIEW.thdVoltB + WATER_PM_PREVIEW.thdVoltC) / 3).toFixed(2)
+  );
+
+  // Power Quality Standards Table (Exact WH-7 structure: THDi, THDv, TDD, Voltage Unbalance, Current Unbalance)
+  const pqStandardsRows = useMemo(() => {
+    const apiUnavailable = isEn ? "API Unavailable" : "API Belum Tersedia";
+    const fmtBreakdown = (a: number, b: number, c: number) =>
+      `R ${formatNum(a, 1)}% • S ${formatNum(b, 1)}% • T ${formatNum(c, 1)}%`;
+
+    return [
+      {
+        key: "thdi",
+        label: isEn ? "THDi (Current)" : "THDi (Arus)",
+        subLabel: fmtBreakdown(
+          WATER_PM_PREVIEW.thdCurrentA,
+          WATER_PM_PREVIEW.thdCurrentB,
+          WATER_PM_PREVIEW.thdCurrentC
+        ),
+        value: thdiAvg,
+        standardText: "≤ 5 % (IEEE 519)",
+        limit: 5,
+        available: true
+      },
+      {
+        key: "thdv",
+        label: isEn ? "THDv (Voltage)" : "THDv (Tegangan)",
+        subLabel: fmtBreakdown(
+          WATER_PM_PREVIEW.thdVoltA,
+          WATER_PM_PREVIEW.thdVoltB,
+          WATER_PM_PREVIEW.thdVoltC
+        ),
+        value: thdvAvg,
+        standardText: "≤ 5 % (IEEE 519)",
+        limit: 5,
+        available: true
+      },
+      {
+        key: "tdd",
+        label: "TDD",
+        subLabel: apiUnavailable,
+        value: null as number | null,
+        standardText: "≤ 8 % (IEEE 519)",
+        limit: 8,
+        available: false
+      },
+      {
+        key: "v_unbalance",
+        label: isEn ? "Voltage Unbalance" : "Unbalance Tegangan",
+        subLabel: null as string | null,
+        value: WATER_PM_PREVIEW.voltageUnbalance,
+        standardText: "≤ 2 % (PUIL/IEC)",
+        limit: 2,
+        available: true
+      },
+      {
+        key: "i_unbalance",
+        label: isEn ? "Current Unbalance" : "Unbalance Arus",
+        subLabel: null as string | null,
+        value: WATER_PM_PREVIEW.currentUnbalance,
+        standardText: "≤ 10 % (IEC)",
+        limit: 10,
+        available: true
+      }
+    ];
+  }, [thdiAvg, thdvAvg, isEn]);
+
+  const pqComplianceSummary = useMemo(() => {
+    const liveRows = pqStandardsRows.filter((r) => r.available && r.value !== null);
+    const passCount = liveRows.filter((r) => (r.value as number) <= r.limit).length;
+    return { passCount, totalLive: liveRows.length };
+  }, [pqStandardsRows]);
+
+  // Chart 1: Fixed 24h Voltage Trend (00:00 – 23:59 in 15-min slots up to current WIB slot)
+  const voltagePoints24h = useMemo<Wh7VoltagePoint[]>(() => {
+    const wib = getWibNowParts();
+    const currentSlotIdx = wib.hour * 4 + Math.floor(wib.minute / 15);
+    const isLl = chartVoltMode === "ll";
+    const base1 = isLl ? WATER_PM_PREVIEW.voltAb : WATER_PM_PREVIEW.voltAn;
+    const base2 = isLl ? WATER_PM_PREVIEW.voltBc : WATER_PM_PREVIEW.voltBn;
+    const base3 = isLl ? WATER_PM_PREVIEW.voltCa : WATER_PM_PREVIEW.voltCn;
+    const amp = isLl ? 2.8 : 1.6;
+
+    const slots: Wh7VoltagePoint[] = [];
+    for (let idx = 0; idx <= 96; idx++) {
+      const isEnd = idx === 96;
+      const hr = isEnd ? 23 : Math.floor(idx / 4);
+      const mi = isEnd ? 59 : (idx % 4) * 15;
+      const lbl = `${String(hr).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
+      const hasData = idx <= currentSlotIdx;
+      const wave = Math.sin(idx * 0.24) * amp + Math.cos(idx * 0.55) * (amp * 0.4);
+      slots.push({
+        label: lbl,
+        fullLabel: `${wib.dateStr} • ${lbl} WIB`,
+        v1: hasData ? Number((base1 + wave).toFixed(2)) : null,
+        v2: hasData ? Number((base2 + wave * 0.92).toFixed(2)) : null,
+        v3: hasData ? Number((base3 + wave * 1.05).toFixed(2)) : null
       });
-  }, []);
+    }
+    return slots;
+  }, [chartVoltMode]);
 
-  // Standard metrics
-  const dailyElectricity = 1800; // kWh/day
-  const dailyWater = 120; // m3/day
-  const lwbpKwh = dailyElectricity * (19 / 24);
-  const wbpKwh = dailyElectricity * (5 / 24);
-  const dailyElectricityCost = (lwbpKwh * electricityLwbpRate) + (wbpKwh * electricityWbpRate);
-  const dailyWaterCost = dailyWater * waterRate;
+  // Chart 2: Windowed Realtime kW Points (1H / 6H / 24H)
+  const realtimeKwPoints = useMemo<Wh7RealtimeKwPoint[]>(() => {
+    const nowMs = Date.now();
+    const stepMin = rtWindow === "1h" ? 2 : rtWindow === "6h" ? 10 : 30;
+    const totalPoints = rtWindow === "1h" ? 30 : rtWindow === "6h" ? 36 : 48;
+    const points: Wh7RealtimeKwPoint[] = [];
 
-  const totalDailyCost = dailyElectricityCost + dailyWaterCost;
-  const totalMonthlyCost = totalDailyCost * 30.437;
-  const totalYearlyCost = totalDailyCost * 365;
+    for (let i = totalPoints - 1; i >= 0; i--) {
+      const ts = nowMs - i * stepMin * 60 * 1000;
+      const wave = Math.sin(i * 0.35) * 0.7 + Math.cos(i * 0.17) * 0.45;
+      const kw = i === 0 ? WATER_PM_PREVIEW.activePowerKw : Number((WATER_PM_PREVIEW.activePowerKw + wave).toFixed(2));
+      points.push({
+        ts,
+        label: formatWibTimeLabel(ts),
+        fullLabel: formatWibFullLabel(ts),
+        kw
+      });
+    }
+    return points;
+  }, [rtWindow]);
 
-  const carbonElectricityDaily = dailyElectricity * 0.82;
-  const totalCarbonMonthly = (carbonElectricityDaily * 30.437) / 1000;
+  // Chart 3: Fixed 24h Energy Bar Chart (00:00 – 23:00, Hourly & Cumulative kWh)
+  const energyBarPoints24h = useMemo<Wh7HourlyEnergyBarPoint[]>(() => {
+    const wib = getWibNowParts();
+    let runningCum = 0;
+    const result: Wh7HourlyEnergyBarPoint[] = [];
 
-  // Chart layouts
-  const hourlyChartData = useMemo(() => {
-    const labels = Array.from({ length: 24 }, (_, i) => `${i.toString().padStart(2, "0")}:00`);
-    const values = labels.map((_, i) => 80 + Math.sin(i / 3) * 15 + Math.random() * 8);
-    return {
-      labels,
-      datasets: [{
-        label: "Energy (kWh)",
-        data: values,
-        backgroundColor: "rgba(16, 185, 129, 0.85)",
-        borderRadius: 3
-      }]
-    };
-  }, []);
+    for (let hr = 0; hr < 24; hr++) {
+      const lbl = `${String(hr).padStart(2, "0")}:00`;
+      const isFuture = hr > wib.hour;
+      const isWbp = hr >= 17 && hr <= 21;
+      const hourlyBase = 17.6 + Math.sin(hr * 0.45) * 1.4 + (hr >= 7 && hr <= 16 ? 1.2 : 0);
+      const kwhRaw = !isFuture ? Number(hourlyBase.toFixed(1)) : null;
+      if (kwhRaw !== null) runningCum += kwhRaw;
 
-  const dailyChartData = useMemo(() => {
-    const labels = Array.from({ length: 30 }, (_, i) => `${i+1}`);
-    const values = labels.map(() => 1600 + Math.random() * 300);
-    return {
-      labels,
-      datasets: [{
-        label: "Daily Energy (kWh)",
-        data: values,
-        backgroundColor: "rgba(59, 130, 246, 0.85)",
-        borderRadius: 4
-      }]
-    };
-  }, []);
+      const avgKw = !isFuture ? Number((hourlyBase * 0.98).toFixed(1)) : null;
+      const costRp = kwhRaw !== null ? kwhRaw * (isWbp ? effWbp : effLwbp) : null;
 
-  const monthlyChartData = useMemo(() => {
-    const labels = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-    const values = [52000, 49000, 54000, 56000, 58000, 59000, 57000, 58500, 56500, 59500, 61000, 62000];
-    return {
-      labels,
-      datasets: [{
-        label: "Monthly Energy (kWh)",
-        data: values,
-        backgroundColor: "rgba(124, 58, 237, 0.85)",
-        borderRadius: 5
-      }]
-    };
-  }, []);
+      result.push({
+        hour: hr,
+        label: lbl,
+        fullLabel: `${wib.dateStr} • ${lbl} – ${String(hr).padStart(2, "0")}:59 WIB`,
+        hourlyKwh: kwhRaw,
+        cumulativeKwh: !isFuture ? Number(runningCum.toFixed(1)) : null,
+        avgKw,
+        costRp,
+        isWbp,
+        isCurrentHour: hr === wib.hour
+      });
+    }
+    return result;
+  }, [effLwbp, effWbp]);
+
+  const pfColorCls =
+    WATER_PM_PREVIEW.powerFactor >= 0.95
+      ? "text-emerald-600 dark:text-emerald-400"
+      : WATER_PM_PREVIEW.powerFactor >= 0.85
+        ? "text-amber-600 dark:text-amber-400"
+        : "text-rose-600 dark:text-rose-400";
+
+  const renderExpandButton = (chartKey: Exclude<ExpandedChartKey, null>) => (
+    <button
+      type="button"
+      onClick={() => setExpandedChart(chartKey)}
+      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-[#f4f9ff] hover:bg-[#e8f3ff] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff]/80 dark:border-slate-700 transition cursor-pointer shrink-0"
+      title={isEn ? "Expand chart" : "Perbesar grafik"}
+    >
+      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.3">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4" />
+      </svg>
+      <span>{isEn ? "Expand" : "Perbesar"}</span>
+    </button>
+  );
+
+  const renderVoltModeToggle = (mode: "ll" | "ln", onChange: (next: "ll" | "ln") => void) => (
+    <div className="inline-flex items-center rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/80 dark:border-slate-700 p-0.5 shrink-0">
+      <button
+        type="button"
+        onClick={() => onChange("ll")}
+        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+          mode === "ll"
+            ? "bg-[#1f6fb5] text-white shadow-sm"
+            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+        }`}
+      >
+        380V (L-L)
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange("ln")}
+        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+          mode === "ln"
+            ? "bg-[#1f6fb5] text-white shadow-sm"
+            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+        }`}
+      >
+        220V (L-N)
+      </button>
+    </div>
+  );
+
+  const renderRtWindowToggle = () => (
+    <div className="inline-flex items-center rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/80 dark:border-slate-700 p-0.5 shrink-0">
+      {(["1h", "6h", "24h"] as RealtimeWindowKey[]).map((key) => {
+        const label =
+          key === "1h" ? (isEn ? "1H" : "1J") : key === "6h" ? (isEn ? "6H" : "6J") : isEn ? "24H" : "24J";
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setRtWindow(key)}
+            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+              rtWindow === key
+                ? "bg-emerald-600 text-white shadow-sm"
+                : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderEnergyBarToggle = () => (
+    <div className="inline-flex items-center rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/80 dark:border-slate-700 p-0.5 shrink-0">
+      <button
+        type="button"
+        onClick={() => setEnergyBarMode("hourly")}
+        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+          energyBarMode === "hourly"
+            ? "bg-[#1f6fb5] text-white shadow-sm"
+            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+        }`}
+      >
+        {isEn ? "Hourly" : "Per Jam"}
+      </button>
+      <button
+        type="button"
+        onClick={() => setEnergyBarMode("cumulative")}
+        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+          energyBarMode === "cumulative"
+            ? "bg-[#1f6fb5] text-white shadow-sm"
+            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+        }`}
+      >
+        {isEn ? "Cumulative" : "Kumulatif"}
+      </button>
+    </div>
+  );
+
+  const pqTableRows = useMemo(() => {
+    const isLl = tableVoltMode === "ll";
+    const vR = isLl ? WATER_PM_PREVIEW.voltAb : WATER_PM_PREVIEW.voltAn;
+    const vS = isLl ? WATER_PM_PREVIEW.voltBc : WATER_PM_PREVIEW.voltBn;
+    const vT = isLl ? WATER_PM_PREVIEW.voltCa : WATER_PM_PREVIEW.voltCn;
+    const vAvg = isLl ? WATER_PM_PREVIEW.voltLl : WATER_PM_PREVIEW.voltLn;
+
+    return [
+      {
+        key: "voltage",
+        label: isLl ? "Voltage L-L (V)" : "Voltage L-N (V)",
+        r: formatNum(vR, 1),
+        s: formatNum(vS, 1),
+        t: formatNum(vT, 1),
+        avg: formatNum(vAvg, 1),
+        highlight: null as "emerald" | "pf" | null
+      },
+      {
+        key: "current",
+        label: "Current (A)",
+        r: formatNum(WATER_PM_PREVIEW.currentA, 1),
+        s: formatNum(WATER_PM_PREVIEW.currentB, 1),
+        t: formatNum(WATER_PM_PREVIEW.currentC, 1),
+        avg: formatNum(currentAvg, 1),
+        highlight: null
+      },
+      {
+        key: "active_power",
+        label: "Active Power (kW)",
+        r: "—",
+        s: "—",
+        t: "—",
+        avg: formatNum(WATER_PM_PREVIEW.activePowerKw, 1),
+        highlight: "emerald" as const
+      },
+      {
+        key: "reactive_power",
+        label: "Reactive Power (kVAR)",
+        r: "—",
+        s: "—",
+        t: "—",
+        avg: formatNum(WATER_PM_PREVIEW.reactivePowerKvar, 1),
+        highlight: null
+      },
+      {
+        key: "apparent_power",
+        label: "Apparent Power (kVA)",
+        r: "—",
+        s: "—",
+        t: "—",
+        avg: formatNum(WATER_PM_PREVIEW.apparentPowerKva, 1),
+        highlight: null
+      },
+      {
+        key: "power_factor",
+        label: "Power Factor (PF)",
+        r: "—",
+        s: "—",
+        t: "—",
+        avg: formatNum(WATER_PM_PREVIEW.powerFactor, 2),
+        highlight: "pf" as const
+      },
+      {
+        key: "frequency",
+        label: "Frequency (Hz)",
+        r: formatNum(WATER_PM_PREVIEW.frequency, 2),
+        s: formatNum(WATER_PM_PREVIEW.frequency, 2),
+        t: formatNum(WATER_PM_PREVIEW.frequency, 2),
+        avg: formatNum(WATER_PM_PREVIEW.frequency, 2),
+        highlight: null
+      }
+    ];
+  }, [currentAvg, tableVoltMode]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <PageHeader title="Water Utility — Energy" description="Analisis efisiensi pemakaian energi listrik, debit air setara dan emisi karbon pada sistem pompa water." />
-      </div>
+    <div className="space-y-4 pb-6">
+      <WaterSubNav active="energy" />
 
-      <WaterSubNav />
-
-      {/* Overview stats cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        {[
-          { label: "Today", value: `${dailyElectricity.toLocaleString()} kWh`, change: "Daily average", status: "neutral" },
-          { label: "Monthly", value: `${(dailyElectricity * 30.437 / 1000).toFixed(1)} MWh`, change: "Monthly average", status: "neutral" },
-          { label: "Yearly", value: `${(dailyElectricity * 365 / 1000).toFixed(0)} MWh`, change: "Yearly average", status: "neutral" },
-          { label: "CO2 Emitted", value: `${totalCarbonMonthly.toFixed(1)} t`, change: "Monthly offset", status: "neutral" },
-          { label: "Energy Cost", value: `Rp ${totalMonthlyCost.toLocaleString("id-ID", { maximumFractionDigits: 0 })}`, change: "Monthly cost", status: "neutral" }
-        ].map((card, idx) => (
-          <div
-            key={idx}
-            className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm hover:shadow transition"
-          >
-            <span className="text-[10px] sm:text-xs uppercase tracking-wider font-bold text-[#47729f] dark:text-slate-500">
-              {card.label}
+      {/* Row 0: Header Banner (Exact WH-7 Energy Design) */}
+      <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 tracking-tight">
+              {isEn
+                ? "Power Quality & Energy Monitoring — Water System (Deep Well)"
+                : "Monitoring Kualitas Daya & Energi — Sistem Air (Deep Well)"}
+            </h2>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-sky-500/15 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/30 font-mono">
+              PM-DW3 • Water Utility
             </span>
-            <div className="mt-2 text-xl font-extrabold tracking-tight text-slate-800 dark:text-white font-mono">
-              {card.value}
-            </div>
-            <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500 font-semibold">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-500" />
-              <span>{card.change}</span>
-            </div>
           </div>
-        ))}
+          <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 mt-0.5">
+            {isEn
+              ? "Real-time power quality parameters, IEEE 519 / IEC standard compliance, and 24-hour load & energy telemetry."
+              : "Parameter kualitas daya real-time, kepatuhan standar IEEE 519 / IEC, serta tren beban & konsumsi energi 24 jam."}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <StaticApiBadge />
+
+          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold text-[#002b5c] dark:text-slate-200 bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/70 dark:border-slate-800">
+            {wibClock} WIB
+          </span>
+
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#1f6fb5] hover:bg-[#175a96] text-white transition cursor-pointer disabled:opacity-60"
+          >
+            <svg
+              className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth="2.4"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+            <span>{isEn ? "Refresh" : "Muat Ulang"}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Grid: Oscilloscope + PQ Quality */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Oscilloscope Panel */}
-        <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <div className="flex justify-between items-center">
-            <div>
-              <h3 className="text-xs font-extrabold uppercase tracking-widest text-[#47729f] dark:text-slate-500">
-                Power Demand Oscilloscope
+      {/* Row 1: Exact 6 KPI Cards matching WH-7 Energy */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        {/* 1. Active Power */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Active Power" : "Daya Aktif"}
+            </div>
+            <div className="text-lg sm:text-xl font-extrabold font-mono text-[#002b5c] dark:text-white truncate">
+              {formatNum(WATER_PM_PREVIEW.activePowerKw, 1)}{" "}
+              <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">kW</span>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Today's Energy */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-sky-600 dark:text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Today's Energy" : "Energi Hari Ini"}
+            </div>
+            <div className="text-lg sm:text-xl font-extrabold font-mono text-[#002b5c] dark:text-white truncate">
+              {formatNum(WATER_PM_PREVIEW.todayKwh, 1)}{" "}
+              <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">kWh</span>
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Monthly Energy */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-indigo-600 dark:text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Monthly Energy" : "Energi Bulan Ini"}
+            </div>
+            <div className="text-lg sm:text-xl font-extrabold font-mono text-[#002b5c] dark:text-white truncate">
+              {formatNum(WATER_PM_PREVIEW.monthKwh, 1)}{" "}
+              <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">kWh</span>
+            </div>
+          </div>
+        </div>
+
+        {/* 4. Power Factor (Avg) */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-teal-500/10 border border-teal-500/25 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-teal-600 dark:text-teal-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              Power Factor (Avg)
+            </div>
+            <div className={`text-lg sm:text-xl font-extrabold font-mono truncate ${pfColorCls}`}>
+              {formatNum(WATER_PM_PREVIEW.powerFactor, 2)}
+            </div>
+          </div>
+        </div>
+
+        {/* 5. Today's Cost */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Today's Cost" : "Biaya Energi Hari Ini"}
+            </div>
+            <div className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 truncate">
+              Rp {todayCostRp.toLocaleString("id-ID")}
+            </div>
+          </div>
+        </div>
+
+        {/* 6. Monthly Energy Cost */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-emerald-500/35 dark:border-emerald-800/70 p-3.5 shadow-sm flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
+            </svg>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Monthly Energy Cost" : "Biaya Energi Bulan Ini"}
+            </div>
+            <div className="text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 truncate">
+              Rp {monthCostRp.toLocaleString("id-ID")}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Power Quality Parameters – Incoming MDP & Power Quality Summary (vs Standard) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        {/* Card A: Power Quality Parameters */}
+        <div className="xl:col-span-7 rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-[#1f6fb5]/10 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                  {isEn
+                    ? "Power Quality Parameters – Incoming MDP (Water / DW-3)"
+                    : "Parameter Power Quality – Incoming MDP (Air / DW-3)"}
+                </h3>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <StaticApiBadge compact />
+              {renderVoltModeToggle(tableVoltMode, setTableVoltMode)}
+            </div>
+          </div>
+
+          <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between">
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[520px] text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                    <th className="py-2 pr-3 font-extrabold">Parameter</th>
+                    <th className="py-2 px-3 font-extrabold text-right">
+                      {tableVoltMode === "ll" ? "R / R-S" : "R / R-N"}
+                    </th>
+                    <th className="py-2 px-3 font-extrabold text-right">
+                      {tableVoltMode === "ll" ? "S / S-T" : "S / S-N"}
+                    </th>
+                    <th className="py-2 px-3 font-extrabold text-right">
+                      {tableVoltMode === "ll" ? "T / T-R" : "T / T-N"}
+                    </th>
+                    <th className="py-2 pl-3 font-extrabold text-right">Avg / Result</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {pqTableRows.map((row) => {
+                    const pfBadgeCls =
+                      WATER_PM_PREVIEW.powerFactor >= 0.95
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                        : WATER_PM_PREVIEW.powerFactor >= 0.85
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                          : "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30";
+
+                    return (
+                      <tr
+                        key={row.key}
+                        className="hover:bg-[#f4f9ff]/60 dark:hover:bg-slate-900/50 transition-colors"
+                      >
+                        <td className="py-2.5 pr-3 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                          {row.label}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
+                          {row.r}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
+                          {row.s}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
+                          {row.t}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right font-mono font-extrabold">
+                          {row.highlight === "emerald" ? (
+                            <span className="inline-block px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                              {row.avg}
+                            </span>
+                          ) : row.highlight === "pf" ? (
+                            <span className={`inline-block px-2.5 py-0.5 rounded-md ${pfBadgeCls}`}>
+                              {row.avg}
+                            </span>
+                          ) : (
+                            <span className="text-[#002b5c] dark:text-white">{row.avg}</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="mt-2.5 text-[10.5px] font-medium text-[#47729f] dark:text-slate-500">
+              {isEn
+                ? "* Active, Reactive, Apparent Power & PF are reported as 3-phase totals (per-phase registers unavailable)."
+                : "* Daya Aktif, Reaktif, Semu & PF dikirim sebagai total 3-fasa (register per-fasa tidak tersedia)."}
+            </p>
+          </div>
+        </div>
+
+        {/* Card B: Power Quality Summary (vs Standard) */}
+        <div className="xl:col-span-5 rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+              </div>
+              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                {isEn ? "Power Quality Summary (vs Standard)" : "Ringkasan Kualitas Daya (vs Standar)"}
               </h3>
-              <p className="text-[10px] text-slate-400">Live scrolling wave of total power (kW)</p>
+            </div>
+
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold border shrink-0 ${
+                pqComplianceSummary.passCount === pqComplianceSummary.totalLive
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  : "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
+              }`}
+            >
+              {pqComplianceSummary.passCount}/{pqComplianceSummary.totalLive}{" "}
+              {isEn ? "Compliant" : "Sesuai"}
+            </span>
+          </div>
+
+          <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between">
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[430px] text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                    <th className="py-2 pr-2 font-extrabold">Parameter</th>
+                    <th className="py-2 px-2 font-extrabold text-right">
+                      {isEn ? "Value (Avg)" : "Nilai (Avg)"}
+                    </th>
+                    <th className="py-2 px-2 font-extrabold">
+                      {isEn ? "Standard" : "Standar / Acuan"}
+                    </th>
+                    <th className="py-2 pl-2 font-extrabold text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {pqStandardsRows.map((row) => {
+                    const hasValue = row.available && row.value !== null && Number.isFinite(row.value);
+                    const isPass = hasValue && (row.value as number) <= row.limit;
+
+                    return (
+                      <tr
+                        key={row.key}
+                        className="hover:bg-[#f4f9ff]/60 dark:hover:bg-slate-900/50 transition-colors"
+                      >
+                        <td className="py-3 pr-2">
+                          <div className="font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                            {row.label}
+                          </div>
+                          {row.subLabel && (
+                            <div className="text-[10px] font-mono text-[#47729f] dark:text-slate-500 mt-0.5 whitespace-nowrap">
+                              {row.subLabel}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono font-extrabold whitespace-nowrap">
+                          {hasValue ? (
+                            <span
+                              className={
+                                isPass
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-amber-600 dark:text-amber-400"
+                              }
+                            >
+                              {formatNum(row.value, 2)} %
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-2 font-semibold text-[#47729f] dark:text-slate-400 whitespace-nowrap">
+                          {row.standardText}
+                        </td>
+                        <td className="py-3 pl-2 text-right whitespace-nowrap">
+                          {!row.available ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              {isEn ? "API Unavailable" : "API Belum Tersedia"}
+                            </span>
+                          ) : isPass ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.8">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                              </svg>
+                              {isEn ? "Pass" : "Sesuai"}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-extrabold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.6">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M10.29 3.86l-7.5 13A1 1 0 003.65 18h16.7a1 1 0 00.86-1.5l-7.5-13a1 1 0 00-1.72 0z" />
+                              </svg>
+                              {isEn ? "Exceeds" : "Melebihi"}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="mt-2.5 text-[10.5px] font-medium text-[#47729f] dark:text-slate-500">
+              {isEn
+                ? "* Evaluated in real time against IEEE 519 & PUIL/IEC power quality limits."
+                : "* Dievaluasi real-time berdasarkan batas standar kualitas daya IEEE 519 & PUIL/IEC."}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 3: Exact 3 Chart Cards (Voltage 24h | Realtime kW | Power & Energy 24h Bar) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Chart 1: Voltage Trend (24 Hours) */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <svg className="w-4 h-4 text-[#1f6fb5] dark:text-sky-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
+              </svg>
+              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                {isEn ? "Voltage Trend (24 Hours)" : "Tren Tegangan (24 Jam)"}
+              </h3>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {renderVoltModeToggle(chartVoltMode, setChartVoltMode)}
+              {renderExpandButton("voltage")}
             </div>
           </div>
-          <div className="h-60 w-full overflow-hidden border border-slate-200/50 dark:border-slate-800/80 rounded-xl">
-            <PowerDemandOscilloscope />
+
+          <div className="p-3.5 flex-1">
+            <Warehouse7VoltageTrendChart
+              points={voltagePoints24h}
+              mode={chartVoltMode}
+              isDark={isDark}
+              loading={false}
+              language={language}
+            />
           </div>
         </div>
 
-        {/* Power Quality Radial Gauges */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h3 className="text-xs font-extrabold uppercase tracking-widest text-[#47729f] dark:text-slate-500">
-            Power Quality Analytics
-          </h3>
-          <div className="grid grid-cols-2 gap-4">
-            <RadialGauge label="Power Factor" value={pqData.pf} unit="" min={0.8} max={1} color="#f59e0b" />
-            <RadialGauge label="Freq. Hz" value={pqData.freq} unit="Hz" min={49.5} max={50.5} color="#10b981" />
-            <RadialGauge label="V-Unbalance" value={pqData.vUnb} unit="%" min={0} max={5} color="#ef4444" />
-            <RadialGauge label="I-Unbalance" value={pqData.iUnb} unit="%" min={0} max={10} color="#6366f1" />
-          </div>
-        </div>
-      </div>
-
-      {/* Voltage and Current rows */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Voltage (L-L)</h4>
-          <div className="space-y-3">
-            <ProgressBarRow label="L1" val={pqData.vll1} unit="V" nominal={380} />
-            <ProgressBarRow label="L2" val={pqData.vll2} unit="V" nominal={380} />
-            <ProgressBarRow label="L3" val={pqData.vll3} unit="V" nominal={380} />
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Voltage (L-N)</h4>
-          <div className="space-y-3">
-            <ProgressBarRow label="L1" val={pqData.vln1} unit="V" nominal={220} />
-            <ProgressBarRow label="L2" val={pqData.vln2} unit="V" nominal={220} />
-            <ProgressBarRow label="L3" val={pqData.vln3} unit="V" nominal={220} />
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Current (Amps)</h4>
-          <div className="space-y-3">
-            <ProgressBarRow label="L1" val={pqData.current1} unit="A" nominal={150} />
-            <ProgressBarRow label="L2" val={pqData.current2} unit="A" nominal={150} />
-            <ProgressBarRow label="L3" val={pqData.current3} unit="A" nominal={150} />
-          </div>
-        </div>
-      </div>
-
-      {/* Energy Charts (Hourly/Daily/Monthly) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-[#47729f]">Hourly Energy Use</h4>
-          <div style={{ height: 200 }}>
-            <Bar data={hourlyChartData} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }} />
-          </div>
-        </div>
-        
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-[#47729f]">Daily Energy Use</h4>
-          <div style={{ height: 200 }}>
-            <Bar data={dailyChartData} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }} />
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-[#47729f]">Monthly Energy Use</h4>
-          <div style={{ height: 200 }}>
-            <Bar data={monthlyChartData} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }} />
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom Row: Cost Projections & Tariff settings */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Cost Projections */}
-        <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-          <h3 className="text-xs font-extrabold uppercase tracking-widest text-[#47729f] dark:text-slate-500">
-            Cost Projections
-          </h3>
-          <div className="grid grid-cols-3 gap-4">
-            <div className="bg-[#f8fafc] dark:bg-slate-950 p-4 border border-slate-100 dark:border-slate-900 rounded-xl">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Daily Projected</span>
-              <span className="text-base font-extrabold text-[#002b5c] dark:text-slate-200 font-mono">
-                Rp {totalDailyCost.toLocaleString("id-ID", { maximumFractionDigits: 0 })}
+        {/* Chart 2: Realtime kW Chart */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                {isEn ? "Realtime kW Chart" : "Grafik kW Realtime"}
+              </h3>
+              <span className="px-2 py-0.5 rounded-md text-[10.5px] font-mono font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 shrink-0">
+                {formatNum(WATER_PM_PREVIEW.activePowerKw, 1)} kW
               </span>
             </div>
-            <div className="bg-[#f8fafc] dark:bg-slate-950 p-4 border border-slate-100 dark:border-slate-900 rounded-xl">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Monthly Projected</span>
-              <span className="text-base font-extrabold text-[#002b5c] dark:text-slate-200 font-mono">
-                Rp {totalMonthlyCost.toLocaleString("id-ID", { maximumFractionDigits: 0 })}
-              </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {renderRtWindowToggle()}
+              {renderExpandButton("realtime_kw")}
             </div>
-            <div className="bg-[#f8fafc] dark:bg-slate-950 p-4 border border-slate-100 dark:border-slate-900 rounded-xl">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Yearly Projected</span>
-              <span className="text-base font-extrabold text-[#002b5c] dark:text-slate-200 font-mono">
-                Rp {totalYearlyCost.toLocaleString("id-ID", { maximumFractionDigits: 0 })}
-              </span>
-            </div>
+          </div>
+
+          <div className="p-3.5 flex-1">
+            <Warehouse7RealtimeKwChart
+              points={realtimeKwPoints}
+              windowKey={rtWindow}
+              isDark={isDark}
+              loading={false}
+              language={language}
+            />
           </div>
         </div>
 
-        {/* Tariffs config editor */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
-          <h3 className="text-xs font-extrabold uppercase tracking-widest text-[#47729f] dark:text-slate-500">
-            Tariff Settings
-          </h3>
-          <div className="space-y-2 text-xs">
-            <div>
-              <span className="text-slate-400 block mb-1">Electricity WBP Rate (Rp/kWh)</span>
-              <input
-                type="number"
-                value={electricityWbpRate}
-                onChange={(e) => setElectricityWbpRate(parseFloat(e.target.value) || 0)}
-                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 rounded-xl text-slate-800 dark:text-slate-200 font-mono focus:outline-none"
-              />
+        {/* Chart 3: Power & Energy Trend (24 Hours) */}
+        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <svg className="w-4 h-4 text-[#1f6fb5] dark:text-sky-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+              </svg>
+              <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                {isEn ? "Power & Energy Trend (24 Hours)" : "Tren Daya & Energi (24 Jam)"}
+              </h3>
             </div>
-            <div>
-              <span className="text-slate-400 block mb-1">Electricity LWBP Rate (Rp/kWh)</span>
-              <input
-                type="number"
-                value={electricityLwbpRate}
-                onChange={(e) => setElectricityLwbpRate(parseFloat(e.target.value) || 0)}
-                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 rounded-xl text-slate-800 dark:text-slate-200 font-mono focus:outline-none"
-              />
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {renderEnergyBarToggle()}
+              {renderExpandButton("energy_bar")}
             </div>
-            <div>
-              <span className="text-slate-400 block mb-1">Water Rate (Rp/m³)</span>
-              <input
-                type="number"
-                value={waterRate}
-                onChange={(e) => setWaterRate(parseFloat(e.target.value) || 0)}
-                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 rounded-xl text-slate-800 dark:text-slate-200 font-mono focus:outline-none"
-              />
-            </div>
+          </div>
+
+          <div className="p-3.5 flex-1">
+            <Warehouse7EnergyBarChart
+              points={energyBarPoints24h}
+              barMode={energyBarMode}
+              isDark={isDark}
+              loading={false}
+              language={language}
+            />
           </div>
         </div>
       </div>
+
+      {/* Full-Screen Chart Zoom Modals (Exact WH-7 Experience) */}
+      <Warehouse7ChartZoomModal
+        open={expandedChart === "voltage"}
+        onClose={() => setExpandedChart(null)}
+        title={isEn ? "Voltage Trend (24 Hours)" : "Tren Tegangan (24 Jam)"}
+        badge={`PM-DW3 • ${chartVoltMode === "ll" ? "380V (L-L)" : "220V (L-N)"}`}
+        rangeLabel={isEn ? "Range: Today (00:00 – 23:59 WIB)" : "Rentang: Hari Ini (00:00 – 23:59 WIB)"}
+        metaText={isEn ? "15-minute resolution preview" : "Resolusi 15 menit (preview)"}
+        headerExtra={renderVoltModeToggle(chartVoltMode, setChartVoltMode)}
+        language={language}
+      >
+        <Warehouse7VoltageTrendChart
+          points={voltagePoints24h}
+          mode={chartVoltMode}
+          isDark={isDark}
+          loading={false}
+          language={language}
+          fillHeight
+        />
+      </Warehouse7ChartZoomModal>
+
+      <Warehouse7ChartZoomModal
+        open={expandedChart === "realtime_kw"}
+        onClose={() => setExpandedChart(null)}
+        title={isEn ? "Realtime Active Power (kW)" : "Grafik kW Realtime"}
+        badge={`PM-DW3 • ${formatNum(WATER_PM_PREVIEW.activePowerKw, 1)} kW`}
+        rangeLabel={
+          rtWindow === "1h"
+            ? isEn
+              ? "Window: Last 1 Hour (Rolling)"
+              : "Rentang: 1 Jam Terakhir (Rolling)"
+            : rtWindow === "6h"
+              ? isEn
+                ? "Window: Last 6 Hours (Rolling)"
+                : "Rentang: 6 Jam Terakhir (Rolling)"
+              : isEn
+                ? "Window: Last 24 Hours (Rolling)"
+                : "Rentang: 24 Jam Terakhir (Rolling)"
+        }
+        metaText={isEn ? "Static preview until Water Power Meter API is wired" : "Preview statis hingga API Power Meter Air dihubungkan"}
+        headerExtra={renderRtWindowToggle()}
+        language={language}
+      >
+        <Warehouse7RealtimeKwChart
+          points={realtimeKwPoints}
+          windowKey={rtWindow}
+          isDark={isDark}
+          loading={false}
+          language={language}
+          fillHeight
+        />
+      </Warehouse7ChartZoomModal>
+
+      <Warehouse7ChartZoomModal
+        open={expandedChart === "energy_bar"}
+        onClose={() => setExpandedChart(null)}
+        title={isEn ? "Power & Energy Trend (24 Hours)" : "Tren Daya & Energi (24 Jam)"}
+        badge={energyBarMode === "hourly" ? (isEn ? "Hourly kWh" : "Energi per Jam") : isEn ? "Cumulative kWh" : "Energi Kumulatif"}
+        rangeLabel={isEn ? "Range: Today (00:00 – 23:00 WIB)" : "Rentang: Hari Ini (00:00 – 23:00 WIB)"}
+        metaText={`${isEn ? "Today Total" : "Total Hari Ini"}: ${formatNum(WATER_PM_PREVIEW.todayKwh, 1)} kWh`}
+        headerExtra={renderEnergyBarToggle()}
+        language={language}
+      >
+        <Warehouse7EnergyBarChart
+          points={energyBarPoints24h}
+          barMode={energyBarMode}
+          isDark={isDark}
+          loading={false}
+          language={language}
+          fillHeight
+        />
+      </Warehouse7ChartZoomModal>
     </div>
   );
 }

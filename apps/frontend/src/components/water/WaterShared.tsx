@@ -62,44 +62,74 @@ export function ManualDataBadge({ compact = false }: { compact?: boolean }) {
 }
 
 /**
- * Clean 3-tab sub-navigation strip for Utility Consumption -> Water:
- * Overview (/air) | Distribusi Air (/air/distribusi) | Laporan (/air/laporan)
+ * Compact pencil/edit icon link directing users straight to the Water Report input page
  */
-export function WaterSubNav({ active }: { active: "overview" | "distribution" | "report" }) {
+export function ReportEditIconLink({
+  to = "/air/laporan#enpi-config",
+  title,
+  label
+}: {
+  to?: string;
+  title?: string;
+  label?: string;
+}) {
   const { language } = useTranslation();
   const isEn = language === "en";
+  const tooltip = title || (isEn ? "Input / edit in Water Report page" : "Isi / edit di halaman Laporan Air");
+
+  return (
+    <Link
+      to={to}
+      title={tooltip}
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-[#e8f3ff] hover:bg-[#d3e8ff] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/35 transition shrink-0"
+    >
+      <svg className="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M16.862 4.487a2.1 2.1 0 112.97 2.97L7.5 19.79 3 21l1.21-4.5L16.862 4.487z"
+        />
+      </svg>
+      {label && <span>{label}</span>}
+    </Link>
+  );
+}
+
+/**
+ * Clean 5-tab sub-navigation strip for Utility Consumption -> Water:
+ * Overview (/air) | Distribusi Air (/air/distribusi) | EnPI/EnB (/air/enpi-enb) | Energy (/air/energy) | Laporan (/air/laporan)
+ */
+export function WaterSubNav({
+  active
+}: {
+  active: "overview" | "distribution" | "enpi" | "energy" | "report";
+}) {
+  const { language } = useTranslation();
+  const isEn = language === "en";
+
+  const tabCls = (isActive: boolean) =>
+    `px-3.5 py-2 rounded-t-lg text-xs font-extrabold tracking-wide transition-colors border-b-2 ${
+      isActive
+        ? "border-[#1f6fb5] dark:border-sky-400 text-[#002b5c] dark:text-sky-300 bg-[#e8f3ff]/70 dark:bg-sky-950/40"
+        : "border-transparent text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
+    }`;
 
   return (
     <div className="mb-4 border-b border-[#acd3ff] dark:border-slate-800">
       <nav className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin whitespace-nowrap py-1">
-        <Link
-          to="/air"
-          className={`px-3.5 py-2 rounded-t-lg text-xs font-extrabold tracking-wide transition-colors border-b-2 ${
-            active === "overview"
-              ? "border-[#1f6fb5] dark:border-sky-400 text-[#002b5c] dark:text-sky-300 bg-[#e8f3ff]/70 dark:bg-sky-950/40"
-              : "border-transparent text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
-          }`}
-        >
-          {isEn ? "Overview (Deep Well)" : "Overview (Deep Well)"}
+        <Link to="/air" className={tabCls(active === "overview")}>
+          Overview (Deep Well)
         </Link>
-        <Link
-          to="/air/distribusi"
-          className={`px-3.5 py-2 rounded-t-lg text-xs font-extrabold tracking-wide transition-colors border-b-2 ${
-            active === "distribution"
-              ? "border-[#1f6fb5] dark:border-sky-400 text-[#002b5c] dark:text-sky-300 bg-[#e8f3ff]/70 dark:bg-sky-950/40"
-              : "border-transparent text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
-          }`}
-        >
+        <Link to="/air/distribusi" className={tabCls(active === "distribution")}>
           {isEn ? "Water Distribution" : "Distribusi Air"}
         </Link>
-        <Link
-          to="/air/laporan"
-          className={`px-3.5 py-2 rounded-t-lg text-xs font-extrabold tracking-wide transition-colors border-b-2 ${
-            active === "report"
-              ? "border-[#1f6fb5] dark:border-sky-400 text-[#002b5c] dark:text-sky-300 bg-[#e8f3ff]/70 dark:bg-sky-950/40"
-              : "border-transparent text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
-          }`}
-        >
+        <Link to="/air/enpi-enb" className={tabCls(active === "enpi")}>
+          EnPI/EnB
+        </Link>
+        <Link to="/air/energy" className={tabCls(active === "energy")}>
+          Energy
+        </Link>
+        <Link to="/air/laporan" className={tabCls(active === "report")}>
           {isEn ? "Report" : "Laporan"}
         </Link>
       </nav>

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ManualDataBadge, WaterSubNav } from "../../components/water/WaterShared";
 import {
@@ -12,9 +12,11 @@ import {
   deleteWaterDistributionDaily,
   fetchWaterDistributionDaily,
   fetchWaterDistributionHistory,
+  fetchWaterEnpiSettings,
   getWibMonthIso,
   getWibTodayIso,
   saveWaterDistributionDaily,
+  saveWaterEnpiSettings,
   type WaterDailyEntryInput,
   type WaterHistoryDateSummary
 } from "../../services/water.service";
@@ -53,12 +55,33 @@ function shiftIsoDate(dateIso: string, deltaDays: number): string {
 export default function WaterReport() {
   const { language } = useTranslation();
   const isEn = language === "en";
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const enpiSectionRef = useRef<HTMLDivElement | null>(null);
+  const [highlightEnpi, setHighlightEnpi] = useState(false);
 
   const initialDate = useMemo(() => {
     const q = searchParams.get("date");
     return q && /^\d{4}-\d{2}-\d{2}$/.test(q) ? q : getWibTodayIso();
   }, [searchParams]);
+
+  // ── EnPI / EnB & Meter Calibration State ─────────────────────────────────
+  const [enbSecInput, setEnbSecInput] = useState<string>("");
+  const [targetSecInput, setTargetSecInput] = useState<string>("");
+  const [meterCalDateInput, setMeterCalDateInput] = useState<string>("");
+  const [meterCalNoteInput, setMeterCalNoteInput] = useState<string>("");
+  const [baselinePeriodInput, setBaselinePeriodInput] = useState<string>("Jan – Des 2025 (12 bulan)");
+  const [baselineMethodInput, setBaselineMethodInput] = useState<string>("Rata-rata tertimbang (SEC)");
+  const [relevantVarsInput, setRelevantVarsInput] = useState<string>(
+    "Jam operasi pompa, tekanan discharge, groundwater level, volume produksi"
+  );
+  const [reviewNotesInput, setReviewNotesInput] = useState<string>(
+    "Dievaluasi minimal 1 kali/tahun atau bila ada perubahan signifikan."
+  );
+  const [enpiUpdatedMeta, setEnpiUpdatedMeta] = useState<{ by: string | null; at: string | null } | null>(null);
+  const [loadingEnpi, setLoadingEnpi] = useState<boolean>(false);
+  const [savingEnpi, setSavingEnpi] = useState<boolean>(false);
+  const [enpiFeedback, setEnpiFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);
   const [historyMonth, setHistoryMonth] = useState<string>(initialDate.slice(0, 7) || getWibMonthIso());
@@ -136,6 +159,88 @@ export default function WaterReport() {
   useEffect(() => {
     void loadHistory(historyMonth);
   }, [historyMonth, loadHistory]);
+
+  const loadEnpiConfig = useCallback(async () => {
+    setLoadingEnpi(true);
+    try {
+      const cfg = await fetchWaterEnpiSettings();
+      setEnbSecInput(cfg.enbSec !== null ? String(cfg.enbSec) : "");
+      setTargetSecInput(cfg.targetSec !== null ? String(cfg.targetSec) : "");
+      setMeterCalDateInput(cfg.meterCalibrationDate ?? "");
+      setMeterCalNoteInput(cfg.meterCalibrationNote ?? "");
+      setBaselinePeriodInput(cfg.baselinePeriod || "Jan – Des 2025 (12 bulan)");
+      setBaselineMethodInput(cfg.baselineMethod || "Rata-rata tertimbang (SEC)");
+      setRelevantVarsInput(
+        cfg.relevantVariables || "Jam operasi pompa, tekanan discharge, groundwater level, volume produksi"
+      );
+      setReviewNotesInput(
+        cfg.reviewNotes || "Dievaluasi minimal 1 kali/tahun atau bila ada perubahan signifikan."
+      );
+      setEnpiUpdatedMeta(cfg.updatedAt ? { by: cfg.updatedBy, at: cfg.updatedAt } : null);
+    } catch {
+      // keep form defaults
+    } finally {
+      setLoadingEnpi(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEnpiConfig();
+  }, [loadEnpiConfig]);
+
+  // Auto-scroll smoothly when navigated with #enpi-config from EnPI/EnB edit icon
+  useEffect(() => {
+    if (location.hash === "#enpi-config" && enpiSectionRef.current) {
+      setTimeout(() => {
+        enpiSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        setHighlightEnpi(true);
+        setTimeout(() => setHighlightEnpi(false), 2600);
+      }, 150);
+    }
+  }, [location.hash]);
+
+  const handleSaveEnpiConfig = async () => {
+    setSavingEnpi(true);
+    setEnpiFeedback(null);
+    try {
+      const parsePositive = (raw: string): number | null => {
+        const cleaned = raw.trim().replace(",", ".");
+        if (!cleaned) return null;
+        const n = Number(cleaned);
+        return Number.isFinite(n) && n > 0 ? Number(n.toFixed(4)) : null;
+      };
+
+      const saved = await saveWaterEnpiSettings({
+        enbSec: parsePositive(enbSecInput),
+        targetSec: parsePositive(targetSecInput),
+        meterCalibrationDate: meterCalDateInput.trim() || null,
+        meterCalibrationNote: meterCalNoteInput.trim() || null,
+        baselinePeriod: baselinePeriodInput.trim() || null,
+        baselineMethod: baselineMethodInput.trim() || null,
+        relevantVariables: relevantVarsInput.trim() || null,
+        reviewNotes: reviewNotesInput.trim() || null
+      });
+
+      setEnbSecInput(saved.enbSec !== null ? String(saved.enbSec) : "");
+      setTargetSecInput(saved.targetSec !== null ? String(saved.targetSec) : "");
+      setMeterCalDateInput(saved.meterCalibrationDate ?? "");
+      setMeterCalNoteInput(saved.meterCalibrationNote ?? "");
+      setEnpiUpdatedMeta(saved.updatedAt ? { by: saved.updatedBy, at: saved.updatedAt } : null);
+      setEnpiFeedback({
+        type: "success",
+        text: isEn
+          ? "Saved EnPI/EnB & Meter Calibration settings! Changes are live on the EnPI/EnB dashboard."
+          : "Pengaturan EnPI/EnB & Kalibrasi Meter berhasil disimpan! Nilai langsung aktif di halaman EnPI/EnB."
+      });
+    } catch (err: any) {
+      setEnpiFeedback({
+        type: "error",
+        text: err?.message || (isEn ? "Failed to save EnPI/EnB settings." : "Gagal menyimpan pengaturan EnPI/EnB.")
+      });
+    } finally {
+      setSavingEnpi(false);
+    }
+  };
 
   const handleDateChange = (nextDate: string) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
@@ -432,6 +537,13 @@ export default function WaterReport() {
           <div className="flex flex-wrap items-center gap-2">
             <ManualDataBadge />
             <Link
+              to="/air/enpi-enb"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-400/50 dark:border-emerald-500/35 transition"
+            >
+              <span>←</span>
+              <span>{isEn ? "View EnPI/EnB" : "Lihat EnPI/EnB"}</span>
+            </Link>
+            <Link
               to="/air/distribusi"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#e8f3ff] hover:bg-[#d6e9ff] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/30 transition"
             >
@@ -689,6 +801,217 @@ export default function WaterReport() {
           </div>
         </div>
       </section>
+
+      {/* ═══════════ NEW SECTION: INPUT PENGATURAN EnPI / EnB & KALIBRASI METER ═══════════ */}
+      <div
+        id="enpi-config"
+        ref={enpiSectionRef}
+        className={`rounded-xl border bg-white dark:bg-slate-950 shadow-sm overflow-hidden transition-all duration-300 scroll-mt-4 ${
+          highlightEnpi
+            ? "border-[#1f6fb5] ring-2 ring-sky-400/50 dark:border-sky-400"
+            : "border-[#acd3ff] dark:border-slate-800"
+        }`}
+      >
+        <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                <circle cx="12" cy="12" r="8" />
+                <circle cx="12" cy="12" r="3" />
+                <path strokeLinecap="round" d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+              </svg>
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100">
+                {isEn
+                  ? "EnPI / EnB Baseline, Target SEC & Meter Calibration Input"
+                  : "Input Energy Baseline (EnB), Target SEC & Kalibrasi Meter"}
+              </h2>
+              <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400">
+                {isEn
+                  ? "Values entered here directly populate the Energy Baseline (EnB), Target SEC, reference lines, and Meter Calibration fields on the EnPI/EnB sub-page."
+                  : "Nilai yang diisi di sini otomatis tampil pada card Energy Baseline (EnB), Target SEC, garis acuan grafik, dan Kalibrasi Meter di sub-page EnPI/EnB."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {enpiUpdatedMeta?.at && (
+              <span className="text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
+                {isEn ? "Updated by" : "Diperbarui"}: <strong>{enpiUpdatedMeta.by || "-"}</strong>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleSaveEnpiConfig}
+              disabled={savingEnpi || loadingEnpi}
+              className="px-4 py-1.5 rounded-lg text-xs font-extrabold bg-[#1f6fb5] hover:bg-[#185a96] text-white shadow-xs disabled:opacity-50 cursor-pointer transition"
+            >
+              {savingEnpi
+                ? isEn
+                  ? "Saving..."
+                  : "Menyimpan..."
+                : isEn
+                  ? "Save EnPI/EnB Settings"
+                  : "Simpan Pengaturan EnPI/EnB"}
+            </button>
+          </div>
+        </div>
+
+        {enpiFeedback && (
+          <div
+            className={`px-4 py-2.5 text-xs font-bold border-b flex items-center justify-between gap-2 ${
+              enpiFeedback.type === "success"
+                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
+                : "bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800/60"
+            }`}
+          >
+            <span>{enpiFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setEnpiFeedback(null)}
+              className="opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        <div className="p-4 space-y-4">
+          {loadingEnpi ? (
+            <div className="py-8 text-center text-xs font-bold text-[#47729f] dark:text-slate-400">
+              {isEn ? "Loading EnPI/EnB settings..." : "Memuat pengaturan EnPI/EnB..."}
+            </div>
+          ) : (
+            <>
+              {/* Primary 3 User Inputs: Energy Baseline (EnB), Target SEC, Kalibrasi Meter */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="rounded-xl border border-amber-300/80 dark:border-amber-700/50 bg-amber-50/45 dark:bg-amber-950/20 p-3">
+                  <label className="block text-[11px] font-extrabold text-amber-800 dark:text-amber-300 mb-1">
+                    Energy Baseline (EnB) <span className="font-mono font-bold">(kWh/m³)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    inputMode="decimal"
+                    placeholder="cth: 0.620"
+                    value={enbSecInput}
+                    onChange={(e) => setEnbSecInput(e.target.value)}
+                    className="w-full rounded-lg border border-amber-300 dark:border-amber-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                    {isEn ? "Baseline reference line on EnPI charts" : "Garis acuan baseline (kuning) di grafik EnPI"}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-cyan-300/80 dark:border-cyan-700/50 bg-cyan-50/45 dark:bg-cyan-950/20 p-3">
+                  <label className="block text-[11px] font-extrabold text-cyan-800 dark:text-cyan-300 mb-1">
+                    Target SEC <span className="font-mono font-bold">(kWh/m³)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    inputMode="decimal"
+                    placeholder="cth: 0.560"
+                    value={targetSecInput}
+                    onChange={(e) => setTargetSecInput(e.target.value)}
+                    className="w-full rounded-lg border border-cyan-300 dark:border-cyan-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                    {isEn ? "Target reference line on EnPI charts" : "Garis target SEC (biru) di grafik EnPI"}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-emerald-300/80 dark:border-emerald-700/50 bg-emerald-50/45 dark:bg-emerald-950/20 p-3">
+                  <label className="block text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300 mb-1">
+                    {isEn ? "Last Meter Calibration Date" : "Tanggal Kalibrasi Meter Terakhir"}
+                  </label>
+                  <input
+                    type="date"
+                    value={meterCalDateInput}
+                    onChange={(e) => setMeterCalDateInput(e.target.value)}
+                    className="w-full rounded-lg border border-emerald-300 dark:border-emerald-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                    {isEn ? "Displayed in Status Data & Instrumen" : "Tampil pada card Status Data & Instrumen"}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#acd3ff]/80 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/50 p-3">
+                  <label className="block text-[11px] font-extrabold text-[#002b5c] dark:text-slate-200 mb-1">
+                    {isEn ? "Calibration Note / Cert No." : "Keterangan Kalibrasi (Opsional)"}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    placeholder={isEn ? "e.g. Verified by Lab / Next Sep 2027" : "cth: Sertifikat Lab / Valid s/d Sep 2027"}
+                    value={meterCalNoteInput}
+                    onChange={(e) => setMeterCalNoteInput(e.target.value)}
+                    className="w-full rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                    {isEn ? "Optional certificate or technician note" : "Catatan tambahan kalibrasi meter"}
+                  </p>
+                </div>
+              </div>
+
+              {/* Additional EnB ISO 50001 Metadata Fields */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800/70">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                    {isEn ? "Baseline Period" : "Periode Baseline"}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={baselinePeriodInput}
+                    onChange={(e) => setBaselinePeriodInput(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                    {isEn ? "Determination Method" : "Metode Penetapan"}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={baselineMethodInput}
+                    onChange={(e) => setBaselineMethodInput(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                    {isEn ? "Relevant Variables / Normalization" : "Variabel Relevan / Normalisasi"}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={350}
+                    value={relevantVarsInput}
+                    onChange={(e) => setRelevantVarsInput(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                    {isEn ? "Review Notes" : "Catatan Review"}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={350}
+                    value={reviewNotesInput}
+                    onChange={(e) => setReviewNotesInput(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
       {/* ═══════════ MONTHLY REPORT HISTORY LOG ═══════════ */}
       <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">

@@ -156,3 +156,37 @@ export async function fetchWaterDistributionHistory(monthIso?: string): Promise<
   );
   return res.data;
 }
+
+export interface WaterEnpiSettings {
+  enbSec: number | null;
+  targetSec: number | null;
+  baselinePeriod: string;
+  baselineMethod: string;
+  relevantVariables: string;
+  reviewNotes: string;
+  meterCalibrationDate: string | null;
+  meterCalibrationNote: string | null;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface WaterEnpiSettingsInput {
+  enbSec?: number | null;
+  targetSec?: number | null;
+  baselinePeriod?: string | null;
+  baselineMethod?: string | null;
+  relevantVariables?: string | null;
+  reviewNotes?: string | null;
+  meterCalibrationDate?: string | null;
+  meterCalibrationNote?: string | null;
+}
+
+export async function fetchWaterEnpiSettings(): Promise<WaterEnpiSettings> {
+  const res = await getJson<{ success: boolean; data: WaterEnpiSettings }>("/water/enpi/settings");
+  return res.data;
+}
+
+export async function saveWaterEnpiSettings(input: WaterEnpiSettingsInput): Promise<WaterEnpiSettings> {
+  const res = await putJson<{ success: boolean; data: WaterEnpiSettings }>("/water/enpi/settings", input);
+  return res.data;
+}

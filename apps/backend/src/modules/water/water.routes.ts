@@ -4,12 +4,14 @@ import {
   deleteWaterDistributionDaily,
   getWaterDistributionDaily,
   getWaterDistributionSummary,
+  getWaterEnpiSettings,
   getWibTodayIso,
   isValidIsoDate,
   isValidYear,
   isValidYearMonth,
   listWaterDistributionHistory,
   upsertWaterDistributionDaily,
+  upsertWaterEnpiSettings,
   WATER_DIST_LINES
 } from "./water.service";
 
@@ -140,3 +142,37 @@ waterRouter.get("/water/distribution/history", authenticate, async (req, res, ne
     next(err);
   }
 });
+
+/**
+ * GET /api/v1/water/enpi/settings
+ * Returns user-configured Energy Baseline (EnB), Target SEC, and Meter Calibration date/note.
+ */
+waterRouter.get("/water/enpi/settings", authenticate, async (_req, res, next) => {
+  try {
+    const data = await getWaterEnpiSettings();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * PUT /api/v1/water/enpi/settings
+ * Saves user-configured Energy Baseline (EnB), Target SEC, and Meter Calibration settings.
+ */
+waterRouter.put(
+  "/water/enpi/settings",
+  authenticate,
+  authorize(writeRoles),
+  async (req, res, next) => {
+    try {
+      const user = (req as any).user;
+      const updatedBy = user?.name || user?.username || user?.email || "Operator";
+      const data = await upsertWaterEnpiSettings(req.body || {}, updatedBy);
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);

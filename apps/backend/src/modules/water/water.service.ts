@@ -550,3 +550,149 @@ export async function listWaterDistributionHistory(monthIso?: string): Promise<H
     updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null
   }));
 }
+
+// =============================================================================
+// Water EnPI / EnB & Meter Calibration Manual Configuration (PostgreSQL)
+// =============================================================================
+
+export interface WaterEnpiSettings {
+  enbSec: number | null;
+  targetSec: number | null;
+  baselinePeriod: string;
+  baselineMethod: string;
+  relevantVariables: string;
+  reviewNotes: string;
+  meterCalibrationDate: string | null;
+  meterCalibrationNote: string | null;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface WaterEnpiSettingsInput {
+  enbSec?: number | null;
+  targetSec?: number | null;
+  baselinePeriod?: string | null;
+  baselineMethod?: string | null;
+  relevantVariables?: string | null;
+  reviewNotes?: string | null;
+  meterCalibrationDate?: string | null;
+  meterCalibrationNote?: string | null;
+}
+
+const DEFAULT_ENPI_META = {
+  baselinePeriod: "Jan – Des 2025 (12 bulan)",
+  baselineMethod: "Rata-rata tertimbang (SEC)",
+  relevantVariables: "Jam operasi pompa, tekanan discharge, groundwater level, volume produksi",
+  reviewNotes: "Dievaluasi minimal 1 kali/tahun atau bila ada perubahan signifikan."
+};
+
+function toNullableSec(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Number(n.toFixed(4));
+}
+
+function toCleanText(v: unknown, maxLen: number): string | null {
+  if (typeof v !== "string") return null;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, maxLen) : null;
+}
+
+export async function getWaterEnpiSettings(): Promise<WaterEnpiSettings> {
+  const pool = getPostgresPool();
+  const res = await pool.query(
+    `SELECT
+       enb_sec,
+       target_sec,
+       baseline_period,
+       baseline_method,
+       relevant_variables,
+       review_notes,
+       TO_CHAR(meter_calibration_date, 'YYYY-MM-DD') AS meter_calibration_date_str,
+       meter_calibration_note,
+       updated_by,
+       updated_at
+     FROM water_enpi_settings
+     WHERE id = 1`
+  );
+
+  const row = res.rows[0];
+  if (!row) {
+    return {
+      enbSec: null,
+      targetSec: null,
+      baselinePeriod: DEFAULT_ENPI_META.baselinePeriod,
+      baselineMethod: DEFAULT_ENPI_META.baselineMethod,
+      relevantVariables: DEFAULT_ENPI_META.relevantVariables,
+      reviewNotes: DEFAULT_ENPI_META.reviewNotes,
+      meterCalibrationDate: null,
+      meterCalibrationNote: null,
+      updatedBy: null,
+      updatedAt: null
+    };
+  }
+
+  return {
+    enbSec: row.enb_sec !== null ? Number(row.enb_sec) : null,
+    targetSec: row.target_sec !== null ? Number(row.target_sec) : null,
+    baselinePeriod: row.baseline_period || DEFAULT_ENPI_META.baselinePeriod,
+    baselineMethod: row.baseline_method || DEFAULT_ENPI_META.baselineMethod,
+    relevantVariables: row.relevant_variables || DEFAULT_ENPI_META.relevantVariables,
+    reviewNotes: row.review_notes || DEFAULT_ENPI_META.reviewNotes,
+    meterCalibrationDate: row.meter_calibration_date_str || null,
+    meterCalibrationNote: row.meter_calibration_note || null,
+    updatedBy: row.updated_by || null,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null
+  };
+}
+
+export async function upsertWaterEnpiSettings(
+  input: WaterEnpiSettingsInput,
+  updatedBy: string
+): Promise<WaterEnpiSettings> {
+  const pool = getPostgresPool();
+  const enbSec = toNullableSec(input.enbSec);
+  const targetSec = toNullableSec(input.targetSec);
+  const baselinePeriod = toCleanText(input.baselinePeriod, 120) ?? DEFAULT_ENPI_META.baselinePeriod;
+  const baselineMethod = toCleanText(input.baselineMethod, 160) ?? DEFAULT_ENPI_META.baselineMethod;
+  const relevantVariables = toCleanText(input.relevantVariables, 400) ?? DEFAULT_ENPI_META.relevantVariables;
+  const reviewNotes = toCleanText(input.reviewNotes, 400) ?? DEFAULT_ENPI_META.reviewNotes;
+  const meterCalibrationDate = isValidIsoDate(input.meterCalibrationDate)
+    ? input.meterCalibrationDate.trim()
+    : null;
+  const meterCalibrationNote = toCleanText(input.meterCalibrationNote, 255);
+
+  await pool.query(
+    `INSERT INTO water_enpi_settings (
+       id, enb_sec, target_sec, baseline_period, baseline_method,
+       relevant_variables, review_notes, meter_calibration_date,
+       meter_calibration_note, updated_by, updated_at
+     ) VALUES (1, $1, $2, $3, $4, $5, $6, $7::date, $8, $9, NOW())
+     ON CONFLICT (id)
+     DO UPDATE SET
+       enb_sec = EXCLUDED.enb_sec,
+       target_sec = EXCLUDED.target_sec,
+       baseline_period = EXCLUDED.baseline_period,
+       baseline_method = EXCLUDED.baseline_method,
+       relevant_variables = EXCLUDED.relevant_variables,
+       review_notes = EXCLUDED.review_notes,
+       meter_calibration_date = EXCLUDED.meter_calibration_date,
+       meter_calibration_note = EXCLUDED.meter_calibration_note,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = NOW()`,
+    [
+      enbSec,
+      targetSec,
+      baselinePeriod,
+      baselineMethod,
+      relevantVariables,
+      reviewNotes,
+      meterCalibrationDate,
+      meterCalibrationNote,
+      updatedBy
+    ]
+  );
+
+  return getWaterEnpiSettings();
+}
