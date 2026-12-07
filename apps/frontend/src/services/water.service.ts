@@ -1,0 +1,158 @@
+import { deleteJson, getJson, putJson } from "./api.client";
+
+export interface WaterDailyLineEntry {
+  lineKey: string;
+  label: string;
+  shortLabel: string;
+  group: "factory2" | "factory1";
+  flowLpm: number | null;
+  flowM3h: number | null;
+  consumptionM3: number | null;
+  pctTotal: number | null;
+  notes: string | null;
+  enteredBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface WaterDailyReportPayload {
+  date: string;
+  hasAnyInput: boolean;
+  filledCount: number;
+  totalConsumptionM3: number | null;
+  factory2ConsumptionM3: number | null;
+  factory1ConsumptionM3: number | null;
+  totalFlowLpm: number | null;
+  totalFlowM3h: number | null;
+  entries: WaterDailyLineEntry[];
+}
+
+export interface WaterDailyEntryInput {
+  lineKey: string;
+  flowLpm?: number | null;
+  flowM3h?: number | null;
+  consumptionM3?: number | null;
+  notes?: string | null;
+}
+
+export interface WaterMonthlyDailyTrendPoint {
+  date: string;
+  day: number;
+  dayLabel: string;
+  totalM3: number | null;
+  factory2M3: number | null;
+  factory1M3: number | null;
+  byLine: Record<string, number | null>;
+}
+
+export interface WaterYtdMonthlyBucket {
+  month: string;
+  monthIndex: number;
+  totalM3: number;
+  factory2M3: number;
+  factory1M3: number;
+  hasData: boolean;
+}
+
+export interface WaterYtdLineBreakdown {
+  lineKey: string;
+  label: string;
+  shortLabel: string;
+  group: "factory2" | "factory1";
+  totalM3: number | null;
+  sharePct: number | null;
+}
+
+export interface WaterDistributionSummaryPayload {
+  date: string;
+  month: string;
+  year: string;
+  today: WaterDailyReportPayload;
+  monthlyDailyTrend: {
+    month: string;
+    daysInMonth: number;
+    hasAnyData: boolean;
+    totalMonthM3: number | null;
+    days: WaterMonthlyDailyTrendPoint[];
+  };
+  ytd: {
+    year: string;
+    hasAnyData: boolean;
+    totalYtdM3: number | null;
+    factory2YtdM3: number | null;
+    factory1YtdM3: number | null;
+    selectedMonthTotalM3: number | null;
+    monthlyTotals: WaterYtdMonthlyBucket[];
+    byLine: WaterYtdLineBreakdown[];
+  };
+}
+
+export interface WaterHistoryDateSummary {
+  date: string;
+  filledCount: number;
+  factory2M3: number | null;
+  factory1M3: number | null;
+  totalM3: number | null;
+  enteredBy: string | null;
+  updatedAt: string | null;
+}
+
+export function getWibTodayIso(): string {
+  const now = new Date();
+  const wibMs = now.getTime() + 7 * 60 * 60 * 1000;
+  return new Date(wibMs).toISOString().slice(0, 10);
+}
+
+export function getWibMonthIso(): string {
+  return getWibTodayIso().slice(0, 7);
+}
+
+export function getWibYearStr(): string {
+  return getWibTodayIso().slice(0, 4);
+}
+
+export async function fetchWaterDistributionDaily(dateIso?: string): Promise<WaterDailyReportPayload> {
+  const qs = dateIso ? `?date=${encodeURIComponent(dateIso)}` : "";
+  const res = await getJson<{ success: boolean; data: WaterDailyReportPayload }>(
+    `/water/distribution/daily${qs}`
+  );
+  return res.data;
+}
+
+export async function saveWaterDistributionDaily(
+  dateIso: string,
+  entries: WaterDailyEntryInput[]
+): Promise<WaterDailyReportPayload> {
+  const res = await putJson<{ success: boolean; data: WaterDailyReportPayload }>(
+    "/water/distribution/daily",
+    { date: dateIso, entries }
+  );
+  return res.data;
+}
+
+export async function deleteWaterDistributionDaily(dateIso: string): Promise<void> {
+  await deleteJson<{ success: boolean }>(`/water/distribution/daily/${encodeURIComponent(dateIso)}`);
+}
+
+export async function fetchWaterDistributionSummary(params?: {
+  date?: string;
+  month?: string;
+  year?: string;
+}): Promise<WaterDistributionSummaryPayload> {
+  const query = new URLSearchParams();
+  if (params?.date) query.set("date", params.date);
+  if (params?.month) query.set("month", params.month);
+  if (params?.year) query.set("year", params.year);
+  const qs = query.toString() ? `?${query.toString()}` : "";
+  const res = await getJson<{ success: boolean; data: WaterDistributionSummaryPayload }>(
+    `/water/distribution/summary${qs}`
+  );
+  return res.data;
+}
+
+export async function fetchWaterDistributionHistory(monthIso?: string): Promise<WaterHistoryDateSummary[]> {
+  const qs = monthIso ? `?month=${encodeURIComponent(monthIso)}` : "";
+  const res = await getJson<{ success: boolean; data: WaterHistoryDateSummary[] }>(
+    `/water/distribution/history${qs}`
+  );
+  return res.data;
+}

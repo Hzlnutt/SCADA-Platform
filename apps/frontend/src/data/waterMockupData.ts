@@ -188,7 +188,219 @@ export const OVERVIEW_OPERATIONAL_INFO = {
   tankSummaryNote: "Factory 2: Tank-1 & Tank-2 (100.000 L) • Factory 1: Tank-3 (100.000 L)"
 };
 
-// ── Mockup 2 (Water Distribution — SCADA Distribusi Air) ────────────────────
+// ── Canonical 15 Water Distribution Lines (Synced with Backend DB & Report) ──
+export interface WaterDistLineDef {
+  no: number;
+  lineKey: string;
+  label: string;
+  shortLabel: string;
+  group: "factory2" | "factory1";
+  color: string;
+  accent?: "normal" | "danger" | "amber";
+}
+
+export const WATER_DIST_LINE_DEFS: WaterDistLineDef[] = [
+  // Group 1 — Factory 2 (Main Manifold after Tank-1 & Tank-2; 8 consumption lines)
+  { no: 1, lineKey: "f2_multimedia", label: "Multimedia", shortLabel: "Multimedia", group: "factory2", color: "#3b82f6", accent: "normal" },
+  { no: 2, lineKey: "f2_hydrant", label: "Hydrant (Fact-2)", shortLabel: "Hydrant", group: "factory2", color: "#ef4444", accent: "danger" },
+  { no: 3, lineKey: "f2_sanitari_1", label: "Sanitari-1 (Fact-2)", shortLabel: "Sanitari-1", group: "factory2", color: "#10b981", accent: "normal" },
+  { no: 4, lineKey: "f2_sanitari_2", label: "Sanitari-2 (Fact-2)", shortLabel: "Sanitari-2", group: "factory2", color: "#0ea5e9", accent: "normal" },
+  { no: 5, lineKey: "f2_softener_1", label: "Softener-1", shortLabel: "Softener-1", group: "factory2", color: "#8b5cf6", accent: "normal" },
+  { no: 6, lineKey: "f2_softener_2", label: "Softener-2", shortLabel: "Softener-2", group: "factory2", color: "#22c55e", accent: "normal" },
+  { no: 7, lineKey: "f2_csr", label: "CSR", shortLabel: "CSR", group: "factory2", color: "#64748b", accent: "normal" },
+  { no: 8, lineKey: "f2_rw_1_3", label: "RW-1.3", shortLabel: "RW-1.3", group: "factory2", color: "#06b6d4", accent: "normal" },
+  // Group 2 — Factory 1 (Sub-Lines after Factory-1 Tank -> Flowmeter; 7 consumption lines)
+  { no: 9, lineKey: "f1_wfiu1", label: "WFIU1", shortLabel: "WFIU1", group: "factory1", color: "#2563eb", accent: "normal" },
+  { no: 10, lineKey: "f1_wfiu2", label: "WFIU2", shortLabel: "WFIU2", group: "factory1", color: "#14b8a6", accent: "normal" },
+  { no: 11, lineKey: "f1_wfiu3", label: "WFIU3", shortLabel: "WFIU3", group: "factory1", color: "#6366f1", accent: "normal" },
+  { no: 12, lineKey: "f1_sanitari_1", label: "Sanitari-1 (Fact-1)", shortLabel: "Sanitari-1", group: "factory1", color: "#059669", accent: "normal" },
+  { no: 13, lineKey: "f1_sanitari_2", label: "Sanitari-2 (Fact-1)", shortLabel: "Sanitari-2", group: "factory1", color: "#0284c7", accent: "normal" },
+  { no: 14, lineKey: "f1_hydrant", label: "Hydrant (Fact-1)", shortLabel: "Hydrant", group: "factory1", color: "#f43f5e", accent: "danger" },
+  { no: 15, lineKey: "f1_rw_2", label: "RW-2", shortLabel: "RW-2", group: "factory1", color: "#f59e0b", accent: "amber" }
+];
+
+export const WATER_DIST_LINE_MAP = new Map(WATER_DIST_LINE_DEFS.map((d) => [d.lineKey, d]));
+
+// Ordered visual slots for Flow Diagram List 1 (Tank-1 & Tank-2 -> 9 cards incl. empty Factory-1 pipeline + RW-1.3)
+export const DIST_DIAGRAM_LIST1_SLOTS: Array<
+  | { kind: "line"; lineKey: string }
+  | { kind: "pipeline"; id: string; label: string }
+> = [
+  { kind: "line", lineKey: "f2_multimedia" },
+  { kind: "line", lineKey: "f2_hydrant" },
+  { kind: "line", lineKey: "f2_sanitari_1" },
+  { kind: "line", lineKey: "f2_sanitari_2" },
+  { kind: "line", lineKey: "f2_softener_1" },
+  { kind: "line", lineKey: "f2_softener_2" },
+  { kind: "pipeline", id: "factory-1-pipeline", label: "Factory-1" },
+  { kind: "line", lineKey: "f2_csr" },
+  { kind: "line", lineKey: "f2_rw_1_3" }
+];
+
+// Ordered visual slots for Flow Diagram List 2 (Factory-1 Tank -> Flowmeter -> 7 cards incl. RW-2)
+export const DIST_DIAGRAM_LIST2_KEYS: string[] = [
+  "f1_wfiu1",
+  "f1_wfiu2",
+  "f1_wfiu3",
+  "f1_sanitari_1",
+  "f1_sanitari_2",
+  "f1_hydrant",
+  "f1_rw_2"
+];
+
+// Single active Deep Well pump shown on Distribution Flow Diagram (DW-4 removed per user spec)
+export const DIST_DW3_PUMP = {
+  id: "dw-3",
+  label: "DW-3",
+  status: "RUN" as const,
+  flowLpm: 306.0,
+  flowM3h: 18.36,
+  dailyM3: DW3_TODAY_M3
+};
+
+// Automatic static preview values for Flow Diagram nodes (15 lines incl. RW-1.3 & RW-2 + Flowmeter)
+// Used on Flow Diagram, Monthly Daily Trend & YTD Total while sensor APIs are pending.
+// NOTE: "Distribution Consumption (Today)" table uses ONLY real manual inputs from /air/laporan.
+export const DIST_DIAGRAM_PREVIEW_BY_KEY: Record<
+  string,
+  { flowLpm: number; flowM3h: number; dailyM3: number }
+> = {
+  // Factory 2 — List 1 (8 lines incl. RW-1.3)
+  f2_multimedia: { flowLpm: 19.6, flowM3h: 1.18, dailyM3: 28.3 },
+  f2_hydrant: { flowLpm: 4.2, flowM3h: 0.25, dailyM3: 6.0 },
+  f2_sanitari_1: { flowLpm: 14.5, flowM3h: 0.87, dailyM3: 20.9 },
+  f2_sanitari_2: { flowLpm: 12.8, flowM3h: 0.77, dailyM3: 18.5 },
+  f2_softener_1: { flowLpm: 16.4, flowM3h: 0.98, dailyM3: 23.6 },
+  f2_softener_2: { flowLpm: 11.9, flowM3h: 0.71, dailyM3: 17.1 },
+  f2_csr: { flowLpm: 5.1, flowM3h: 0.31, dailyM3: 7.4 },
+  f2_rw_1_3: { flowLpm: 9.6, flowM3h: 0.58, dailyM3: 13.8 },
+  // Factory 1 — List 2 after Flowmeter (7 lines incl. RW-2)
+  f1_wfiu1: { flowLpm: 88.4, flowM3h: 5.30, dailyM3: 127.2 },
+  f1_wfiu2: { flowLpm: 79.2, flowM3h: 4.75, dailyM3: 114.0 },
+  f1_wfiu3: { flowLpm: 108.5, flowM3h: 6.51, dailyM3: 156.2 },
+  f1_sanitari_1: { flowLpm: 44.2, flowM3h: 2.65, dailyM3: 63.6 },
+  f1_sanitari_2: { flowLpm: 39.8, flowM3h: 2.39, dailyM3: 57.4 },
+  f1_hydrant: { flowLpm: 14.1, flowM3h: 0.85, dailyM3: 20.4 },
+  f1_rw_2: { flowLpm: 40.3, flowM3h: 2.42, dailyM3: 58.0 }
+};
+
+export const DIST_FLOWMETER_F1_PREVIEW = {
+  flowLpm: 414.5,
+  flowM3h: 24.87,
+  todayM3: FACTORY1_TANK3_TODAY_M3
+};
+
+// Deterministic automatic Daily Trend generator for any calendar month (1..daysInMonth)
+export function buildAutoMonthlyDailyTrend(monthIso: string) {
+  const [yStr, mStr] = monthIso.split("-");
+  const year = Number(yStr) || 2026;
+  const month = Number(mStr) || 12;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+
+  const days = Array.from({ length: daysInMonth }, (_, idx) => {
+    const day = idx + 1;
+    const dd = String(day).padStart(2, "0");
+    // Deterministic smooth operational wave per day (no random flicker on re-render)
+    const wave = 1 + 0.065 * Math.sin((day + month * 2) * 0.55) + 0.03 * Math.cos(day * 1.1);
+    const byLine: Record<string, number> = {};
+    let f2Sum = 0;
+    let f1Sum = 0;
+
+    for (const def of WATER_DIST_LINE_DEFS) {
+      const base = DIST_DIAGRAM_PREVIEW_BY_KEY[def.lineKey]?.dailyM3 ?? 10;
+      const lineWave = 1 + 0.04 * Math.sin((day + def.no * 3) * 0.6);
+      const val = Number((base * wave * lineWave).toFixed(1));
+      byLine[def.lineKey] = val;
+      if (def.group === "factory2") f2Sum += val;
+      else f1Sum += val;
+    }
+
+    const factory2M3 = Number(f2Sum.toFixed(1));
+    const factory1M3 = Number(f1Sum.toFixed(1));
+    const totalM3 = Number((factory2M3 + factory1M3).toFixed(1));
+
+    return {
+      date: `${monthIso}-${dd}`,
+      day,
+      dayLabel: dd,
+      totalM3,
+      factory2M3,
+      factory1M3,
+      byLine
+    };
+  });
+
+  const totalMonthM3 = Number(days.reduce((acc, d) => acc + d.totalM3, 0).toFixed(1));
+  return { month: monthIso, daysInMonth, totalMonthM3, days };
+}
+
+// Deterministic automatic YTD Monthly & 15-Line Breakdown (Jan–Dec) including RW-1.3 & RW-2
+export function buildAutoYtdConsumption(yearStr: string, selectedMonthIso: string) {
+  const year = Number(yearStr) || 2026;
+  // Monthly seasonality multipliers (Jan..Dec)
+  const seasonFactors = [0.96, 0.91, 1.02, 0.98, 1.04, 1.01, 1.05, 1.03, 0.99, 1.06, 1.02, 1.00];
+
+  const baseF2Daily = WATER_DIST_LINE_DEFS.filter((d) => d.group === "factory2").reduce(
+    (s, d) => s + (DIST_DIAGRAM_PREVIEW_BY_KEY[d.lineKey]?.dailyM3 ?? 0),
+    0
+  );
+  const baseF1Daily = WATER_DIST_LINE_DEFS.filter((d) => d.group === "factory1").reduce(
+    (s, d) => s + (DIST_DIAGRAM_PREVIEW_BY_KEY[d.lineKey]?.dailyM3 ?? 0),
+    0
+  );
+
+  const monthlyTotals = Array.from({ length: 12 }, (_, idx) => {
+    const m = idx + 1;
+    const days = new Date(Date.UTC(year, m, 0)).getUTCDate();
+    const factor = seasonFactors[idx] * (year === 2026 ? 1 : year === 2025 ? 0.96 : 0.92);
+    const factory2M3 = Number((baseF2Daily * days * factor).toFixed(1));
+    const factory1M3 = Number((baseF1Daily * days * factor).toFixed(1));
+    const totalM3 = Number((factory2M3 + factory1M3).toFixed(1));
+    return {
+      month: `${yearStr}-${String(m).padStart(2, "0")}`,
+      monthIndex: m,
+      factory2M3,
+      factory1M3,
+      totalM3
+    };
+  });
+
+  const totalYtdM3 = Number(monthlyTotals.reduce((a, b) => a + b.totalM3, 0).toFixed(1));
+  const factory2YtdM3 = Number(monthlyTotals.reduce((a, b) => a + b.factory2M3, 0).toFixed(1));
+  const factory1YtdM3 = Number(monthlyTotals.reduce((a, b) => a + b.factory1M3, 0).toFixed(1));
+
+  const selectedMonthBucket =
+    monthlyTotals.find((b) => b.month === selectedMonthIso) ?? monthlyTotals[monthlyTotals.length - 1];
+
+  const baseTotalDaily = baseF2Daily + baseF1Daily;
+  const byLine = WATER_DIST_LINE_DEFS.map((def) => {
+    const daily = DIST_DIAGRAM_PREVIEW_BY_KEY[def.lineKey]?.dailyM3 ?? 0;
+    const ratio = baseTotalDaily > 0 ? daily / baseTotalDaily : 0;
+    const ytdM3 = Number((totalYtdM3 * ratio).toFixed(1));
+    const sharePct = Number((ratio * 100).toFixed(1));
+    return {
+      lineKey: def.lineKey,
+      label: def.label,
+      shortLabel: def.shortLabel,
+      group: def.group,
+      color: def.color,
+      totalM3: ytdM3,
+      sharePct
+    };
+  });
+
+  return {
+    year: yearStr,
+    totalYtdM3,
+    factory2YtdM3,
+    factory1YtdM3,
+    selectedMonthTotalM3: selectedMonthBucket.totalM3,
+    monthlyTotals,
+    byLine
+  };
+}
+
+// ── Mockup 2 (Water Distribution — Legacy Static Fallbacks) ─────────────────
 export const DIST_SOURCE_PUMPS = [
   { id: "dw-3", label: "DW-3", status: "RUN" as const, flowLpm: 157.4, dailyM3: 227.0 },
   { id: "dw-4", label: "DW-4", status: "RUN" as const, flowLpm: 164.4, dailyM3: 213.2 }

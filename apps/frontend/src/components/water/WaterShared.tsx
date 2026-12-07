@@ -33,10 +33,39 @@ export function StaticApiBadge({ compact = false }: { compact?: boolean }) {
 }
 
 /**
- * Clean 2-tab sub-navigation strip for Utility Consumption -> Water:
- * Overview (/air) | Distribusi Air (/air/distribusi)
+ * Compact badge indicating data comes from real PostgreSQL manual report inputs
  */
-export function WaterSubNav({ active }: { active: "overview" | "distribution" }) {
+export function ManualDataBadge({ compact = false }: { compact?: boolean }) {
+  const { language } = useTranslation();
+  const isEn = language === "en";
+  return (
+    <span
+      title={
+        isEn
+          ? "Real data from User Water Distribution Report (saved in PostgreSQL)"
+          : "Data real dari input Laporan Distribusi Air user (tersimpan di PostgreSQL)"
+      }
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 whitespace-nowrap shrink-0 select-none"
+    >
+      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+      <span>
+        {compact
+          ? isEn
+            ? "User Report"
+            : "Input Laporan"
+          : isEn
+            ? "Manual Report Data (Live DB)"
+            : "Data Input Laporan (Live DB)"}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * Clean 3-tab sub-navigation strip for Utility Consumption -> Water:
+ * Overview (/air) | Distribusi Air (/air/distribusi) | Laporan (/air/laporan)
+ */
+export function WaterSubNav({ active }: { active: "overview" | "distribution" | "report" }) {
   const { language } = useTranslation();
   const isEn = language === "en";
 
@@ -62,6 +91,16 @@ export function WaterSubNav({ active }: { active: "overview" | "distribution" })
           }`}
         >
           {isEn ? "Water Distribution" : "Distribusi Air"}
+        </Link>
+        <Link
+          to="/air/laporan"
+          className={`px-3.5 py-2 rounded-t-lg text-xs font-extrabold tracking-wide transition-colors border-b-2 ${
+            active === "report"
+              ? "border-[#1f6fb5] dark:border-sky-400 text-[#002b5c] dark:text-sky-300 bg-[#e8f3ff]/70 dark:bg-sky-950/40"
+              : "border-transparent text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
+          }`}
+        >
+          {isEn ? "Report" : "Laporan"}
         </Link>
       </nav>
     </div>
@@ -251,6 +290,7 @@ export function WaterZoomModal({
   onClose,
   title,
   subtitle,
+  badge = "static",
   headerExtra,
   children
 }: {
@@ -258,6 +298,7 @@ export function WaterZoomModal({
   onClose: () => void;
   title: string;
   subtitle?: string;
+  badge?: "static" | "manual" | "none";
   headerExtra?: ReactNode;
   children: ReactNode;
 }) {
@@ -296,7 +337,8 @@ export function WaterZoomModal({
               <h3 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-white uppercase tracking-wide">
                 {title}
               </h3>
-              <StaticApiBadge compact />
+              {badge === "static" && <StaticApiBadge compact />}
+              {badge === "manual" && <ManualDataBadge compact />}
             </div>
             {subtitle && (
               <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 mt-0.5">

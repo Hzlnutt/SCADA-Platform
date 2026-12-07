@@ -1,0 +1,142 @@
+import { Router } from "express";
+import { authenticate, authorize } from "../auth/auth.middleware";
+import {
+  deleteWaterDistributionDaily,
+  getWaterDistributionDaily,
+  getWaterDistributionSummary,
+  getWibTodayIso,
+  isValidIsoDate,
+  isValidYear,
+  isValidYearMonth,
+  listWaterDistributionHistory,
+  upsertWaterDistributionDaily,
+  WATER_DIST_LINES
+} from "./water.service";
+
+export const waterRouter = Router();
+
+const writeRoles = [
+  "admin",
+  "senior_unit_head",
+  "unit_head_utility",
+  "unit_head_hvac",
+  "unit_head",
+  "kashift_utility_hvac",
+  "kashift_utility",
+  "kashift_hvac",
+  "leader",
+  "team_head",
+  "operator_utility",
+  "operator_hvac",
+  "operator"
+];
+
+/**
+ * GET /api/v1/water/distribution/lines
+ * Returns canonical list of 15 water distribution lines (Factory 2 + Factory 1).
+ */
+waterRouter.get("/water/distribution/lines", authenticate, (_req, res) => {
+  res.json({ success: true, data: WATER_DIST_LINES });
+});
+
+/**
+ * GET /api/v1/water/distribution/daily?date=YYYY-MM-DD
+ * Returns all manual consumption inputs for a single date (defaults to WIB today).
+ */
+waterRouter.get("/water/distribution/daily", authenticate, async (req, res, next) => {
+  try {
+    const todayIso = getWibTodayIso();
+    const dateIso = isValidIsoDate(req.query.date) ? req.query.date.trim() : todayIso;
+    const data = await getWaterDistributionDaily(dateIso);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * PUT /api/v1/water/distribution/daily
+ * Upserts manual daily distribution consumption entries for a date.
+ */
+waterRouter.put(
+  "/water/distribution/daily",
+  authenticate,
+  authorize(writeRoles),
+  async (req, res, next) => {
+    try {
+      const todayIso = getWibTodayIso();
+      const rawDate = req.body?.date;
+      const dateIso = isValidIsoDate(rawDate) ? rawDate.trim() : todayIso;
+      const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+
+      const user = (req as any).user;
+      const enteredBy = user?.name || user?.username || user?.email || "Operator";
+
+      const data = await upsertWaterDistributionDaily(dateIso, entries, enteredBy);
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * DELETE /api/v1/water/distribution/daily/:date
+ * Deletes all manual entries for the specified YYYY-MM-DD date.
+ */
+waterRouter.delete(
+  "/water/distribution/daily/:date",
+  authenticate,
+  authorize(writeRoles),
+  async (req, res, next) => {
+    try {
+      const dateIso = req.params.date;
+      if (!isValidIsoDate(dateIso)) {
+        res.status(400).json({ success: false, message: "Invalid date format (expected YYYY-MM-DD)" });
+        return;
+      }
+      await deleteWaterDistributionDaily(dateIso);
+      res.json({ success: true, date: dateIso });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/water/distribution/summary?date=YYYY-MM-DD&month=YYYY-MM&year=YYYY
+ * Aggregated payload for WaterDistribution page:
+ * - Today's user-entered distribution consumption table
+ * - Daily trend across full selected month
+ * - Monthly YTD totals (Jan-Dec) & line breakdown (including RW-1.3 & RW-2)
+ */
+waterRouter.get("/water/distribution/summary", authenticate, async (req, res, next) => {
+  try {
+    const todayIso = getWibTodayIso();
+    const dateIso = isValidIsoDate(req.query.date) ? req.query.date.trim() : todayIso;
+    const monthIso = isValidYearMonth(req.query.month) ? req.query.month.trim() : dateIso.slice(0, 7);
+    const yearStr = isValidYear(req.query.year) ? req.query.year.trim() : monthIso.slice(0, 4);
+
+    const data = await getWaterDistributionSummary({ dateIso, monthIso, yearStr });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/v1/water/distribution/history?month=YYYY-MM
+ * Lists submitted daily report dates with summary totals for the Water Report page.
+ */
+waterRouter.get("/water/distribution/history", authenticate, async (req, res, next) => {
+  try {
+    const monthIso = isValidYearMonth(req.query.month) ? req.query.month.trim() : undefined;
+    const data = await listWaterDistributionHistory(monthIso);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});

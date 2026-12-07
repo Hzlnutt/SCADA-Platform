@@ -42,6 +42,7 @@ import ElectricityReport from "../pages/utilities/ElectricityReport";
 import PmHealthMonitor from "../pages/utilities/PmHealthMonitor";
 import WaterOverview from "../pages/utilities/WaterOverview";
 import WaterDistribution from "../pages/utilities/WaterDistribution";
+import WaterReport from "../pages/utilities/WaterReport";
 import GasOverview from "../pages/utilities/GasOverview";
 import GasDistribution from "../pages/utilities/GasDistribution";
 import Hvac from "../pages/utilities/Hvac";
@@ -130,6 +131,8 @@ export const AppRouter = () => {
             <Route path="air">
               <Route index element={<WaterOverview />} />
               <Route path="distribusi" element={<WaterDistribution />} />
+              <Route path="laporan" element={<WaterReport />} />
+              <Route path="report" element={<Navigate to="/air/laporan" replace />} />
               <Route path="energy" element={<Navigate to="/air" replace />} />
             </Route>
             <Route path="gas">

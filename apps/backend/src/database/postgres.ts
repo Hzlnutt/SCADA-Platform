@@ -177,6 +177,26 @@ export const ensurePostgresTables = async () => {
     `);
 
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS water_distribution_daily_logs (
+        id SERIAL PRIMARY KEY,
+        log_date DATE NOT NULL,
+        line_key VARCHAR(40) NOT NULL,
+        flow_lpm NUMERIC(12,3),
+        flow_m3h NUMERIC(12,3),
+        consumption_m3 NUMERIC(14,3),
+        notes TEXT,
+        entered_by VARCHAR(100),
+        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+        UNIQUE (log_date, line_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_water_dist_logs_date
+        ON water_distribution_daily_logs (log_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_water_dist_logs_line
+        ON water_distribution_daily_logs (line_key, log_date DESC);
+    `);
+
+    await pool.query(`
       ALTER TABLE water_telemetry ADD COLUMN IF NOT EXISTS water_kwh NUMERIC(15,3);
     `).catch(() => {});
 

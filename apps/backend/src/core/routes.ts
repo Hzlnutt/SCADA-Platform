@@ -14,6 +14,7 @@ import { auditRouter } from "../modules/audit";
 import { warehouseRouter } from "../modules/warehouse";
 import { pmHealthRouter } from "../modules/pm-health";
 import { currencyRouter } from "../modules/currency";
+import { waterRouter } from "../modules/water";
 import { mockScadaRouter } from "../modules/mock-scada/mock-scada.routes";
 import { getMongoDb } from "../database/mongo";
 import { getPostgresPool } from "../database/postgres";
@@ -98,6 +99,7 @@ export const registerRoutes = (app: Express) => {
   router.use(warehouseRouter);
   router.use(pmHealthRouter);
   router.use(currencyRouter);
+  router.use(waterRouter);
 
   app.use("/api/v1", router);
   if (process.env.NODE_ENV !== "production" && process.env.ENABLE_MOCK_SCADA === "true") {
