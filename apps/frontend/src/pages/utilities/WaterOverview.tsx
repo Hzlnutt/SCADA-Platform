@@ -1,1265 +1,929 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { usePageActive } from "../../hooks/usePageActive";
-import { Bar, Doughnut, Line } from "react-chartjs-2";
-import { PageHeader } from "../../components/ui/PageHeader";
+import { useMemo, useState } from "react";
+import { Line } from "react-chartjs-2";
+import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
-import { DonutChart } from "../../components/charts/DonutChart";
-import { getJson, postJson } from "../../services/api.client";
-import { getSocket } from "../../services/socket.service";
 import { useSystemStore } from "../../store/system.store";
-import { useConfigStore } from "../../store/config.store";
-import { calculateWaterCost } from "../../utils/water";
-import { ApiSourcesPanel } from "../machines/MachineConfig";
-import { useAuthStore } from "../../store/auth.store";
-import { canAccessConfigAndAudit } from "../../utils/roles";
-
-// Standard formatting helpers
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(value);
-
-const getLocalTodayString = () => {
-  const d = new Date();
-  const yr = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, "0");
-  const dy = String(d.getDate()).padStart(2, "0");
-  return `${yr}-${mo}-${dy}`;
-};
-
-// Simple Sparkline helper for cards
-function Sparkline({ color }: { color: string }) {
-  const points = useMemo(() => Array.from({ length: 12 }, () => 10 + Math.random() * 20), []);
-  return (
-    <svg className="absolute bottom-0 left-0 w-full h-8 opacity-25" viewBox="0 0 100 30" preserveAspectRatio="none">
-      <path
-        d={points.map((p, i) => `${i === 0 ? "M" : "L"} ${(i / (points.length - 1)) * 100} ${30 - p}`).join(" ")}
-        fill="none"
-        stroke={color}
-        strokeWidth="1.5"
-      />
-    </svg>
-  );
-}
-
-// Icon Definitions
-const IconGrid = () => (
-  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-    <rect x="3" y="3" width="7" height="7" rx="1" />
-    <rect x="14" y="3" width="7" height="7" rx="1" />
-    <rect x="3" y="14" width="7" height="7" rx="1" />
-    <rect x="14" y="14" width="7" height="7" rx="1" />
-  </svg>
-);
-
-const IconSettings = () => (
-  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <circle cx="12" cy="12" r="3" />
-    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-  </svg>
-);
-
-const IconPower = () => (
-  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-    <line x1="12" y1="2" x2="12" y2="12" />
-  </svg>
-);
-
-// Animated Wave Indicator for Tanks
-function TankLiquidIndicator({ percentage, height = 120, label, color = "sky" }: { percentage: number; height?: number; label: string; color?: "emerald" | "sky" | "teal" }) {
-  const wavesColor = {
-    sky: { bg: "bg-sky-500/80", wave: "rgba(14, 165, 233, 0.45)" },
-    emerald: { bg: "bg-emerald-500/80", wave: "rgba(16, 185, 129, 0.45)" },
-    teal: { bg: "bg-teal-500/80", wave: "rgba(20, 184, 166, 0.45)" }
-  }[color];
-
-  return (
-    <div className="relative border border-slate-200/50 dark:border-slate-800 rounded-2xl bg-slate-50 dark:bg-slate-900/50 p-4 shadow-inner flex flex-col items-center justify-between w-full">
-      <div className="text-center z-10">
-        <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">{label}</h4>
-      </div>
-
-      <div className="relative my-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden w-24 flex items-end" style={{ height }}>
-        {/* Animated wave */}
-        <div 
-          className={`absolute w-full transition-all duration-1000 ease-out ${wavesColor.bg}`}
-          style={{ height: `${percentage}%` }}
-        >
-          {/* Top wave visual */}
-          <div className="absolute top-0 left-0 right-0 h-2 -mt-1 overflow-hidden opacity-80">
-            <svg viewBox="0 0 100 20" preserveAspectRatio="none" className="w-[200%] h-full animate-wave" style={{ fill: wavesColor.wave }}>
-              <path d="M0 10 Q 25 20, 50 10 T 100 10 T 150 10 T 200 10 L 200 20 L 0 20 Z" />
-            </svg>
-          </div>
-        </div>
-
-        {/* Center overlay label */}
-        <div className="absolute inset-0 flex items-center justify-center font-extrabold font-mono text-lg text-slate-700 dark:text-slate-200 z-10 drop-shadow-[0_2px_4px_rgba(255,255,255,0.8)] dark:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
-          {percentage}%
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// Sub-page nav tabs component
-function WaterSubNav() {
-  return (
-    <div className="flex border-b border-slate-200 dark:border-slate-800 mb-6 overflow-x-auto scrollbar-thin whitespace-nowrap">
-      <Link
-        to="/air"
-        className="border-b-2 border-cyan-500 px-4 py-2.5 text-xs font-extrabold text-cyan-600 dark:text-cyan-400 tracking-wider uppercase transition-all duration-200"
-      >
-        Overview
-      </Link>
-      <Link
-        to="/air/distribusi"
-        className="border-b-2 border-transparent hover:border-slate-300 dark:hover:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400 tracking-wider uppercase transition-all duration-200"
-      >
-        Distribusi Air
-      </Link>
-      <Link
-        to="/air/energy"
-        className="border-b-2 border-transparent hover:border-slate-300 dark:hover:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400 tracking-wider uppercase transition-all duration-200"
-      >
-        Energy
-      </Link>
-    </div>
-  );
-}
+import { useTranslation } from "../../i18n/useTranslation";
+import {
+  CylindricalTankSvg,
+  StaticApiBadge,
+  TargetCircularGauge,
+  WaterSubNav,
+  WaterZoomModal,
+  ZoomExpandButton
+} from "../../components/water/WaterShared";
+import {
+  formatIdInt,
+  formatIdNum,
+  formatIdRp,
+  OVERVIEW_ALARM_EVENT,
+  OVERVIEW_BRANCH_LINES,
+  OVERVIEW_CONSUMPTION_TABLE,
+  OVERVIEW_DW3_NODE,
+  OVERVIEW_OPERATIONAL_INFO,
+  OVERVIEW_PUMP_ENERGY,
+  OVERVIEW_PUMP_STATUS,
+  OVERVIEW_TREND_24H,
+  OVERVIEW_WATER_QUALITY,
+  WATER_KPI_STATIC,
+  WATER_TANKS_STATIC
+} from "../../data/waterMockupData";
 
 export default function WaterOverview() {
-  const isPageActive = usePageActive();
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
-  const waterConfig = useConfigStore((state) => state.waterConfig);
+  const { language } = useTranslation();
+  const isEn = language === "en";
+  const [zoomView, setZoomView] = useState<"diagram" | "trend" | null>(null);
+  const [diagramZoom, setDiagramZoom] = useState<number>(100);
 
-  const [chartStartDate, setChartStartDate] = useState(getLocalTodayString);
-  const [chartEndDate, setChartEndDate] = useState(getLocalTodayString);
-  const [range, setRange] = useState<"hour" | "day" | "custom">("day");
-  
-  const role = useAuthStore((state) => state.user?.role ?? "user");
-  const canAccessConfig = canAccessConfigAndAudit(role);
-  const [showConfigPanel, setShowConfigPanel] = useState(false);
-  const [apiSourceUrls, setApiSourceUrls] = useState<Record<string, string>>({});
-  const [jsonKeyMap, setJsonKeyMap] = useState<Record<string, string>>({});
-  const [apiLiveData, setApiLiveData] = useState<Record<string, any>>({});
-
-  const [summaryData, setSummaryData] = useState<any>(null);
-  const [chartLoading, setChartLoading] = useState(true);
-
-  // Submersible pump manual toggle overrides
-  const [dw3PumpState, setDw3PumpState] = useState(true);
-  const [dw4PumpState, setDw4PumpState] = useState(true);
-
-  // Simulated drifting SCADA values
-  const [scadaJitter, setScadaJitter] = useState({
-    dw3Output: 48.1,
-    dw4Output: 48.1,
-    dw3Flow: 221.5,
-    dw4Flow: 150.7,
-    dw3Pressure: 4.3,
-    dw4Pressure: 4.6,
-    dw3Current: 18.4,
-    dw4Current: 14.7,
-    dw3Tds: 247,
-    dw4Tds: 207,
-    dw3Ph: 7.3,
-    dw4Ph: 6.9,
-    // Storage Tanks
-    tank1Level: 67,
-    tank2Level: 92,
-    factoryTankLevel: 74,
-    tank1Inflow: 154,
-    tank1Outflow: 112,
-    tank2Inflow: 90,
-    tank2Outflow: 73,
-    factoryTankInflow: 73,
-    factoryTankOutflow: 93
-  });
-
-  // Load API configurations
-  useEffect(() => {
-    getJson<{ success: boolean; rows?: any[] | null }>("/config/api-sources-map?unitId=water")
-      .then((res) => {
-        const urls: Record<string, string> = {};
-        const keys: Record<string, string> = {};
-        if (res && res.rows) {
-          res.rows.forEach((row: any) => {
-            if (row.tagKey) {
-              urls[row.tagKey] = row.url || "";
-              keys[row.tagKey] = row.jsonKey || "";
-            }
-          });
+  const trendChartData = useMemo(
+    () => ({
+      labels: OVERVIEW_TREND_24H.labels,
+      datasets: [
+        {
+          label: "Total",
+          data: OVERVIEW_TREND_24H.total,
+          borderColor: "#f59e0b",
+          backgroundColor: isDark ? "rgba(245, 158, 11, 0.14)" : "rgba(245, 158, 11, 0.16)",
+          borderWidth: 2.2,
+          pointRadius: 2.5,
+          pointBackgroundColor: "#f59e0b",
+          tension: 0.32,
+          fill: true
+        },
+        {
+          label: "DW-3",
+          data: OVERVIEW_TREND_24H.dw3,
+          borderColor: "#0ea5e9",
+          backgroundColor: isDark ? "rgba(14, 165, 233, 0.10)" : "rgba(14, 165, 233, 0.12)",
+          borderWidth: 2,
+          pointRadius: 2.2,
+          pointBackgroundColor: "#0ea5e9",
+          tension: 0.32,
+          fill: true
+        },
+        {
+          label: "DW-4",
+          data: OVERVIEW_TREND_24H.dw4,
+          borderColor: "#10b981",
+          backgroundColor: isDark ? "rgba(16, 185, 129, 0.10)" : "rgba(16, 185, 129, 0.12)",
+          borderWidth: 2,
+          pointRadius: 2.2,
+          pointBackgroundColor: "#10b981",
+          tension: 0.32,
+          fill: true
         }
-        setApiSourceUrls(urls);
-        setJsonKeyMap(keys);
-      })
-      .catch((err) => {
-        console.error("Failed to load API sources map for Water:", err);
-      });
-  }, []);
+      ]
+    }),
+    [isDark]
+  );
 
-  // Poll active API endpoints
-  useEffect(() => {
-    let isMounted = true;
-    const pollApi = async () => {
-      if (!isPageActive) return;
-      const uniqueUrls = Array.from(new Set(Object.values(apiSourceUrls).filter((u) => u.trim())));
-      if (uniqueUrls.length === 0) return;
-
-      const data: Record<string, any> = {};
-      await Promise.all(
-        uniqueUrls.map(async (url) => {
-          try {
-            const res = await postJson<{ success: boolean; data?: any }>("/config/api-sources/test", {
-              url,
-              method: "GET"
-            });
-            if (res && res.success && res.data) {
-              data[url] = res.data;
-            } else {
-              data[url] = null;
-            }
-          } catch (e) {
-            console.error("Error polling water API url:", url, e);
-            data[url] = null;
+  const trendChartOptions = useMemo<ChartOptions<"line">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: {
+          position: "top",
+          align: "end",
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            usePointStyle: true,
+            pointStyle: "circle",
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 10.5, weight: "bold" }
           }
-        })
-      );
-
-      if (isMounted) {
-        setApiLiveData(data);
+        },
+        tooltip: {
+          backgroundColor: isDark ? "#0f172a" : "#ffffff",
+          titleColor: isDark ? "#f8fafc" : "#002b5c",
+          bodyColor: isDark ? "#e2e8f0" : "#334155",
+          borderColor: isDark ? "#334155" : "#acd3ff",
+          borderWidth: 1,
+          callbacks: {
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} m³/h`
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(172, 211, 255, 0.35)" },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 9.5, weight: "bold" },
+            maxRotation: 0
+          }
+        },
+        y: {
+          min: 0,
+          max: 40,
+          ticks: {
+            stepSize: 10,
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 10, weight: "bold" }
+          },
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(172, 211, 255, 0.35)" },
+          title: {
+            display: true,
+            text: "m³/h",
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 10, weight: "bold" }
+          }
+        }
       }
-    };
+    }),
+    [isDark]
+  );
 
-    pollApi();
-    const interval = setInterval(pollApi, 1000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [apiSourceUrls, isPageActive]);
-
-  // Fetch PostgreSQL/MongoDB consolidated telemetry analytics
-  const fetchAnalyticsData = useCallback(() => {
-    if (!isPageActive) return;
-    setChartLoading(true);
-    let url = `/analytics/water?`;
-    if (range === "custom") {
-      url += `from=${chartStartDate}&to=${chartEndDate}`;
-    } else if (range === "hour") {
-      const todayStr = getLocalTodayString();
-      url += `from=${todayStr}&to=${todayStr}`;
-    } else {
-      url += `year=${new Date().getFullYear()}`;
-    }
-
-    getJson<{ data: any }>(url)
-      .then((res) => {
-        setSummaryData(res.data);
-        setChartLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to load water telemetry analytics:", err);
-        setChartLoading(false);
-      });
-  }, [range, chartStartDate, chartEndDate, isPageActive]);
-
-  useEffect(() => {
-    fetchAnalyticsData();
-  }, [fetchAnalyticsData]);
-
-  // Real-time jitter simulator for telemetry values
-  useEffect(() => {
-    const runJitter = () => {
-      if (!isPageActive) return;
-      setScadaJitter((prev) => {
-        const factor = (v: number, min: number, max: number, delta: number) => {
-          const next = v + (Math.random() * 2 - 1) * delta;
-          return Number(Math.max(min, Math.min(max, next)).toFixed(1));
-        };
-        return {
-          dw3Output: factor(prev.dw3Output, 30, 80, 0.4),
-          dw4Output: factor(prev.dw4Output, 30, 80, 0.4),
-          dw3Flow: dw3PumpState ? factor(prev.dw3Flow, 200, 240, 1.5) : 0,
-          dw4Flow: dw4PumpState ? factor(prev.dw4Flow, 130, 170, 1.2) : 0,
-          dw3Pressure: dw3PumpState ? factor(prev.dw3Pressure, 3.8, 4.8, 0.05) : 0,
-          dw4Pressure: dw4PumpState ? factor(prev.dw4Pressure, 4.1, 5.1, 0.04) : 0,
-          dw3Current: dw3PumpState ? factor(prev.dw3Current, 17.5, 19.5, 0.1) : 0,
-          dw4Current: dw4PumpState ? factor(prev.dw4Current, 13.8, 15.8, 0.08) : 0,
-          dw3Tds: Math.round(factor(prev.dw3Tds, 230, 260, 0.8)),
-          dw4Tds: Math.round(factor(prev.dw4Tds, 195, 220, 0.7)),
-          dw3Ph: factor(prev.dw3Ph, 7.1, 7.5, 0.02),
-          dw4Ph: factor(prev.dw4Ph, 6.7, 7.1, 0.02),
-          // Storage Tanks
-          tank1Level: Math.round(factor(prev.tank1Level, 60, 75, 0.5)),
-          tank2Level: Math.round(factor(prev.tank2Level, 85, 96, 0.4)),
-          factoryTankLevel: Math.round(factor(prev.factoryTankLevel, 70, 82, 0.6)),
-          tank1Inflow: Math.round(factor(prev.tank1Inflow, 140, 170, 1)),
-          tank1Outflow: Math.round(factor(prev.tank1Outflow, 100, 125, 1)),
-          tank2Inflow: Math.round(factor(prev.tank2Inflow, 80, 100, 1)),
-          tank2Outflow: Math.round(factor(prev.tank2Outflow, 65, 80, 0.8)),
-          factoryTankInflow: Math.round(factor(prev.factoryTankInflow, 65, 85, 0.9)),
-          factoryTankOutflow: Math.round(factor(prev.factoryTankOutflow, 85, 105, 1.2))
-        };
-      });
-    };
-
-    const interval = setInterval(runJitter, 1000);
-    return () => clearInterval(interval);
-  }, [dw3PumpState, dw4PumpState, isPageActive]);
-
-  // Bind values to configured API endpoint, or fall back to simulated jitter
-  const getVal = useCallback((tagKey: string, fallback: number): number | string => {
-    const url = apiSourceUrls[tagKey] || "";
-    if (!url.trim()) return fallback;
-    if (apiLiveData[url] === null) return "Gagal Polling API";
-    const jsonKey = jsonKeyMap[tagKey] || tagKey.split("/")[1];
-    if (!jsonKey) return fallback;
-    const val = apiLiveData[url]?.[jsonKey];
-    if (val === undefined || val === null || isNaN(Number(val))) return fallback;
-    return Number(val);
-  }, [apiSourceUrls, jsonKeyMap, apiLiveData]);
-
-  const isDw3Offline = useMemo(() => {
-    const urls = [
-      apiSourceUrls["dw3/flow_rate"],
-      apiSourceUrls["dw3/pressure"],
-      apiSourceUrls["dw3/current"],
-      apiSourceUrls["dw3/tds"],
-      apiSourceUrls["dw3/ph"]
-    ].filter((u) => u && u.trim());
-    return urls.length > 0 && urls.every((u) => apiLiveData[u] === null);
-  }, [apiSourceUrls, apiLiveData]);
-
-  const isDw4Offline = useMemo(() => {
-    const urls = [
-      apiSourceUrls["dw4/flow_rate"],
-      apiSourceUrls["dw4/pressure"],
-      apiSourceUrls["dw4/current"],
-      apiSourceUrls["dw4/tds"],
-      apiSourceUrls["dw4/ph"]
-    ].filter((u) => u && u.trim());
-    return urls.length > 0 && urls.every((u) => apiLiveData[u] === null);
-  }, [apiSourceUrls, apiLiveData]);
-
-  const renderMetric = (val: number | string, unit: string) => {
-    if (val === "Gagal Polling API" || val === "GAGAL POLLING API") {
-      return <span className="text-amber-400 font-bold text-xs">Gagal Polling API</span>;
-    }
+  const renderOverviewDiagram = (scalePct = 100) => {
+    const scale = scalePct / 100;
     return (
-      <>
-        {val} <span className="text-[10px] text-slate-500 font-normal">{unit}</span>
-      </>
+      <div className="overflow-x-auto scrollbar-thin">
+        <div className="min-w-[820px] flex justify-center rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-gradient-to-br from-[#f5faff] via-[#eef6ff] to-[#e6f2ff] dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-950 p-4">
+          <div
+            className="w-full max-w-[980px] mx-auto transition-transform duration-150 origin-top"
+            style={scale !== 1 ? { transform: `scale(${scale})`, marginBottom: `${Math.max(0, (scale - 1) * 280)}px` } : undefined}
+          >
+            <div className="grid grid-cols-12 items-center gap-2">
+              {/* Column A (3 cols): Deep Well DW-3 */}
+              <div className="col-span-3 flex flex-col items-center">
+                <div className="w-full rounded-xl border border-sky-400/50 dark:border-sky-700/60 bg-white/95 dark:bg-slate-900/95 p-3 shadow-sm">
+                  <div className="flex items-center justify-between gap-1.5 mb-2">
+                    <div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                        Deep Well
+                      </div>
+                      <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">
+                        {OVERVIEW_DW3_NODE.name}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-500 text-white shadow-xs">
+                      {OVERVIEW_DW3_NODE.status}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-11 h-24 rounded-lg border border-sky-300/70 dark:border-sky-800 bg-gradient-to-b from-slate-100 via-sky-100 to-sky-500/40 dark:from-slate-800 dark:via-sky-950 dark:to-sky-700/50 flex flex-col items-center justify-between py-1.5 shrink-0">
+                      <div className="w-6 h-1.5 rounded-full bg-slate-500 dark:bg-slate-400" />
+                      <div className="w-1.5 flex-1 bg-sky-500/80 my-1 rounded-full" />
+                      <div className="w-5 h-5 rounded-md bg-[#1f6fb5] text-white flex items-center justify-center text-[9px] font-extrabold shadow-xs">
+                        P
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1.5 text-[10.5px]">
+                      <div>
+                        <div className="text-[9.5px] font-bold text-[#47729f] dark:text-slate-400">Flow</div>
+                        <div className="font-mono font-extrabold text-[#002b5c] dark:text-sky-300 leading-tight">
+                          {formatIdNum(OVERVIEW_DW3_NODE.flowLpm, 1)} L/min
+                        </div>
+                        <div className="font-mono text-[9.5px] font-semibold text-[#47729f] dark:text-slate-400">
+                          ({formatIdNum(OVERVIEW_DW3_NODE.flowM3h, 2)} m³/h)
+                        </div>
+                      </div>
+                      <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                        <div className="text-[9.5px] font-bold text-[#47729f] dark:text-slate-400">
+                          {isEn ? "Total (Today)" : "Total (Hari Ini)"}
+                        </div>
+                        <div className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                          {formatIdNum(OVERVIEW_DW3_NODE.todayM3, 1)} m³
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex items-center gap-1 text-[10px] font-bold text-[#1f6fb5] dark:text-sky-400">
+                  <span>Supply</span>
+                  <svg className="w-8 h-3" viewBox="0 0 36 12" fill="none">
+                    <path d="M1 6h28" stroke="currentColor" strokeWidth="2.5" strokeDasharray="4 3" />
+                    <path d="M27 2l7 4-7 4V2z" fill="currentColor" />
+                  </svg>
+                </div>
+              </div>
+
+              {/* Column B (5 cols): 3 Cylindrical Water Tanks */}
+              <div className="col-span-5 flex flex-col items-center">
+                <div className="flex items-end justify-center gap-1.5 w-full">
+                  <CylindricalTankSvg
+                    name={WATER_TANKS_STATIC.tank1.name}
+                    capacityL={WATER_TANKS_STATIC.tank1.capacityL}
+                    levelPct={WATER_TANKS_STATIC.tank1.levelPct}
+                    volumeL={WATER_TANKS_STATIC.tank1.volumeL}
+                  />
+                  <svg className="w-5 h-6 mb-10 text-sky-500 shrink-0" viewBox="0 0 24 24" fill="none">
+                    <path d="M2 12h15" stroke="currentColor" strokeWidth="2.6" />
+                    <path d="M15 7l7 5-7 5V7z" fill="currentColor" />
+                  </svg>
+                  <CylindricalTankSvg
+                    name={WATER_TANKS_STATIC.tank2.name}
+                    capacityL={WATER_TANKS_STATIC.tank2.capacityL}
+                    levelPct={WATER_TANKS_STATIC.tank2.levelPct}
+                    volumeL={WATER_TANKS_STATIC.tank2.volumeL}
+                  />
+                  <svg className="w-5 h-6 mb-10 text-sky-500 shrink-0" viewBox="0 0 24 24" fill="none">
+                    <path d="M2 12h15" stroke="currentColor" strokeWidth="2.6" />
+                    <path d="M15 7l7 5-7 5V7z" fill="currentColor" />
+                  </svg>
+                  <CylindricalTankSvg
+                    name={WATER_TANKS_STATIC.tank3.name}
+                    capacityL={WATER_TANKS_STATIC.tank3.capacityL}
+                    levelPct={WATER_TANKS_STATIC.tank3.levelPct}
+                    volumeL={WATER_TANKS_STATIC.tank3.volumeL}
+                    large
+                  />
+                </div>
+              </div>
+
+              {/* Column C (4 cols): Distribusi ke Utilitas & Produksi (7 Lines) */}
+              <div className="col-span-4 pl-2 border-l-2 border-sky-400/60 dark:border-sky-500/40 relative">
+                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#002b5c] dark:text-sky-300 mb-2 pl-1">
+                  {isEn ? "Distribution to Utility & Production" : "Distribusi ke Utilitas & Produksi"}
+                </div>
+                <div className="space-y-1.5">
+                  {OVERVIEW_BRANCH_LINES.map((line) => {
+                    const accentCls =
+                      line.tone === "danger"
+                        ? "border-rose-300/80 dark:border-rose-700/60 bg-rose-50/75 dark:bg-rose-950/30"
+                        : line.tone === "amber"
+                          ? "border-amber-300/80 dark:border-amber-700/60 bg-amber-50/75 dark:bg-amber-950/30"
+                          : "border-[#acd3ff]/80 dark:border-slate-700 bg-white/95 dark:bg-slate-900/90";
+                    return (
+                      <div key={line.id} className="flex items-center gap-1.5">
+                        <span className="w-3 h-0.5 bg-sky-500/80 shrink-0 -ml-2" />
+                        <div
+                          className={`flex-1 rounded-lg border px-2.5 py-1 flex items-center justify-between gap-2 shadow-2xs ${accentCls}`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                line.tone === "danger"
+                                  ? "bg-rose-500"
+                                  : line.tone === "amber"
+                                    ? "bg-amber-500"
+                                    : "bg-sky-500"
+                              }`}
+                            />
+                            <span className="text-[11px] font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                              {line.label}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 font-mono text-[10.5px] shrink-0">
+                            <span className="font-bold text-[#1f6fb5] dark:text-sky-300">
+                              {formatIdNum(line.flowM3h, 1)} m³/h
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700">|</span>
+                            <span className="font-extrabold text-emerald-700 dark:text-emerald-400">
+                              {formatIdNum(line.dailyM3, 1)} m³
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     );
   };
 
-  // Read status from API or switch override
-  const getStatus = useCallback((tagKey: string, fallback: boolean) => {
-    const url = apiSourceUrls[tagKey] || "";
-    if (!url.trim()) return fallback;
-    const jsonKey = jsonKeyMap[tagKey] || tagKey.split("/")[1];
-    if (!jsonKey) return fallback;
-    const val = apiLiveData[url]?.[jsonKey];
-    if (val === undefined || val === null) return fallback;
-    return val === true || val === 1 || String(val).toLowerCase() === "run" || String(val).toLowerCase() === "on" || String(val).toLowerCase() === "running";
-  }, [apiSourceUrls, jsonKeyMap, apiLiveData]);
-
-  // Top metric numbers
-  const todayM3 = useMemo(() => summaryData?.summary?.todayM3 || (scadaJitter.dw3Output + scadaJitter.dw4Output), [summaryData, scadaJitter]);
-  const dw3Today = useMemo(() => summaryData?.summary?.perDeviceSummary?.find((d: any) => d.deviceId === "dw3")?.todayM3 || scadaJitter.dw3Output, [summaryData, scadaJitter]);
-  const dw4Today = useMemo(() => summaryData?.summary?.perDeviceSummary?.find((d: any) => d.deviceId === "dw4")?.todayM3 || scadaJitter.dw4Output, [summaryData, scadaJitter]);
-
-  // Progressive water bill calculations
-  const waterRateConfig = waterConfig || { taxRate: 0.20, ar: 0.18, tiers: [] };
-  const totalCost = useMemo(() => calculateWaterCost(todayM3, waterRateConfig), [todayM3, waterRateConfig]);
-  const dw3Cost = useMemo(() => calculateWaterCost(dw3Today, waterRateConfig), [dw3Today, waterRateConfig]);
-  const dw4Cost = useMemo(() => calculateWaterCost(dw4Today, waterRateConfig), [dw4Today, waterRateConfig]);
-
-  // 1. Trend Chart Data
-  const trendChartData = useMemo(() => {
-    const labels = summaryData?.charts?.daily?.map((d: any) => d.day.substring(8)) || Array.from({ length: 15 }, (_, i) => `0${i+1}`);
-    const values = summaryData?.charts?.daily?.map((d: any) => d.value) || Array.from({ length: 15 }, (_, i) => 80 + Math.sin(i) * 20 + Math.random() * 8);
-    return {
-      labels,
-      datasets: [
-        {
-          label: "Flow Trend (m³)",
-          data: values,
-          borderColor: "#0ea5e9",
-          backgroundColor: "rgba(14, 165, 233, 0.05)",
-          fill: true,
-          tension: 0.35,
-          borderWidth: 2,
-          pointRadius: 2
-        }
-      ]
-    };
-  }, [summaryData]);
-
-  // 2. Output Donut Data
-  const donutSegments = useMemo(() => {
-    return [
-      { label: "Deepwell-3", value: dw3Today, color: "#3b82f6" },
-      { label: "Deepwell-4", value: dw4Today, color: "#10b981" }
-    ];
-  }, [dw3Today, dw4Today]);
-
-  // 3. Month vs Previous Month Chart Data
-  const monthlyComparisonData = useMemo(() => {
-    const labels = Array.from({ length: 12 }, (_, i) => ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"][i]);
-    const currentValues = summaryData?.charts?.monthly?.map((m: any) => m.value) || [1200, 1150, 1250, 1300, 1400, 1420, 1380, 1410, 1390, 1450, 1480, 1510];
-    const previousValues = currentValues.map((v: number) => v * 0.93 + (Math.random() * 80 - 40));
-    return {
-      labels,
-      datasets: [
-        {
-          label: "Bulan Ini",
-          data: currentValues,
-          backgroundColor: "#3b82f6",
-          borderRadius: 4,
-          barPercentage: 0.6,
-          categoryPercentage: 0.7
-        },
-        {
-          label: "Bulan Lalu",
-          data: previousValues,
-          backgroundColor: "#ef4444",
-          borderRadius: 4,
-          barPercentage: 0.6,
-          categoryPercentage: 0.7
-        }
-      ]
-    };
-  }, [summaryData]);
-
-  // Table parameters with live variables
-  const tableRows = useMemo(() => {
-    const list = [
-      { jalur: "Multimedia", sumber: "Main Distribution", flow: 11.4, pressure: 2.6, harian: 38.9, bulanan: 1628 },
-      { jalur: "Hydrant", sumber: "Main Distribution", flow: 24.1, pressure: 3.1, harian: 5.0, bulanan: 72 },
-      { jalur: "Sanitari-1", sumber: "Main Distribution", flow: 48.0, pressure: 3.3, harian: 33.5, bulanan: 837 },
-      { jalur: "Sanitari-2", sumber: "Main Distribution", flow: 43.6, pressure: 2.7, harian: 43.8, bulanan: 963 },
-      { jalur: "Softener-1", sumber: "Main Distribution", flow: 33.7, pressure: 5.2, harian: 58.1, bulanan: 1778 },
-      { jalur: "Softener-2", sumber: "Main Distribution", flow: 44.2, pressure: 2.5, harian: 39.4, bulanan: 1039 },
-      { jalur: "Factory-1", sumber: "Main Distribution", flow: 47.8, pressure: 4.3, harian: 92.1, bulanan: 2865 },
-      { jalur: "F1: WF1U1", sumber: "Factory-1 Distribution", flow: 2.9, pressure: 2.3, harian: 22.1, bulanan: 568 },
-      { jalur: "F1: WF1U2", sumber: "Factory-1 Distribution", flow: 27.2, pressure: 3.5, harian: 19.6, bulanan: 588 },
-      { jalur: "F1: WF1U3", sumber: "Factory-1 Distribution", flow: 7.5, pressure: 2.9, harian: 28.7, bulanan: 716 },
-      { jalur: "F1: Sanitari-1", sumber: "Factory-1 Distribution", flow: 27.7, pressure: 2.0, harian: 15.0, bulanan: 481 },
-      { jalur: "F1: Sanitari-2", sumber: "Factory-1 Distribution", flow: 26.0, pressure: 3.3, harian: 12.0, bulanan: 418 },
-      { jalur: "F1: Hydrant", sumber: "Factory-1 Distribution", flow: 19.4, pressure: 5.7, harian: 3.0, bulanan: 51 },
-      { jalur: "CSR", sumber: "Main Distribution", flow: 8.2, pressure: 2.1, harian: 6.5, bulanan: 195 }
-    ];
-
-    // Jitter table flows slightly to make table feel dynamic
-    return list.map((item, index) => {
-      const factor = 1 + (Math.sin(Date.now() / 4000 + index) * 0.04);
-      return {
-        ...item,
-        flow: Number((item.flow * factor).toFixed(1)),
-        pressure: Number((item.pressure * factor).toFixed(1)),
-        harian: Number((item.harian * factor).toFixed(1)),
-        bulanan: Math.round(item.bulanan * factor)
-      };
-    });
-  }, [scadaJitter]);
-
-  const totalHarian = useMemo(() => tableRows.reduce((a, c) => a + c.harian, 0), [tableRows]);
-  const totalBulanan = useMemo(() => tableRows.reduce((a, c) => a + c.bulanan, 0), [tableRows]);
-
-  // Toggle handlers
-  const handleToggleDW3 = () => {
-    setDw3PumpState(!dw3PumpState);
-  };
-
-  const handleToggleDW4 = () => {
-    setDw4PumpState(!dw4PumpState);
-  };
-
   return (
-    <div className="space-y-6">
-      {/* HEADER ROW */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <PageHeader title="Water Utility — Overview" description="Pantau konsumsi sumur proses deepwell, tangki penyimpanan, dan distribusi air secara real-time." />
-        {canAccessConfig && (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowConfigPanel(true)}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shadow-sm"
-            >
-              🔌 API Sources Config
-            </button>
+    <div className="space-y-4 pb-6">
+      <WaterSubNav active="overview" />
+
+      {/* ═══════════ HEADER BANNER ═══════════ */}
+      <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-sky-500/12 border border-sky-400/40 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 3.25C12 3.25 6 10.1 6 14.25a6 6 0 1012 0C18 10.1 12 3.25 12 3.25z" />
+              </svg>
+            </span>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 tracking-tight truncate">
+                {isEn ? "DEEP WELL (RAW WATER)" : "DEEP WELL (AIR BAKU)"}
+              </h1>
+              <p className="text-[11px] sm:text-xs font-medium text-[#47729f] dark:text-slate-400">
+                {isEn
+                  ? "Production, Pump Operation, Tank Level & Raw Water Consumption Monitoring"
+                  : "Monitoring Produksi, Pompa, Tangki & Konsumsi Air"}
+              </p>
+            </div>
           </div>
-        )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <StaticApiBadge />
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              {isEn ? "System Normal" : "Sistem Normal"}
+            </span>
+          </div>
+        </div>
       </div>
 
-      {/* SUB PAGE TAB NAV */}
-      <WaterSubNav />
-
-      {/* ═══════════ SECTION A: OVERVIEW CARD ROW (Mockup 1) ═══════════ */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Card 1: TOTAL WATER CONSUMPTION */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm transition hover:shadow-md">
-          <Sparkline color="#0ea5e9" />
-          <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Total Water Consumption</span>
-              <div className="h-7 w-7 rounded-lg bg-sky-500/10 text-sky-500 flex items-center justify-center font-bold">💧</div>
+      {/* ═══════════ ROW 1: 7 EXECUTIVE KPI CARDS ═══════════ */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-7 gap-3">
+        {/* KPI 1: Total Produksi Hari Ini */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Total Production Today" : "Total Produksi Hari Ini"}
+            </span>
+            <span
+              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            />
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className="w-8 h-8 rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
+              </svg>
+            </span>
+            <div className="text-lg xl:text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 leading-tight">
+              {formatIdNum(WATER_KPI_STATIC.totalProductionTodayM3, 1)} <span className="text-xs font-bold">m³</span>
             </div>
-            <div className="text-3xl font-extrabold font-mono text-slate-800 dark:text-white">
-              {todayM3.toLocaleString("id-ID", { maximumFractionDigits: 1 })}
-              <span className="text-sm font-bold ml-1 text-slate-400">m³</span>
-            </div>
-            <div className="mt-2 text-[10px] text-slate-400">Akumulasi sumur proses hari ini</div>
+          </div>
+          <div className="mt-1.5 text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+            DW-3 : {formatIdNum(WATER_KPI_STATIC.dw3TodayM3, 1)} | DW-4 : {formatIdNum(WATER_KPI_STATIC.dw4TodayM3, 1)}
           </div>
         </div>
 
-        {/* Card 2: WATER CONSUMPTION (FACT SPLIT) */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm transition hover:shadow-md">
-          <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Water Consumption</span>
-              <div className="h-7 w-7 rounded-lg bg-indigo-500/10 text-indigo-500 flex items-center justify-center font-bold">🏢</div>
+        {/* KPI 2: Total Distribusi Hari Ini */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Total Distribution Today" : "Total Distribusi Hari Ini"}
+            </span>
+            <span
+              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            />
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className="w-8 h-8 rounded-lg bg-cyan-500/12 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <circle cx="12" cy="5" r="2.2" />
+                <circle cx="5" cy="18" r="2.2" />
+                <circle cx="19" cy="18" r="2.2" />
+                <path strokeLinecap="round" d="M12 7.2V12m0 0l-5.2 4.3M12 12l5.2 4.3" />
+              </svg>
+            </span>
+            <div className="text-lg xl:text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
+              {formatIdNum(WATER_KPI_STATIC.totalDistributionTodayM3, 1)} <span className="text-xs font-bold">m³</span>
             </div>
-            <div className="grid grid-cols-2 gap-2 mt-1">
-              <div>
-                <div className="text-[10px] font-bold text-slate-400 uppercase">Fact-1</div>
-                <div className="text-lg font-extrabold font-mono text-slate-800 dark:text-white">
-                  {(todayM3 * 0.6).toFixed(1)} <span className="text-xs text-slate-400">m³</span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] font-bold text-slate-400 uppercase">Fact-2</div>
-                <div className="text-lg font-extrabold font-mono text-slate-800 dark:text-white">
-                  {(todayM3 * 0.4).toFixed(1)} <span className="text-xs text-slate-400">m³</span>
-                </div>
-              </div>
-            </div>
+          </div>
+          <div className="mt-1.5 text-[10px] font-semibold text-[#47729f] dark:text-slate-400">
+            {isEn ? "To Utility & Production" : "Ke Utilitas & Produksi"}
           </div>
         </div>
 
-        {/* Card 3: DEEPWELL-3 */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm transition hover:shadow-md">
-          <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Deepwell-3</span>
-              <span className={`px-2 py-0.5 text-[8px] font-extrabold uppercase rounded-full ${dw3PumpState ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20" : "bg-rose-500/10 text-rose-500 border border-rose-500/20"}`}>
-                {dw3PumpState ? "RUN" : "STOP"}
+        {/* KPI 3: Level Tank-3 (Fact-1) */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+              Level Tank-3 (Fact-1)
+            </span>
+            <span
+              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            />
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className="w-8 h-8 rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <ellipse cx="12" cy="6" rx="7" ry="2.5" />
+                <path d="M5 6v12c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6" />
+                <path d="M5 13c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5" />
+              </svg>
+            </span>
+            <div className="text-lg xl:text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 leading-tight">
+              {WATER_TANKS_STATIC.tank3.levelPct} %
+            </div>
+          </div>
+          <div className="mt-1.5 text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+            ({formatIdInt(WATER_TANKS_STATIC.tank3.volumeL)} L / {formatIdInt(WATER_TANKS_STATIC.tank3.capacityL)} L)
+          </div>
+        </div>
+
+        {/* KPI 4: Level Tank-2 */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+              Level Tank-2
+            </span>
+            <span
+              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            />
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className="w-8 h-8 rounded-lg bg-teal-500/12 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <ellipse cx="12" cy="6" rx="7" ry="2.5" />
+                <path d="M5 6v12c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6" />
+                <path d="M5 10.5c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5" />
+              </svg>
+            </span>
+            <div className="text-lg xl:text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 leading-tight">
+              {WATER_TANKS_STATIC.tank2.levelPct} %
+            </div>
+          </div>
+          <div className="mt-1.5 text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+            ({formatIdInt(WATER_TANKS_STATIC.tank2.volumeL)} L / {formatIdInt(WATER_TANKS_STATIC.tank2.capacityL)} L)
+          </div>
+        </div>
+
+        {/* KPI 5: Konsumsi Energi */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Energy Consumption" : "Konsumsi Energi"}
+            </span>
+            <span
+              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            />
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
+              </svg>
+            </span>
+            <div className="text-lg xl:text-xl font-extrabold font-mono text-amber-600 dark:text-amber-400 leading-tight">
+              {formatIdNum(WATER_KPI_STATIC.energyPumpKwh, 1)} <span className="text-xs font-bold">kWh</span>
+            </div>
+          </div>
+          <div className="mt-1.5 text-[10px] font-semibold text-[#47729f] dark:text-slate-400">
+            ({isEn ? "Deep Well Pump" : "Pompa Deep Well"})
+          </div>
+        </div>
+
+        {/* KPI 6: Konsumsi Bulan Ini */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+              {isEn ? "Monthly Consumption" : "Konsumsi Bulan Ini"}
+            </span>
+            <span
+              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            />
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className="w-8 h-8 rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                <rect x="3" y="4" width="18" height="17" rx="2" />
+                <path strokeLinecap="round" d="M8 2v4M16 2v4M3 10h18" />
+              </svg>
+            </span>
+            <div className="text-lg xl:text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
+              {formatIdNum(WATER_KPI_STATIC.monthlyConsumptionM3, 1)} <span className="text-xs font-bold">m³</span>
+            </div>
+          </div>
+          <div className="mt-1.5 text-[10px] font-semibold text-[#47729f] dark:text-slate-400">
+            {isEn ? "Month-to-date total" : "Akumulasi bulan berjalan"}
+          </div>
+        </div>
+
+        {/* KPI 7: Capaian Target Bulan Ini */}
+        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex items-center justify-between gap-2.5">
+          <TargetCircularGauge percent={WATER_KPI_STATIC.monthlyTargetPct} size={52} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight">
+                {isEn ? "Monthly Target" : "Capaian Target Bulan Ini"}
               </span>
+              <span
+                title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
+                className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+              />
             </div>
-            <div className="grid grid-cols-3 gap-1">
-              <div>
-                <div className="text-[9px] font-bold text-slate-400 uppercase">Output</div>
-                <div className="text-sm font-extrabold font-mono text-slate-800 dark:text-white">
-                  {dw3Today.toFixed(1)}<span className="text-[10px] text-slate-400">m³</span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold text-slate-400 uppercase">RH Motor</div>
-                <div className="text-sm font-extrabold font-mono text-slate-800 dark:text-white">
-                  {dw3PumpState ? "8.1" : "0.0"}
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold text-slate-400 uppercase">Debit</div>
-                <div className="text-sm font-extrabold font-mono text-slate-800 dark:text-white">
-                  {(dw3PumpState ? scadaJitter.dw3Flow / 60 : 0).toFixed(1)}<span className="text-[9px] text-slate-400">m³/h</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Card 4: DEEPWELL-4 */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm transition hover:shadow-md">
-          <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Deepwell-4</span>
-              <span className={`px-2 py-0.5 text-[8px] font-extrabold uppercase rounded-full ${dw4PumpState ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20" : "bg-rose-500/10 text-rose-500 border border-rose-500/20"}`}>
-                {dw4PumpState ? "RUN" : "STOP"}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1">
-              <div>
-                <div className="text-[9px] font-bold text-slate-400 uppercase">Output</div>
-                <div className="text-sm font-extrabold font-mono text-slate-800 dark:text-white">
-                  {dw4Today.toFixed(1)}<span className="text-[10px] text-slate-400">m³</span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold text-slate-400 uppercase">RH Motor</div>
-                <div className="text-sm font-extrabold font-mono text-slate-800 dark:text-white">
-                  {dw4PumpState ? "8.1" : "0.0"}
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold text-slate-400 uppercase">Debit</div>
-                <div className="text-sm font-extrabold font-mono text-slate-800 dark:text-white">
-                  {(dw4PumpState ? scadaJitter.dw4Flow / 60 : 0).toFixed(1)}<span className="text-[9px] text-slate-400">m³/h</span>
-                </div>
-              </div>
+            <div className="mt-1 text-[10.5px] font-mono font-bold text-[#47729f] dark:text-slate-400">
+              ({formatIdNum(WATER_KPI_STATIC.monthlyTargetM3, 1)} m³)
             </div>
           </div>
         </div>
       </section>
 
-      {/* ═══════════ SECTION B: ESTIMASI TOTAL BIAYA (Mockup 1) ═══════════ */}
-      <section className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-blue-100 dark:border-slate-800 bg-blue-50/50 dark:bg-slate-900/40 p-4 flex items-center justify-between">
-          <div>
-            <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Estimasi Total Biaya</div>
-            <div className="text-2xl font-extrabold font-mono text-[#002b5c] dark:text-sky-400 mt-1">
-              {formatCurrency(totalCost)}
+      {/* ═══════════ ROW 2: P&ID PRODUCTION SCHEMATIC + PUMP & QUALITY STACK ═══════════ */}
+      <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* LEFT (8 cols): Diagram Produksi Deep Well & Penampungan */}
+        <div className="xl:col-span-8 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-6 h-6 rounded-lg bg-sky-500/15 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
+                <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
+                </svg>
+              </span>
+              <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                {isEn
+                  ? "Deep Well Production & Storage Diagram"
+                  : "Diagram Produksi Deep Well & Penampungan"}
+              </h2>
             </div>
-          </div>
-          <span className="text-xl">💰</span>
-        </div>
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between">
-          <div>
-            <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">DW-3 Estimasi Biaya</div>
-            <div className="text-xl font-extrabold font-mono text-slate-700 dark:text-slate-200 mt-1">
-              {formatCurrency(dw3Cost)}
-            </div>
-          </div>
-          <span className="text-xl">🚰</span>
-        </div>
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between">
-          <div>
-            <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">DW-4 Estimasi Total Biaya</div>
-            <div className="text-xl font-extrabold font-mono text-slate-700 dark:text-slate-200 mt-1">
-              {formatCurrency(dw4Cost)}
-            </div>
-          </div>
-          <span className="text-xl">🚰</span>
-        </div>
-      </section>
-
-      {/* ═══════════ SECTION C: TRENDS & OUTPUTS (Mockup 1) ═══════════ */}
-      <section className="grid gap-6 lg:grid-cols-3">
-        {/* Trend flow */}
-        <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col justify-between">
-          <div className="flex justify-between items-center mb-4">
-            <div>
-              <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">Trend</h3>
-              <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">Tren harian konsumsi air sumur proses</p>
-            </div>
-          </div>
-          <div className="bg-slate-50 dark:bg-slate-950/20 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80" style={{ height: 260 }}>
-            {chartLoading ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400">Loading charts...</div>
-            ) : (
-              <Line
-                data={trendChartData}
-                options={{
-                  responsive: true,
-                  maintainAspectRatio: false,
-                  plugins: { legend: { display: false } },
-                  scales: {
-                    x: { grid: { display: false }, ticks: { font: { size: 9 }, color: "#64748b" } },
-                    y: { grid: { color: "rgba(100,116,139,0.1)" }, ticks: { font: { size: 9 }, color: "#64748b" } }
-                  }
+            <div className="flex items-center gap-1.5 shrink-0">
+              <StaticApiBadge compact />
+              <ZoomExpandButton
+                onClick={() => {
+                  setDiagramZoom(100);
+                  setZoomView("diagram");
                 }}
               />
-            )}
+            </div>
+          </div>
+
+          <div className="p-3 sm:p-4 flex-1 flex flex-col justify-center">
+            {renderOverviewDiagram(100)}
           </div>
         </div>
 
-        {/* Water Output comparison Donut */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col justify-between">
-          <div>
-            <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">Water Output</h3>
-            <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">Rasio output (DW-3 vs DW-4)</p>
-          </div>
-          <div className="my-4 flex justify-center">
-            <DonutChart segments={donutSegments} size={150} thickness={18} centerLabel={`${(dw3Today + dw4Today).toFixed(1)} m³`} />
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-slate-800/60 pb-1.5">
-              <span className="flex items-center gap-2 text-slate-600 dark:text-slate-300 font-medium">
-                <span className="h-2.5 w-2.5 rounded-full bg-blue-500" />
-                Deepwell-3
-              </span>
-              <span className="font-bold text-slate-700 dark:text-slate-200 font-mono">
-                {dw3Today.toFixed(1)} m³ ({Math.round((dw3Today / (dw3Today + dw4Today || 1)) * 100)}%)
-              </span>
+        {/* RIGHT (4 cols): Stacked Status Pompa Deep Well + Kualitas Air Baku */}
+        <div className="xl:col-span-4 flex flex-col gap-4">
+          {/* Card: Status Pompa Deep Well */}
+          <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.3">
+                    <circle cx="12" cy="12" r="7" />
+                    <path strokeLinecap="round" d="M12 8v4l2.5 2.5" />
+                  </svg>
+                </span>
+                <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                  {isEn ? "Deep Well Pump Status" : "Status Pompa Deep Well"}
+                </h3>
+              </div>
+              <StaticApiBadge compact />
             </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-2 text-slate-600 dark:text-slate-300 font-medium">
-                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                Deepwell-4
-              </span>
-              <span className="font-bold text-slate-700 dark:text-slate-200 font-mono">
-                {dw4Today.toFixed(1)} m³ ({Math.round((dw4Today / (dw3Today + dw4Today || 1)) * 100)}%)
-              </span>
+
+            <div className="p-3">
+              <div className="overflow-x-auto scrollbar-thin">
+                <table className="w-full min-w-[300px] text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                      <th className="py-2 px-2 text-left">{isEn ? "Pump" : "Pompa"}</th>
+                      <th className="py-2 px-2 text-center">Status</th>
+                      <th className="py-2 px-2 text-center">{isEn ? "Current (A)" : "Arus (A)"}</th>
+                      <th className="py-2 px-2 text-right">Run Hour</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {OVERVIEW_PUMP_STATUS.map((p) => (
+                      <tr key={p.id} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
+                        <td className="py-2.5 px-2 font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                          {p.name}
+                        </td>
+                        <td className="py-2.5 px-2 text-center">
+                          <span className="inline-flex px-2.5 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-500 text-white">
+                            {p.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-extrabold text-[#002b5c] dark:text-slate-100">
+                          {formatIdNum(p.currentA, 1)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                          {formatIdInt(p.runHours)} h
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Card: Kualitas Air Baku (Deep Well) */}
+          <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex-1 flex flex-col">
+            <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 3h6m-5 0v5.5L5.2 17a2 2 0 001.7 3h10.2a2 2 0 001.7-3L14 8.5V3" />
+                  </svg>
+                </span>
+                <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+                  {isEn ? "Raw Water Quality (Deep Well)" : "Kualitas Air Baku (Deep Well)"}
+                </h3>
+              </div>
+              <StaticApiBadge compact />
+            </div>
+
+            <div className="p-3 flex-1 flex flex-col">
+              <div className="overflow-x-auto scrollbar-thin flex-1">
+                <table className="w-full min-w-[340px] text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                      <th className="py-2 px-2 text-left">Parameter</th>
+                      <th className="py-2 px-1.5 text-center">DW-3</th>
+                      <th className="py-2 px-1.5 text-center">DW-4</th>
+                      <th className="py-2 px-1.5 text-center">{isEn ? "Standard" : "Standar"}</th>
+                      <th className="py-2 px-1.5 text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {OVERVIEW_WATER_QUALITY.map((row) => (
+                      <tr key={row.parameter} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
+                        <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                          {row.parameter}
+                        </td>
+                        <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                          {row.dw3}
+                        </td>
+                        <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                          {row.dw4}
+                        </td>
+                        <td className="py-2.5 px-1.5 text-center font-mono text-[11px] font-semibold text-[#47729f] dark:text-slate-400 whitespace-nowrap">
+                          {row.standard}
+                        </td>
+                        <td className="py-2.5 px-1.5 text-center">
+                          <span className="inline-flex w-5 h-5 rounded-full bg-emerald-500 text-white items-center justify-center text-[11px] font-extrabold">
+                            ✓
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* ═══════════ SECTION D: MONTHLY BAR COMPARISON (Mockup 1) ═══════════ */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-        <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500 mb-4">Total konsumsi Bulan ini vs Bulan lalu</h3>
-        <div className="bg-slate-50 dark:bg-slate-950/20 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80" style={{ height: 260 }}>
-          <Bar
-            data={monthlyComparisonData}
-            options={{
-              responsive: true,
-              maintainAspectRatio: false,
-              plugins: {
-                legend: { position: "top", labels: { boxWidth: 10, font: { size: 9 }, color: "#64748b" } }
-              },
-              scales: {
-                x: { grid: { display: false }, ticks: { font: { size: 9 }, color: "#64748b" } },
-                y: { grid: { color: "rgba(100,116,139,0.1)" }, ticks: { font: { size: 9 }, color: "#64748b" } }
-              }
-            }}
-          />
+      {/* ═══════════ ROW 3: TREND, CONSUMPTION, PUMP ENERGY & ALARMS ═══════════ */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-stretch">
+        {/* Card 1 (4 cols): Tren Produksi Deep Well (24 Jam Terakhir) */}
+        <div className="xl:col-span-4 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+              {isEn ? "Deep Well Production Trend (24h)" : "Tren Produksi Deep Well (24 Jam Terakhir)"}
+            </h3>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <StaticApiBadge compact />
+              <ZoomExpandButton onClick={() => setZoomView("trend")} />
+            </div>
+          </div>
+          <div className="p-3.5 flex-1">
+            <div className="h-[210px] w-full">
+              <Line data={trendChartData} options={trendChartOptions} />
+            </div>
+          </div>
+        </div>
+
+        {/* Card 2 (3 cols): Konsumsi Deep Well */}
+        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+              {isEn ? "Deep Well Consumption" : "Konsumsi Deep Well"}
+            </h3>
+            <StaticApiBadge compact />
+          </div>
+          <div className="p-3 flex-1 flex flex-col justify-center">
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[250px] text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                    <th className="py-1.5 px-1.5 text-left">{isEn ? "Period" : "Periode"}</th>
+                    <th className="py-1.5 px-1.5 text-right">DW-3 (m³)</th>
+                    <th className="py-1.5 px-1.5 text-right">DW-4 (m³)</th>
+                    <th className="py-1.5 px-1.5 text-right">Total (m³)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {OVERVIEW_CONSUMPTION_TABLE.map((row) => (
+                    <tr key={row.period} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
+                      <td className="py-2 px-1.5 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                        {isEn ? row.periodEn : row.period}
+                      </td>
+                      <td className="py-2 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
+                        {formatIdNum(row.dw3M3, 1)}
+                      </td>
+                      <td className="py-2 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
+                        {formatIdNum(row.dw4M3, 1)}
+                      </td>
+                      <td className="py-2 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-white">
+                        {formatIdNum(row.totalM3, 1)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 3 (3 cols): Konsumsi Energi Pompa */}
+        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+              {isEn ? "Pump Energy Consumption" : "Konsumsi Energi Pompa"}
+            </h3>
+            <StaticApiBadge compact />
+          </div>
+          <div className="p-3.5 flex-1 flex flex-col justify-center space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800/70">
+              <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                {isEn ? "Active Power (kW)" : "Daya Aktif (kW)"}
+              </span>
+              <span className="font-mono font-extrabold text-amber-600 dark:text-amber-400">
+                {formatIdNum(OVERVIEW_PUMP_ENERGY.activePowerKw, 1)} kW
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800/70">
+              <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                {isEn ? "Energy Today" : "Energi Hari Ini"}
+              </span>
+              <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                {formatIdNum(OVERVIEW_PUMP_ENERGY.energyTodayKwh, 1)} kWh
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800/70">
+              <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                {isEn ? "Energy This Month" : "Energi Bulan Ini"}
+              </span>
+              <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                {formatIdNum(OVERVIEW_PUMP_ENERGY.energyMonthKwh, 1)} kWh
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800/70">
+              <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                {isEn ? "Cost Today" : "Biaya Hari Ini"}
+              </span>
+              <span className="font-mono font-extrabold text-[#1f6fb5] dark:text-sky-400">
+                {formatIdRp(OVERVIEW_PUMP_ENERGY.costTodayRp)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                {isEn ? "Cost This Month" : "Biaya Bulan Ini"}
+              </span>
+              <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                {formatIdRp(OVERVIEW_PUMP_ENERGY.costMonthRp)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 4 (2 cols): Alarm & Event */}
+        <div className="xl:col-span-2 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-3.5 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-1.5">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+              Alarm & Event
+            </h3>
+            <StaticApiBadge compact />
+          </div>
+          <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+            <div className="flex flex-col items-center justify-center text-center py-2">
+              <span className="w-11 h-11 rounded-full bg-emerald-500/15 border-2 border-emerald-500 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-xl font-extrabold">
+                ✓
+              </span>
+              <div className="mt-2 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                {isEn ? "No Active Alarms" : "Tidak Ada Alarm Aktif"}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                  {isEn ? "Alarms Today" : "Alarm Hari Ini"}
+                </span>
+                <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {OVERVIEW_ALARM_EVENT.todayCount}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                  {isEn ? "Alarms This Month" : "Alarm Bulan Ini"}
+                </span>
+                <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {OVERVIEW_ALARM_EVENT.monthCount}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                  {isEn ? "Last Alarm" : "Alarm Terakhir"}
+                </span>
+                <span className="font-mono font-bold text-slate-400">
+                  {OVERVIEW_ALARM_EVENT.lastAlarm}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* ═══════════ SECTION E: DEEPWELL MONITORING (Mockup 2) ═══════════ */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-          <div>
-            <h3 className="text-base font-bold text-slate-800 dark:text-white">Deepwell Monitoring</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Monitoring level air, flow meter, power pompa, TDS & pH air sumur</p>
+      {/* ═══════════ ROW 4: BOTTOM COMPLIANCE & OPERATIONAL INFO STRIP ═══════════ */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-full bg-emerald-500 text-white flex items-center justify-center font-extrabold text-base shrink-0">
+              ✓
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100">
+                {isEn ? "Daily Compliance" : "Kepatuhan (Compliance) Hari Ini"}
+              </div>
+              <div className="text-[11px] font-medium text-[#47729f] dark:text-slate-400">
+                {isEn
+                  ? "Water quality, pump operation & tank levels within SOP"
+                  : "Kualitas Air, Operasi Pompa & Level Tangki sesuai SOP"}
+              </div>
+            </div>
           </div>
-          <span className="px-3 py-1 bg-blue-500/10 text-blue-500 border border-blue-500/20 text-xs font-bold rounded-full">
-            2 Active Wells
+          <span className="px-3.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-mono text-base font-extrabold shrink-0">
+            {formatIdNum(WATER_KPI_STATIC.compliancePct, 2)} %
           </span>
         </div>
 
-        <div className="grid gap-6 md:grid-cols-2">
-          {/* DEEPWELL-3 */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h4 className="font-bold text-slate-800 dark:text-white flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-pulse" />
-                  Deepwell 3 (DW-03)
-                </h4>
-                <p className="text-[10px] text-slate-400">Deepwell Pump Station</p>
-              </div>
-              {isDw3Offline ? (
-                <span className="px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 bg-amber-500/10 text-amber-500 border border-amber-500/20">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
-                  GAGAL POLLING API
-                </span>
-              ) : (
-                <span className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 ${dw3PumpState ? "bg-emerald-500/10 text-emerald-500" : "bg-rose-500/10 text-rose-500"}`}>
-                  <span className={`h-2 w-2 rounded-full ${dw3PumpState ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
-                  {dw3PumpState ? "Running" : "Stopped"}
-                </span>
-              )}
-            </div>
-
-            {/* SCADA Interactive Box */}
-            <div className={`rounded-2xl p-4 border transition-colors duration-200 ${isDark ? "bg-[#0b121f] border-[#1e293b] text-slate-200" : "bg-slate-50 border-slate-200 text-slate-800"} space-y-4`}>
-              <div className={`flex items-center justify-between border-b ${isDark ? "border-slate-800/80" : "border-slate-200"} pb-2`}>
-                <span className="text-[11px] uppercase font-bold text-blue-400 flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-ping" />
-                  Submersible Pump
-                </span>
-                {/* Switch Toggle */}
-                <button 
-                  onClick={handleToggleDW3}
-                  className={`w-10 h-5 rounded-full transition-colors relative flex items-center ${dw3PumpState ? "bg-emerald-500" : "bg-slate-700"}`}
-                >
-                  <span className={`w-4 h-4 rounded-full bg-white absolute transition-transform shadow ${dw3PumpState ? "translate-x-5" : "translate-x-1"}`} />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-[80px_1fr] gap-4">
-                {/* Level Gauge */}
-                <div className={`flex flex-col items-center justify-center border-r ${isDark ? "border-slate-800/80" : "border-slate-200"} pr-2`}>
-                  <span className="text-[9px] uppercase font-bold text-slate-500 mb-1">Water Level</span>
-                  <div className={`w-10 h-24 rounded-full border ${isDark ? "border-slate-700 bg-slate-900/60" : "border-slate-300 bg-white"} overflow-hidden relative flex items-end`}>
-                    <div 
-                      className="w-full bg-sky-500/70 transition-all duration-1000" 
-                      style={{ height: `${dw3PumpState ? 72 : 45}%` }}
-                    />
-                  </div>
-                  <span className="text-xs font-mono font-extrabold text-sky-400 mt-1 select-none">
-                    {dw3PumpState ? "27.9" : "21.2"} m
-                  </span>
-                  <span className={`text-[8px] ${isDark ? "text-slate-500" : "text-slate-400"} font-semibold mt-0.5`}>dari permukaan</span>
-                </div>
-
-                {/* SCADA Metrics grid */}
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Flow Rate</div>
-                    <div className="mt-1 font-mono font-extrabold text-sky-400 text-sm">
-                      {renderMetric(getVal("dw3/flow_rate", scadaJitter.dw3Flow), "L/min")}
-                    </div>
-                  </div>
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Pressure</div>
-                    <div className="mt-1 font-mono font-extrabold text-indigo-400 text-sm">
-                      {renderMetric(getVal("dw3/pressure", scadaJitter.dw3Pressure), "bar")}
-                    </div>
-                  </div>
-                  <div className={`col-span-2 rounded-xl p-3 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"} flex flex-col justify-center items-center`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Pump Power</div>
-                    <div className="mt-1 font-mono font-extrabold text-[#f97316] text-xl flex items-baseline gap-1">
-                      {dw3PumpState ? (5.5 + Math.random() * 0.4).toFixed(2) : "0.00"} <span className="text-xs text-slate-500 font-bold">kW</span>
-                    </div>
-                  </div>
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Running Hrs</div>
-                    <div className="mt-1 font-mono font-extrabold text-[#eab308] text-xs">
-                      14459 hrs
-                    </div>
-                  </div>
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Current</div>
-                    <div className="mt-1 font-mono font-extrabold text-[#ec4899] text-xs">
-                      {renderMetric(getVal("dw3/current", scadaJitter.dw3Current), "A")}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* TDS & pH meter sliders */}
-            <div className="mt-4 space-y-3">
-              <div>
-                <div className="flex justify-between items-center text-xs font-semibold text-slate-500 mb-1">
-                  <span>🟢 TDS Air Sumur</span>
-                  {typeof getVal("dw3/tds", scadaJitter.dw3Tds) === "number" ? (
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {getVal("dw3/tds", scadaJitter.dw3Tds)} ppm
-                    </span>
-                  ) : (
-                    <span className="font-mono font-bold text-amber-400 text-xs">
-                      Gagal Polling API
-                    </span>
-                  )}
-                </div>
-                <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: typeof getVal("dw3/tds", scadaJitter.dw3Tds) === "number" ? `${(scadaJitter.dw3Tds / 400) * 100}%` : "0%" }} />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between items-center text-xs font-semibold text-slate-500 mb-1">
-                  <span>🟣 pH Air Sumur</span>
-                  {typeof getVal("dw3/ph", scadaJitter.dw3Ph) === "number" ? (
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {getVal("dw3/ph", scadaJitter.dw3Ph)} scale
-                    </span>
-                  ) : (
-                    <span className="font-mono font-bold text-amber-400 text-xs">
-                      Gagal Polling API
-                    </span>
-                  )}
-                </div>
-                <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                  <div className="h-full bg-indigo-500 rounded-full" style={{ width: typeof getVal("dw3/ph", scadaJitter.dw3Ph) === "number" ? `${(scadaJitter.dw3Ph / 14) * 100}%` : "0%" }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Footer details */}
-            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-[10px] font-bold text-slate-400">
-              <div className="flex gap-3">
-                <span>Voltage: 380V</span>
-                <span>Runtime: 4,522.564h</span>
-              </div>
-              <button className={`h-6 w-6 rounded-lg flex items-center justify-center transition-colors ${dw3PumpState ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20" : "bg-slate-100 dark:bg-slate-800 text-slate-400"}`}>
-                <IconPower />
-              </button>
-            </div>
+        <div className="lg:col-span-7 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-full bg-[#1f6fb5]/15 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center font-extrabold text-sm shrink-0">
+              i
+            </span>
+            <span className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100">
+              {isEn ? "Operational Info" : "Informasi Operasional"}
+            </span>
           </div>
-
-          {/* DEEPWELL-4 */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h4 className="font-bold text-slate-800 dark:text-white flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-cyan-500 animate-pulse" />
-                  Deepwell 4 (DW-04)
-                </h4>
-                <p className="text-[10px] text-slate-400">Deepwell Pump Station</p>
-              </div>
-              {isDw4Offline ? (
-                <span className="px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 bg-amber-500/10 text-amber-500 border border-amber-500/20">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
-                  GAGAL POLLING API
-                </span>
-              ) : (
-                <span className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 ${dw4PumpState ? "bg-emerald-500/10 text-emerald-500" : "bg-rose-500/10 text-rose-500"}`}>
-                  <span className={`h-2 w-2 rounded-full ${dw4PumpState ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
-                  {dw4PumpState ? "Running" : "Stopped"}
-                </span>
-              )}
-            </div>
-
-            {/* SCADA Interactive Box */}
-            <div className={`rounded-2xl p-4 border transition-colors duration-200 ${isDark ? "bg-[#0b121f] border-[#1e293b] text-slate-200" : "bg-slate-50 border-slate-200 text-slate-800"} space-y-4`}>
-              <div className={`flex items-center justify-between border-b ${isDark ? "border-slate-800/80" : "border-slate-200"} pb-2`}>
-                <span className="text-[11px] uppercase font-bold text-cyan-400 flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-ping" />
-                  Submersible Pump
-                </span>
-                {/* Switch Toggle */}
-                <button 
-                  onClick={handleToggleDW4}
-                  className={`w-10 h-5 rounded-full transition-colors relative flex items-center ${dw4PumpState ? "bg-emerald-500" : "bg-slate-700"}`}
-                >
-                  <span className={`w-4 h-4 rounded-full bg-white absolute transition-transform shadow ${dw4PumpState ? "translate-x-5" : "translate-x-1"}`} />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-[80px_1fr] gap-4">
-                {/* Level Gauge */}
-                <div className={`flex flex-col items-center justify-center border-r ${isDark ? "border-slate-800/80" : "border-slate-200"} pr-2`}>
-                  <span className="text-[9px] uppercase font-bold text-slate-500 mb-1">Water Level</span>
-                  <div className={`w-10 h-24 rounded-full border ${isDark ? "border-slate-700 bg-slate-900/60" : "border-slate-300 bg-white"} overflow-hidden relative flex items-end`}>
-                    <div 
-                      className="w-full bg-sky-500/70 transition-all duration-1000" 
-                      style={{ height: `${dw4PumpState ? 81 : 32}%` }}
-                    />
-                  </div>
-                  <span className="text-xs font-mono font-extrabold text-sky-400 mt-1 select-none">
-                    {dw4PumpState ? "31.6" : "24.5"} m
-                  </span>
-                  <span className={`text-[8px] ${isDark ? "text-slate-500" : "text-slate-400"} font-semibold mt-0.5`}>dari permukaan</span>
-                </div>
-
-                {/* SCADA Metrics grid */}
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Flow Rate</div>
-                    <div className="mt-1 font-mono font-extrabold text-sky-400 text-sm">
-                      {renderMetric(getVal("dw4/flow_rate", scadaJitter.dw4Flow), "L/min")}
-                    </div>
-                  </div>
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Pressure</div>
-                    <div className="mt-1 font-mono font-extrabold text-indigo-400 text-sm">
-                      {renderMetric(getVal("dw4/pressure", scadaJitter.dw4Pressure), "bar")}
-                    </div>
-                  </div>
-                  <div className={`col-span-2 rounded-xl p-3 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"} flex flex-col justify-center items-center`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Pump Power</div>
-                    <div className="mt-1 font-mono font-extrabold text-[#f97316] text-xl flex items-baseline gap-1">
-                      {dw4PumpState ? (4.2 + Math.random() * 0.3).toFixed(2) : "0.00"} <span className="text-xs text-slate-500 font-bold">kW</span>
-                    </div>
-                  </div>
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Running Hrs</div>
-                    <div className="mt-1 font-mono font-extrabold text-[#eab308] text-xs">
-                      11233 hrs
-                    </div>
-                  </div>
-                  <div className={`rounded-xl p-2.5 border ${isDark ? "bg-[#131d31] border-slate-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Current</div>
-                    <div className="mt-1 font-mono font-extrabold text-[#ec4899] text-xs">
-                      {renderMetric(getVal("dw4/current", scadaJitter.dw4Current), "A")}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* TDS & pH meter sliders */}
-            <div className="mt-4 space-y-3">
-              <div>
-                <div className="flex justify-between items-center text-xs font-semibold text-slate-500 mb-1">
-                  <span>🟢 TDS Air Sumur</span>
-                  {typeof getVal("dw4/tds", scadaJitter.dw4Tds) === "number" ? (
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {getVal("dw4/tds", scadaJitter.dw4Tds)} ppm
-                    </span>
-                  ) : (
-                    <span className="font-mono font-bold text-amber-400 text-xs">
-                      Gagal Polling API
-                    </span>
-                  )}
-                </div>
-                <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: typeof getVal("dw4/tds", scadaJitter.dw4Tds) === "number" ? `${(scadaJitter.dw4Tds / 400) * 100}%` : "0%" }} />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between items-center text-xs font-semibold text-slate-500 mb-1">
-                  <span>🟣 pH Air Sumur</span>
-                  {typeof getVal("dw4/ph", scadaJitter.dw4Ph) === "number" ? (
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {getVal("dw4/ph", scadaJitter.dw4Ph)} scale
-                    </span>
-                  ) : (
-                    <span className="font-mono font-bold text-amber-400 text-xs">
-                      Gagal Polling API
-                    </span>
-                  )}
-                </div>
-                <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                  <div className="h-full bg-indigo-500 rounded-full" style={{ width: typeof getVal("dw4/ph", scadaJitter.dw4Ph) === "number" ? `${(scadaJitter.dw4Ph / 14) * 100}%` : "0%" }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Footer details */}
-            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-[10px] font-bold text-slate-400">
-              <div className="flex gap-3">
-                <span>Voltage: 380V</span>
-                <span>Runtime: 3,843.564h</span>
-              </div>
-              <button className={`h-6 w-6 rounded-lg flex items-center justify-center transition-colors ${dw4PumpState ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20" : "bg-slate-100 dark:bg-slate-800 text-slate-400"}`}>
-                <IconPower />
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-[#47729f] dark:text-slate-300">
+            <span>
+              {isEn ? "Total DW:" : "Jumlah DW:"}{" "}
+              <strong className="text-[#002b5c] dark:text-white">{OVERVIEW_OPERATIONAL_INFO.dwCount} Unit</strong>
+            </span>
+            <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
+            <span>
+              {isEn ? "Active Pumps:" : "Jumlah Pompa:"}{" "}
+              <strong className="text-[#002b5c] dark:text-white">{OVERVIEW_OPERATIONAL_INFO.pumpCount} Unit</strong>
+            </span>
+            <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
+            <span>
+              {isEn ? "Tank Capacity:" : "Total Kapasitas Tank:"}{" "}
+              <strong className="font-mono text-[#002b5c] dark:text-white">
+                {formatIdInt(OVERVIEW_OPERATIONAL_INFO.totalTankCapacityL)} L
+              </strong>{" "}
+              <span className="text-[11px] opacity-80">({OVERVIEW_OPERATIONAL_INFO.tankSummaryNote})</span>
+            </span>
           </div>
         </div>
       </section>
 
-      {/* ═══════════ SECTION F: TANGKI PENYIMPANAN (Mockup 3) ═══════════ */}
-      <section className="space-y-4">
-        <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-          <div className="h-2 w-2 rounded-full bg-sky-500 animate-pulse" />
-          <div>
-            <h3 className="text-base font-bold text-slate-800 dark:text-white">Tangki Penyimpanan</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Monitoring level & aliran air tangki utama dan factory</p>
-          </div>
-        </div>
-
-        <div className="grid gap-6 sm:grid-cols-3">
-          {/* Tank-1 */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4 flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <div>
-                <h4 className="font-bold text-slate-800 dark:text-white">Tank-1</h4>
-                <p className="text-[10px] text-slate-400">50K Liter Capacity</p>
-              </div>
-              <span className="text-xs font-bold text-emerald-500 font-mono">67%</span>
-            </div>
-            
-            <TankLiquidIndicator percentage={scadaJitter.tank1Level} label="Water Level Tank-1" color="emerald" />
-
-            <div className="grid grid-cols-2 gap-2 text-[10px] pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="text-center bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                <span className="text-slate-400 block font-semibold uppercase">Inflow</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-xs">
-                  {scadaJitter.tank1Inflow} L/m
-                </span>
-              </div>
-              <div className="text-center bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                <span className="text-slate-400 block font-semibold uppercase">Outflow</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-xs">
-                  {scadaJitter.tank1Outflow} L/m
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Tank-2 */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4 flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <div>
-                <h4 className="font-bold text-slate-800 dark:text-white">Tank-2</h4>
-                <p className="text-[10px] text-slate-400">50K Liter Capacity</p>
-              </div>
-              <span className="text-xs font-bold text-sky-500 font-mono">92%</span>
-            </div>
-            
-            <TankLiquidIndicator percentage={scadaJitter.tank2Level} label="Water Level Tank-2" color="sky" />
-
-            <div className="grid grid-cols-2 gap-2 text-[10px] pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="text-center bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                <span className="text-slate-400 block font-semibold uppercase">Inflow</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-xs">
-                  {scadaJitter.tank2Inflow} L/m
-                </span>
-              </div>
-              <div className="text-center bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                <span className="text-slate-400 block font-semibold uppercase">Outflow</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-xs">
-                  {scadaJitter.tank2Outflow} L/m
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Factory-1 Tank */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4 flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <div>
-                <h4 className="font-bold text-slate-800 dark:text-white">Factory-1 Tank</h4>
-                <p className="text-[10px] text-slate-400">100K Liter Capacity</p>
-              </div>
-              <span className="text-xs font-bold text-teal-500 font-mono">74%</span>
-            </div>
-            
-            <TankLiquidIndicator percentage={scadaJitter.factoryTankLevel} label="Factory-1 Storage" color="teal" />
-
-            <div className="grid grid-cols-2 gap-2 text-[10px] pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="text-center bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                <span className="text-slate-400 block font-semibold uppercase">Inflow</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-xs">
-                  {scadaJitter.factoryTankInflow} L/m
-                </span>
-              </div>
-              <div className="text-center bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                <span className="text-slate-400 block font-semibold uppercase">Outflow</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200 text-xs">
-                  {scadaJitter.factoryTankOutflow} L/m
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ═══════════ SECTION G: TABEL KONSUMSI LENGKAP (Mockup 4) ═══════════ */}
-      <section className={`rounded-2xl border transition-colors duration-200 ${isDark ? "border-slate-800/50 bg-[#080f1e] text-slate-100" : "border-slate-200 bg-white text-slate-800"} p-5 shadow-xl`}>
-        <div className={`flex items-center gap-2 mb-4 border-b ${isDark ? "border-slate-800/80" : "border-slate-200"} pb-3`}>
-          <span className="text-xl">📄</span>
-          <div>
-            <h3 className={`text-sm font-bold uppercase tracking-[0.2em] ${isDark ? "text-slate-400" : "text-slate-500"}`}>Tabel Konsumsi Lengkap</h3>
-            <p className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>Detail konsumsi semua jalur distribusi</p>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto scrollbar-thin">
-          <table className="w-full min-w-[620px] text-left text-xs border-collapse">
-            <thead>
-              <tr className={`border-b ${isDark ? "border-slate-800" : "border-slate-200"} text-[10px] font-extrabold uppercase tracking-wider text-slate-500`}>
-                <th className="py-2.5 px-3">Jalur</th>
-                <th className="py-2.5 px-3">Sumber</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3 text-right">Flow (L/Min)</th>
-                <th className="py-2.5 px-3 text-right">Pressure (Bar)</th>
-                <th className="py-2.5 px-3 text-right">Harian (M³)</th>
-                <th className="py-2.5 px-3 text-right">Bulanan (M³)</th>
-              </tr>
-            </thead>
-            <tbody className={`divide-y ${isDark ? "divide-slate-800/50" : "divide-slate-200/50"} text-[11px]`}>
-              {tableRows.map((row, i) => (
-                <tr key={i} className={`hover:${isDark ? "bg-slate-800/30" : "bg-slate-50"} transition`}>
-                  <td className={`py-2.5 px-3 font-semibold ${isDark ? "text-slate-300" : "text-slate-700"}`}>{row.jalur}</td>
-                  <td className={`py-2.5 px-3 ${isDark ? "text-slate-500" : "text-slate-400"}`}>{row.sumber}</td>
-                  <td className="py-2.5 px-3">
-                    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold ${isDark ? "bg-emerald-500/10 text-emerald-400" : "bg-emerald-50 text-emerald-600"}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${isDark ? "bg-emerald-400" : "bg-emerald-500"} animate-pulse`} />
-                      ON
-                    </span>
-                  </td>
-                  <td className={`py-2.5 px-3 text-right font-mono ${isDark ? "text-cyan-400" : "text-cyan-600"} font-bold`}>{row.flow.toFixed(1)}</td>
-                  <td className={`py-2.5 px-3 text-right font-mono ${isDark ? "text-indigo-400" : "text-indigo-600"}`}>{row.pressure.toFixed(1)}</td>
-                  <td className={`py-2.5 px-3 text-right font-mono ${isDark ? "text-slate-300" : "text-slate-600"}`}>{row.harian.toFixed(1)}</td>
-                  <td className={`py-2.5 px-3 text-right font-mono font-bold ${isDark ? "text-sky-400" : "text-sky-600"}`}>{row.bulanan.toLocaleString()}</td>
-                </tr>
+      {/* ═══════════ FULL-SCREEN ZOOM MODAL (OVERVIEW P&ID / TREND CHART) ═══════════ */}
+      <WaterZoomModal
+        open={zoomView !== null}
+        onClose={() => setZoomView(null)}
+        title={
+          zoomView === "diagram"
+            ? isEn
+              ? "Deep Well Production & Storage Diagram"
+              : "Diagram Produksi Deep Well & Penampungan"
+            : isEn
+              ? "Deep Well Production Trend (24h)"
+              : "Tren Produksi Deep Well (24 Jam Terakhir)"
+        }
+        subtitle={
+          zoomView === "diagram"
+            ? isEn
+              ? "Deep Well DW-3 → Tank-1, Tank-2, Tank-3 → 7 Utility & Production Branches"
+              : "Deep Well DW-3 → Tank-1, Tank-2, Tank-3 → 7 Jalur Utilitas & Produksi"
+            : undefined
+        }
+        headerExtra={
+          zoomView === "diagram" ? (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-[11px] font-bold">
+              {[85, 100, 115, 125].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setDiagramZoom(z)}
+                  className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
+                    diagramZoom === z
+                      ? "bg-[#1f6fb5] text-white"
+                      : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {z}%
+                </button>
               ))}
-              {/* TOTAL ROW */}
-              <tr className={`${isDark ? "bg-slate-900/60 border-t border-slate-700" : "bg-slate-50 border-t border-slate-200"} text-xs font-bold font-mono`}>
-                <td className={`py-3 px-3 uppercase ${isDark ? "text-white" : "text-slate-800"}`} colSpan={2}>Total</td>
-                <td className="py-3 px-3"></td>
-                <td className="py-3 px-3 text-right"></td>
-                <td className="py-3 px-3 text-right"></td>
-                <td className={`py-3 px-3 text-right ${isDark ? "text-cyan-400" : "text-cyan-600"} font-extrabold text-sm`}>{totalHarian.toFixed(1)}</td>
-                <td className={`py-3 px-3 text-right ${isDark ? "text-emerald-400" : "text-emerald-600"} font-extrabold text-sm`}>{totalBulanan.toLocaleString()}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* ═══════════ SECTION H: BIGGEST CONSUMPTION (Mockup 5) ═══════════ */}
-      <section className="space-y-4">
-        <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-          <span className="text-xl">📊</span>
-          <div>
-            <h3 className="text-base font-bold text-slate-800 dark:text-white">Biggest Consumption</h3>
-          </div>
-        </div>
-
-        <div className="grid gap-6 md:grid-cols-2">
-          {/* Factory-1 */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-            <h4 className="font-bold text-slate-800 dark:text-white mb-4">Factory-1</h4>
-            <div style={{ height: 200 }}>
-              <Bar
-                data={{
-                  labels: ["Production", "Cooling", "Purified", "WWTP", "Sanitary"],
-                  datasets: [
-                    {
-                      label: "Consump. m³",
-                      data: [180, 110, 95, 60, 45],
-                      backgroundColor: "rgba(59, 130, 246, 0.8)",
-                      borderRadius: 4
-                    }
-                  ]
-                }}
-                options={{
-                  responsive: true,
-                  maintainAspectRatio: false,
-                  indexAxis: "y" as const,
-                  plugins: { legend: { display: false } },
-                  scales: {
-                    x: { grid: { display: false }, ticks: { font: { size: 9 }, color: "#64748b" } },
-                    y: { grid: { display: false }, ticks: { font: { size: 9 }, color: "#64748b" } }
-                  }
-                }}
-              />
             </div>
+          ) : undefined
+        }
+      >
+        {zoomView === "diagram" && renderOverviewDiagram(diagramZoom)}
+        {zoomView === "trend" && (
+          <div className="h-[62vh] min-h-[360px] w-full">
+            <Line data={trendChartData} options={trendChartOptions} />
           </div>
-
-          {/* Factory-2 */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-            <h4 className="font-bold text-slate-800 dark:text-white mb-4">Factory-2</h4>
-            <div style={{ height: 200 }}>
-              <Bar
-                data={{
-                  labels: ["Production", "Cooling", "WFI", "Boiler", "Sanitary"],
-                  datasets: [
-                    {
-                      label: "Consump. m³",
-                      data: [150, 90, 80, 55, 30],
-                      backgroundColor: "rgba(16, 185, 129, 0.8)",
-                      borderRadius: 4
-                    }
-                  ]
-                }}
-                options={{
-                  responsive: true,
-                  maintainAspectRatio: false,
-                  indexAxis: "y" as const,
-                  plugins: { legend: { display: false } },
-                  scales: {
-                    x: { grid: { display: false }, ticks: { font: { size: 9 }, color: "#64748b" } },
-                    y: { grid: { display: false }, ticks: { font: { size: 9 }, color: "#64748b" } }
-                  }
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ═══════════ CONFIGURATION MODAL (API Sources) ═══════════ */}
-      {canAccessConfig && showConfigPanel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setShowConfigPanel(false)}>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl p-6 space-y-4 max-h-[80vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700 dark:text-white">Konfigurasi Water Overview</h3>
-                <p className="text-xs text-slate-400 mt-0.5">Kelola API Sources dan mapping untuk telemetri air.</p>
-              </div>
-              <button onClick={() => setShowConfigPanel(false)} className="text-slate-400 hover:text-slate-600 text-lg font-bold">✕</button>
-            </div>
-
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">🔌 API Sources - Water Telemetry</h4>
-              <ApiSourcesPanel unitId="water" />
-            </div>
-          </div>
-        </div>
-      )}
+        )}
+      </WaterZoomModal>
     </div>
   );
 }

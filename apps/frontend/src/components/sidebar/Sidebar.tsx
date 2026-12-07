@@ -352,7 +352,6 @@ export const Sidebar = () => {
               <div className="flex flex-col gap-0.5 mt-1 border-l border-[#acd3ff] dark:border-slate-800 ml-2.5 pl-1.5">
                 <NavItem to="/air" label={t("sidebar.overview")} tone="scada" />
                 <NavItem to="/air/distribusi" label={t("sidebar.waterDistribution")} tone="scada" />
-                <NavItem to="/air/energy" label={t("sidebar.waterEnergy")} tone="scada" />
               </div>
             )}
           </div>
