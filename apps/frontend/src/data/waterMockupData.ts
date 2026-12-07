@@ -60,10 +60,20 @@ export interface FactorySubLineMock {
 }
 
 // ── Shared Top-Level KPIs (Mockup 1 & Mockup 2) ─────────────────────────────
+const DW3_TODAY_M3 = 732.4;
+const FACTORY1_TANK3_TODAY_M3 = 596.8;
+const FACTORY2_TANK12_TODAY_M3 = Math.max(0, Number((DW3_TODAY_M3 - FACTORY1_TANK3_TODAY_M3).toFixed(1)));
+
 export const WATER_KPI_STATIC = {
-  totalProductionTodayM3: 1472.4,
-  dw3TodayM3: 732.4,
+  // Overview top 5 KPIs (DW-3 only; Factory 2 = DW-3 - Factory 1 Tank-3)
+  totalProductionTodayM3: DW3_TODAY_M3,
+  dw3TodayM3: DW3_TODAY_M3,
   dw4TodayM3: 740.0,
+  factory1ConsumptionTodayM3: FACTORY1_TANK3_TODAY_M3,
+  factory2ConsumptionTodayM3: FACTORY2_TANK12_TODAY_M3,
+  realtimeActivePowerKw: 18.6,
+  // Distribution page KPIs
+  distTotalProductionM3h: 1472.4,
   totalDistributionTodayM3: 1460.8,
   consumptionTodayM3: 1438.0,
   energyPumpKwh: 789.6,
@@ -138,24 +148,20 @@ export const OVERVIEW_WATER_QUALITY: WaterQualityRow[] = [
   { parameter: "TDS", dw3: "162 ppm", dw4: "158 ppm", standard: "≤ 500 ppm", ok: true }
 ];
 
+// Exact 24 hourly intervals (1-hour polling interval, 24h range) — DW-3 only
 export const OVERVIEW_TREND_24H = {
   labels: [
-    "10:00",
-    "12:00",
-    "14:00",
-    "16:00",
-    "18:00",
-    "20:00",
-    "22:00",
-    "00:00",
-    "02:00",
-    "04:00",
-    "06:00",
-    "08:00"
+    "00:00", "01:00", "02:00", "03:00", "04:00", "05:00",
+    "06:00", "07:00", "08:00", "09:00", "10:00", "11:00",
+    "12:00", "13:00", "14:00", "15:00", "16:00", "17:00",
+    "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"
   ],
-  dw3: [13.8, 14.5, 13.6, 14.8, 13.5, 14.1, 13.9, 14.2, 13.7, 13.4, 13.9, 14.4],
-  dw4: [10.4, 11.2, 10.1, 10.6, 10.2, 10.8, 10.3, 10.5, 10.1, 9.9, 10.4, 10.9],
-  total: [27.4, 29.5, 28.1, 29.6, 28.4, 29.8, 28.7, 30.2, 32.1, 29.2, 30.8, 32.0]
+  dw3: [
+    29.4, 28.8, 28.2, 27.9, 28.5, 29.8,
+    31.2, 32.4, 33.1, 32.6, 31.8, 32.2,
+    31.5, 30.9, 31.4, 32.0, 31.7, 30.8,
+    30.2, 29.9, 29.5, 29.1, 28.7, 29.0
+  ]
 };
 
 export const OVERVIEW_CONSUMPTION_TABLE: DeepWellConsumptionRow[] = [
@@ -170,22 +176,16 @@ export const OVERVIEW_PUMP_ENERGY = {
   activePowerKw: 18.6,
   energyTodayKwh: 789.6,
   energyMonthKwh: 23680.8,
+  powerFactor: 0.861,
   costTodayRp: 912184,
   costMonthRp: 27386493
-};
-
-export const OVERVIEW_ALARM_EVENT = {
-  activeCount: 0,
-  todayCount: 0,
-  monthCount: 0,
-  lastAlarm: "-"
 };
 
 export const OVERVIEW_OPERATIONAL_INFO = {
   dwCount: 2,
   pumpCount: 1,
-  totalTankCapacityL: 100000,
-  tankSummaryNote: "Tank-1 : 50.000 L, Tank-2 : 50.000 L"
+  totalTankCapacityL: 200000,
+  tankSummaryNote: "Factory 2: Tank-1 & Tank-2 (100.000 L) • Factory 1: Tank-3 (100.000 L)"
 };
 
 // ── Mockup 2 (Water Distribution — SCADA Distribusi Air) ────────────────────

@@ -508,7 +508,7 @@ export default function WaterDistribution() {
               <span title={isEn ? "Static preview" : "Data statis (API belum ada)"} className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
             </div>
             <div className="mt-0.5 text-lg font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
-              {formatIdNum(WATER_KPI_STATIC.totalProductionTodayM3, 1)} <span className="text-xs font-bold">m³/h</span>
+              {formatIdNum(WATER_KPI_STATIC.distTotalProductionM3h, 1)} <span className="text-xs font-bold">m³/h</span>
             </div>
           </div>
         </div>
