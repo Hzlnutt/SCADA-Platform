@@ -190,3 +190,88 @@ export async function saveWaterEnpiSettings(input: WaterEnpiSettingsInput): Prom
   const res = await putJson<{ success: boolean; data: WaterEnpiSettings }>("/water/enpi/settings", input);
   return res.data;
 }
+
+export interface RawWaterLivePayload {
+  online: boolean;
+  ts: number;
+  wibTimestamp: string;
+  sourceUrl: string;
+  levelTankRwPct: number | null;
+  tank3VolumeL: number | null;
+  dw3FlowM3h: number | null;
+  dw3FlowLpm: number | null;
+  dw3Running: boolean;
+  rwu3FlowM3h: number | null;
+  rwu3FlowLpm: number | null;
+  dw3TotalFlowRaw: number | null;
+  rwu3TotalFlowRaw: number | null;
+}
+
+export interface RawWaterPeriodTotals {
+  dw3M3: number;
+  factory1M3: number;
+  factory2M3: number;
+  hasData: boolean;
+}
+
+export interface RawWaterDailyBucket {
+  date: string;
+  dayLabel: string;
+  dw3M3: number;
+  factory1M3: number;
+  factory2M3: number;
+  hasData: boolean;
+}
+
+export interface RawWaterMonthlyBucket {
+  month: string;
+  monthIndex: number;
+  dw3M3: number;
+  factory1M3: number;
+  factory2M3: number;
+  hasData: boolean;
+}
+
+export interface RawWaterOverviewPayload {
+  live: RawWaterLivePayload;
+  periods: {
+    today: RawWaterPeriodTotals;
+    yesterday: RawWaterPeriodTotals;
+    thisMonth: RawWaterPeriodTotals;
+    lastMonth: RawWaterPeriodTotals;
+    thisYear: RawWaterPeriodTotals;
+  };
+  trend24h: {
+    labels: string[];
+    dw3FlowM3h: number[];
+    dw3VolumeM3: number[];
+    hasData: boolean;
+  };
+  monthlyDaily: {
+    month: string;
+    daysInMonth: number;
+    days: RawWaterDailyBucket[];
+    totalMonthM3: number;
+    hasData: boolean;
+  };
+  ytdMonthly: {
+    year: string;
+    months: RawWaterMonthlyBucket[];
+    totalYtdM3: number;
+    factory1YtdM3: number;
+    factory2YtdM3: number;
+    hasData: boolean;
+  };
+}
+
+export async function fetchRawWaterOverview(params?: {
+  month?: string;
+  year?: string;
+}): Promise<RawWaterOverviewPayload> {
+  const q = new URLSearchParams();
+  if (params?.month) q.set("month", params.month);
+  if (params?.year) q.set("year", params.year);
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  const res = await getJson<{ success: boolean; data: RawWaterOverviewPayload }>(`/water/raw/overview${qs}`);
+  return res.data;
+}

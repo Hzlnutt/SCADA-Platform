@@ -25,7 +25,6 @@ export interface OverviewBranchLine {
 export interface WaterQualityRow {
   parameter: string;
   dw3: string;
-  dw4: string;
   standard: string;
   ok: boolean;
 }
@@ -33,9 +32,9 @@ export interface WaterQualityRow {
 export interface DeepWellConsumptionRow {
   period: string;
   periodEn: string;
+  fact1M3: number;
+  fact2M3: number;
   dw3M3: number;
-  dw4M3: number;
-  totalM3: number;
 }
 
 export interface DistributionLineMock {
@@ -68,18 +67,17 @@ export const WATER_KPI_STATIC = {
   // Overview top 5 KPIs (DW-3 only; Factory 2 = DW-3 - Factory 1 Tank-3)
   totalProductionTodayM3: DW3_TODAY_M3,
   dw3TodayM3: DW3_TODAY_M3,
-  dw4TodayM3: 740.0,
   factory1ConsumptionTodayM3: FACTORY1_TANK3_TODAY_M3,
   factory2ConsumptionTodayM3: FACTORY2_TANK12_TODAY_M3,
   realtimeActivePowerKw: 18.6,
   // Distribution page KPIs
-  distTotalProductionM3h: 1472.4,
-  totalDistributionTodayM3: 1460.8,
-  consumptionTodayM3: 1438.0,
-  energyPumpKwh: 789.6,
-  monthlyConsumptionM3: 43216.0,
-  monthlyTargetM3: 45000.0,
-  monthlyTargetPct: 96.0,
+  distTotalProductionM3h: DW3_TODAY_M3,
+  totalDistributionTodayM3: DW3_TODAY_M3,
+  consumptionTodayM3: DW3_TODAY_M3,
+  energyPumpKwh: 392.4,
+  monthlyConsumptionM3: 21392.0,
+  monthlyTargetM3: 25000.0,
+  monthlyTargetPct: 85.6,
   compliancePct: 100.0
 };
 
@@ -142,10 +140,10 @@ export const OVERVIEW_PUMP_STATUS = [
 ];
 
 export const OVERVIEW_WATER_QUALITY: WaterQualityRow[] = [
-  { parameter: "Turbidity", dw3: "0,42 NTU", dw4: "0,38 NTU", standard: "≤ 1,0 NTU", ok: true },
-  { parameter: "Hardness", dw3: "220 ppm", dw4: "210 ppm", standard: "≤ 300 ppm", ok: true },
-  { parameter: "pH", dw3: "7,1", dw4: "7,2", standard: "6,5 – 8,5", ok: true },
-  { parameter: "TDS", dw3: "162 ppm", dw4: "158 ppm", standard: "≤ 500 ppm", ok: true }
+  { parameter: "Turbidity", dw3: "0,42 NTU", standard: "≤ 1,0 NTU", ok: true },
+  { parameter: "Hardness", dw3: "220 ppm", standard: "≤ 300 ppm", ok: true },
+  { parameter: "pH", dw3: "7,1", standard: "6,5 – 8,5", ok: true },
+  { parameter: "TDS", dw3: "162 ppm", standard: "≤ 500 ppm", ok: true }
 ];
 
 // Exact 24 hourly intervals (1-hour polling interval, 24h range) — DW-3 only
@@ -165,24 +163,24 @@ export const OVERVIEW_TREND_24H = {
 };
 
 export const OVERVIEW_CONSUMPTION_TABLE: DeepWellConsumptionRow[] = [
-  { period: "Hari Ini", periodEn: "Today", dw3M3: 732.4, dw4M3: 740.0, totalM3: 1472.4 },
-  { period: "Kemarin", periodEn: "Yesterday", dw3M3: 718.0, dw4M3: 720.0, totalM3: 1438.0 },
-  { period: "Bulan Ini", periodEn: "This Month", dw3M3: 21392.0, dw4M3: 21824.0, totalM3: 43216.0 },
-  { period: "Bulan Lalu", periodEn: "Last Month", dw3M3: 22104.0, dw4M3: 21985.0, totalM3: 44089.0 },
-  { period: "Tahun Ini", periodEn: "This Year", dw3M3: 424320.0, dw4M3: 426750.0, totalM3: 851070.0 }
+  { period: "Hari Ini", periodEn: "Today", fact1M3: 596.8, fact2M3: 135.6, dw3M3: 732.4 },
+  { period: "Kemarin", periodEn: "Yesterday", fact1M3: 584.2, fact2M3: 133.8, dw3M3: 718.0 },
+  { period: "Bulan Ini", periodEn: "This Month", fact1M3: 17420.5, fact2M3: 3971.5, dw3M3: 21392.0 },
+  { period: "Bulan Lalu", periodEn: "Last Month", fact1M3: 18012.0, fact2M3: 4092.0, dw3M3: 22104.0 },
+  { period: "Tahun Ini", periodEn: "This Year", fact1M3: 345820.0, fact2M3: 78500.0, dw3M3: 424320.0 }
 ];
 
 export const OVERVIEW_PUMP_ENERGY = {
   activePowerKw: 18.6,
-  energyTodayKwh: 789.6,
-  energyMonthKwh: 23680.8,
+  energyTodayKwh: 392.4,
+  energyMonthKwh: 11842.6,
   powerFactor: 0.861,
-  costTodayRp: 912184,
-  costMonthRp: 27386493
+  costTodayRp: 453280,
+  costMonthRp: 13684120
 };
 
 export const OVERVIEW_OPERATIONAL_INFO = {
-  dwCount: 2,
+  dwCount: 1,
   pumpCount: 1,
   totalTankCapacityL: 200000,
   tankSummaryNote: "Factory 2: Tank-1 & Tank-2 (100.000 L) • Factory 1: Tank-3 (100.000 L)"
@@ -402,8 +400,7 @@ export function buildAutoYtdConsumption(yearStr: string, selectedMonthIso: strin
 
 // ── Mockup 2 (Water Distribution — Legacy Static Fallbacks) ─────────────────
 export const DIST_SOURCE_PUMPS = [
-  { id: "dw-3", label: "DW-3", status: "RUN" as const, flowLpm: 157.4, dailyM3: 227.0 },
-  { id: "dw-4", label: "DW-4", status: "RUN" as const, flowLpm: 164.4, dailyM3: 213.2 }
+  { id: "dw-3", label: "DW-3", status: "RUN" as const, flowLpm: 306.0, dailyM3: DW3_TODAY_M3 }
 ];
 
 export const DIST_MAIN_LINES: DistributionLineMock[] = [

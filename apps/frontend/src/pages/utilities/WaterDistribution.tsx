@@ -1,37 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bar, Doughnut, Line } from "react-chartjs-2";
+import { Bar, Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
+import { getSocket } from "../../services/socket.service";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
   ManualDataBadge,
   ReportEditIconLink,
   StaticApiBadge,
+  WaterLiveBadge,
+  WaterNoApiEmptyState,
   WaterSubNav,
   WaterZoomModal,
   ZoomExpandButton
 } from "../../components/water/WaterShared";
 import {
-  buildAutoMonthlyDailyTrend,
-  buildAutoYtdConsumption,
   DIST_DIAGRAM_LIST1_SLOTS,
   DIST_DIAGRAM_LIST2_KEYS,
-  DIST_DIAGRAM_PREVIEW_BY_KEY,
-  DIST_DW3_PUMP,
-  DIST_FLOWMETER_F1_PREVIEW,
   formatIdInt,
   formatIdNum,
   WATER_DIST_LINE_DEFS,
   WATER_DIST_LINE_MAP,
-  WATER_KPI_STATIC,
   WATER_TANKS_STATIC
 } from "../../data/waterMockupData";
 import {
+  fetchRawWaterOverview,
   fetchWaterDistributionDaily,
   getWibMonthIso,
   getWibTodayIso,
   getWibYearStr,
+  type RawWaterLivePayload,
+  type RawWaterOverviewPayload,
   type WaterDailyLineEntry,
   type WaterDailyReportPayload
 } from "../../services/water.service";
@@ -114,9 +114,12 @@ export default function WaterDistribution() {
   const [zoomView, setZoomView] = useState<"diagram" | "trend" | "ytd" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
 
-  // ONLY "Distribution Consumption (Today)" card fetches manual user inputs from PostgreSQL
+  // Manual user inputs from PostgreSQL for "Distribution Consumption (Today)"
   const [todayReport, setTodayReport] = useState<WaterDailyReportPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Real Ignition /raw_water telemetry + PostgreSQL integrated periods/daily/ytd
+  const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
+  const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
 
   const loadTodayManualReport = useCallback(async () => {
     setLoadError(null);
@@ -135,19 +138,78 @@ export default function WaterDistribution() {
     void loadTodayManualReport();
   }, [loadTodayManualReport]);
 
-  // Top KPI automatic metrics (DW-3, Factory 1 Tank-3, Factory 2 = DW-3 - Fact-1, Consumption Today & Yearly YTD)
-  const dw3TodayM3 = WATER_KPI_STATIC.dw3TodayM3;
-  const factory1TodayM3 = WATER_KPI_STATIC.factory1ConsumptionTodayM3;
-  const factory2TodayM3 = Math.max(0, Number((dw3TodayM3 - factory1TodayM3).toFixed(1)));
+  const loadRawOverview = useCallback(() => {
+    fetchRawWaterOverview({ month: selectedMonth, year: selectedYear })
+      .then((d) => {
+        setRawOverview(d);
+        if (d?.live) setRawLive(d.live);
+      })
+      .catch(() => {});
+  }, [selectedMonth, selectedYear]);
 
-  // Automatic Monthly Daily Trend (Point 4) & Automatic Yearly YTD Consumption (Point 5)
-  const autoMonthlyTrend = useMemo(() => buildAutoMonthlyDailyTrend(selectedMonth), [selectedMonth]);
-  const autoYtd = useMemo(
-    () => buildAutoYtdConsumption(selectedYear, selectedMonth),
-    [selectedYear, selectedMonth]
-  );
+  useEffect(() => {
+    loadRawOverview();
+    const iv = setInterval(loadRawOverview, 30_000);
+    return () => clearInterval(iv);
+  }, [loadRawOverview]);
 
-  // Real DB user-input map strictly for the "Distribution Consumption (Today)" card
+  useEffect(() => {
+    const socket = getSocket();
+    const handleRawLive = (payload: RawWaterLivePayload) => {
+      if (payload) setRawLive(payload);
+    };
+    const handleConnect = () => socket.emit("water:subscribe");
+    socket.on("water:raw_live", handleRawLive);
+    socket.on("connect", handleConnect);
+    socket.emit("water:subscribe");
+    return () => {
+      socket.off("water:raw_live", handleRawLive);
+      socket.off("connect", handleConnect);
+    };
+  }, []);
+
+  const rawApiOnline = Boolean(rawLive?.online);
+  const hasTodayRawDb = Boolean(rawOverview?.periods?.today?.hasData);
+  const hasYearRawDb = Boolean(rawOverview?.periods?.thisYear?.hasData);
+  const hasMonthlyDailyDb = Boolean(rawOverview?.monthlyDaily?.hasData);
+  const hasYtdMonthlyDb = Boolean(rawOverview?.ytdMonthly?.hasData);
+
+  // Strictly real values from Ignition /raw_water + PostgreSQL (ZERO dummy fallbacks)
+  const dw3TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.dw3M3 : null;
+  const factory1TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory1M3 : null;
+  const factory2TodayM3 =
+    dw3TodayM3 !== null && factory1TodayM3 !== null
+      ? Math.max(0, Number((dw3TodayM3 - factory1TodayM3).toFixed(2)))
+      : null;
+  const yearlyTotalM3 = hasYearRawDb ? rawOverview!.periods.thisYear.dw3M3 : null;
+
+  const tank3LevelPct =
+    rawApiOnline && rawLive?.levelTankRwPct !== null && rawLive?.levelTankRwPct !== undefined
+      ? rawLive.levelTankRwPct
+      : null;
+  const tank3VolumeL =
+    rawApiOnline && rawLive?.tank3VolumeL !== null && rawLive?.tank3VolumeL !== undefined
+      ? rawLive.tank3VolumeL
+      : null;
+  const dw3FlowLpm =
+    rawApiOnline && rawLive?.dw3FlowLpm !== null && rawLive?.dw3FlowLpm !== undefined
+      ? rawLive.dw3FlowLpm
+      : null;
+  const dw3PumpStatus: "RUN" | "STOP" | "OFFLINE" = rawApiOnline
+    ? rawLive?.dw3Running
+      ? "RUN"
+      : "STOP"
+    : "OFFLINE";
+  const f1FlowLpm =
+    rawApiOnline && rawLive?.rwu3FlowLpm !== null && rawLive?.rwu3FlowLpm !== undefined
+      ? rawLive.rwu3FlowLpm
+      : null;
+  const f1FlowM3h =
+    rawApiOnline && rawLive?.rwu3FlowM3h !== null && rawLive?.rwu3FlowM3h !== undefined
+      ? rawLive.rwu3FlowM3h
+      : null;
+
+  // Real DB user-input map for "Distribution Consumption (Today)" & diagram line values if entered
   const todayEntryMap = useMemo(() => {
     const map = new Map<string, WaterDailyLineEntry>();
     if (todayReport?.entries) {
@@ -160,67 +222,49 @@ export default function WaterDistribution() {
 
   const todayUserTotalM3 = todayReport?.totalConsumptionM3 ?? null;
 
-  // ── Chart 1 (Point 4): Automatic Daily Trend across Selected Month (1 day per point, 1 month range) ──
+  // ── Chart 1: Real Daily Distribution Trend across Selected Month (PostgreSQL raw_water ONLY) ──
   const dailyTrendData = useMemo(() => {
-    const days = autoMonthlyTrend.days;
-    const labels = days.map((d) => d.dayLabel);
-
-    if (trendMode === "summary") {
-      return {
-        labels,
-        datasets: [
-          {
-            label: isEn ? "Total Daily (m³)" : "Total Harian (m³)",
-            data: days.map((d) => d.totalM3),
-            borderColor: "#1f6fb5",
-            backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(31, 111, 181, 0.14)",
-            borderWidth: 2.3,
-            pointRadius: 2.4,
-            pointHoverRadius: 4.5,
-            tension: 0.28,
-            fill: true
-          },
-          {
-            label: "Factory 1 (m³)",
-            data: days.map((d) => d.factory1M3),
-            borderColor: "#10b981",
-            backgroundColor: "#10b981",
-            borderWidth: 1.9,
-            pointRadius: 2.1,
-            pointHoverRadius: 4.5,
-            tension: 0.28,
-            fill: false
-          },
-          {
-            label: "Factory 2 (m³)",
-            data: days.map((d) => d.factory2M3),
-            borderColor: "#06b6d4",
-            backgroundColor: "#06b6d4",
-            borderWidth: 1.9,
-            pointRadius: 2.1,
-            pointHoverRadius: 4.5,
-            tension: 0.28,
-            fill: false
-          }
-        ]
-      };
-    }
-
+    if (!hasMonthlyDailyDb || !rawOverview?.monthlyDaily || trendMode !== "summary") return null;
+    const days = rawOverview.monthlyDaily.days;
     return {
-      labels,
-      datasets: WATER_DIST_LINE_DEFS.map((def) => ({
-        label: def.label,
-        data: days.map((d) => d.byLine[def.lineKey] ?? 0),
-        borderColor: def.color,
-        backgroundColor: def.color,
-        borderWidth: 1.7,
-        pointRadius: 1.8,
-        pointHoverRadius: 4,
-        tension: 0.25,
-        fill: false
-      }))
+      labels: days.map((d) => d.dayLabel),
+      datasets: [
+        {
+          label: isEn ? "Total DW-3 (m³)" : "Total DW-3 (m³)",
+          data: days.map((d) => d.dw3M3),
+          borderColor: "#1f6fb5",
+          backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(31, 111, 181, 0.14)",
+          borderWidth: 2.3,
+          pointRadius: 2.4,
+          pointHoverRadius: 4.5,
+          tension: 0.28,
+          fill: true
+        },
+        {
+          label: "Factory 1 (m³)",
+          data: days.map((d) => d.factory1M3),
+          borderColor: "#10b981",
+          backgroundColor: "#10b981",
+          borderWidth: 1.9,
+          pointRadius: 2.1,
+          pointHoverRadius: 4.5,
+          tension: 0.28,
+          fill: false
+        },
+        {
+          label: "Factory 2 (m³)",
+          data: days.map((d) => d.factory2M3),
+          borderColor: "#06b6d4",
+          backgroundColor: "#06b6d4",
+          borderWidth: 1.9,
+          pointRadius: 2.1,
+          pointHoverRadius: 4.5,
+          tension: 0.28,
+          fill: false
+        }
+      ]
     };
-  }, [autoMonthlyTrend, trendMode, isDark, isEn]);
+  }, [hasMonthlyDailyDb, rawOverview, trendMode, isDark, isEn]);
 
   const dailyTrendOptions = useMemo<ChartOptions<"line">>(
     () => ({
@@ -249,10 +293,10 @@ export default function WaterDistribution() {
           callbacks: {
             title: (items) => {
               const idx = items[0]?.dataIndex;
-              const dayObj = idx !== undefined ? autoMonthlyTrend.days[idx] : undefined;
+              const dayObj = idx !== undefined ? rawOverview?.monthlyDaily?.days[idx] : undefined;
               return dayObj ? `${isEn ? "Date" : "Tanggal"}: ${dayObj.date}` : "";
             },
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} m³`
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`
           }
         }
       },
@@ -288,30 +332,31 @@ export default function WaterDistribution() {
         }
       }
     }),
-    [isDark, isEn, selectedMonth, autoMonthlyTrend]
+    [isDark, isEn, selectedMonth, rawOverview]
   );
 
-  // ── Chart 2A (Point 5): Automatic Monthly YTD Bar Chart (Jan–Dec, stacked Factory 2 + Factory 1) ──
+  // ── Chart 2A: Real Monthly YTD Bar Chart (PostgreSQL raw_water ONLY) ──
   const ytdMonthlyBarData = useMemo(() => {
+    if (!hasYtdMonthlyDb || !rawOverview?.ytdMonthly) return null;
     const labels = isEn ? MONTH_LABELS_EN : MONTH_LABELS_ID;
     return {
       labels,
       datasets: [
         {
           label: "Factory 2 (m³)",
-          data: autoYtd.monthlyTotals.map((b) => b.factory2M3),
+          data: rawOverview.ytdMonthly.months.map((b) => b.factory2M3),
           backgroundColor: "#0ea5e9",
           borderRadius: 4
         },
         {
           label: "Factory 1 (m³)",
-          data: autoYtd.monthlyTotals.map((b) => b.factory1M3),
+          data: rawOverview.ytdMonthly.months.map((b) => b.factory1M3),
           backgroundColor: "#10b981",
           borderRadius: 4
         }
       ]
     };
-  }, [autoYtd, isEn]);
+  }, [hasYtdMonthlyDb, rawOverview, isEn]);
 
   const ytdMonthlyBarOptions = useMemo<ChartOptions<"bar">>(
     () => ({
@@ -336,10 +381,10 @@ export default function WaterDistribution() {
           borderWidth: 1,
           callbacks: {
             title: (items) => `${items[0]?.label || ""} ${selectedYear}`,
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} m³`,
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`,
             footer: (items) => {
               const total = items.reduce((acc, it) => acc + Number(it.parsed.y ?? 0), 0);
-              return `Total: ${formatIdNum(total, 1)} m³`;
+              return `Total: ${formatIdNum(total, 2)} m³`;
             }
           }
         }
@@ -367,59 +412,19 @@ export default function WaterDistribution() {
     [isDark, isEn, selectedYear]
   );
 
-  // ── Chart 2B (Point 5): Automatic YTD Donut Proportion across all 15 lines (incl. RW-1.3 & RW-2) ──
-  const ytdDonutData = useMemo(
-    () => ({
-      labels: autoYtd.byLine.map((d) => d.label),
-      datasets: [
-        {
-          data: autoYtd.byLine.map((d) => d.totalM3),
-          backgroundColor: autoYtd.byLine.map((d) => d.color),
-          borderColor: isDark ? "#020617" : "#ffffff",
-          borderWidth: 2,
-          hoverOffset: 4
-        }
-      ]
-    }),
-    [autoYtd, isDark]
-  );
-
-  const ytdDonutOptions = useMemo<ChartOptions<"doughnut">>(
-    () => ({
-      responsive: true,
-      maintainAspectRatio: false,
-      cutout: "66%",
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: isDark ? "#0f172a" : "#ffffff",
-          titleColor: isDark ? "#f8fafc" : "#002b5c",
-          bodyColor: isDark ? "#e2e8f0" : "#334155",
-          borderColor: isDark ? "#334155" : "#acd3ff",
-          borderWidth: 1,
-          callbacks: {
-            label: (ctx) => {
-              const item = autoYtd.byLine[ctx.dataIndex];
-              if (!item) return "";
-              return ` ${item.label}: ${formatIdNum(item.totalM3, 1)} m³ (${formatIdNum(item.sharePct, 1)}%)`;
-            }
-          }
-        }
-      }
-    }),
-    [autoYtd, isDark]
-  );
+  const selectedMonthTotalM3 = hasMonthlyDailyDb ? rawOverview!.monthlyDaily.totalMonthM3 : null;
+  const activeDaysInMonth = rawOverview?.monthlyDaily?.days.filter((d) => d.hasData).length ?? 0;
+  const dailyAvgM3 =
+    selectedMonthTotalM3 !== null && activeDaysInMonth > 0
+      ? Number((selectedMonthTotalM3 / activeDaysInMonth).toFixed(2))
+      : null;
 
   const yearOptions = useMemo(() => {
     const cur = Number(getWibYearStr());
     return [String(cur), String(cur - 1), String(cur - 2)];
   }, []);
 
-  // ── Point 2: Revised Water Distribution Flow Diagram (Automatic Preview Values) ──
-  // - DW-4 REMOVED (DW-3 only)
-  // - List 1: 9 cards (8 consumption lines incl. RW-1.3 + empty title-only Factory-1 pipeline card)
-  // - After Factory-1 Tank: Flowmeter card before List 2
-  // - List 2: 7 cards (incl. RW-2)
+  // ── Water Distribution Flow Diagram (LIVE DW-3 / Tank-3 / Flowmeter; NO DUMMY VALUES!) ──
   const renderFlowDiagramGrid = (scalePct = 100) => {
     const scale = scalePct / 100;
     const list1YCenters = [23, 77, 131, 185, 239, 293, 347, 401, 455];
@@ -436,45 +441,40 @@ export default function WaterDistribution() {
                 : undefined
             }
           >
-            {/* 9-Column Centered Horizontal Distribution Flow Grid */}
             <div className="grid grid-cols-[188px_44px_298px_64px_138px_36px_136px_40px_278px] items-center">
-              {/* COL 1: Tank-1, Tank-2 & Single DW Pump DW-3 (DW-4 REMOVED!) */}
+              {/* COL 1: Tank-1 (No API), Tank-2 (No API) & DW-3 Pump (LIVE) */}
               <div className="flex flex-col justify-between gap-3.5">
-                {/* Tank-1 */}
-                <div className="rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-gradient-to-b from-amber-50/90 to-amber-100/70 dark:from-amber-950/40 dark:to-amber-900/25 p-3 shadow-xs text-center">
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-amber-200">
+                {/* Tank-1 (No Level Sensor API) */}
+                <div className="rounded-xl border border-slate-300/80 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60 p-3 shadow-xs text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
                     <span className="w-3 h-3 rounded-sm bg-sky-500/80 inline-block" />
                     <span>{WATER_TANKS_STATIC.tank1.name}</span>
                   </div>
-                  <div className="mt-1 text-2xl font-extrabold font-mono text-amber-600 dark:text-amber-400">
-                    {WATER_TANKS_STATIC.tank1.levelPct}%
-                  </div>
+                  <div className="mt-1 text-xl font-extrabold font-mono text-slate-400">—</div>
                   <div className="text-[11px] font-mono font-bold text-[#47729f] dark:text-slate-300">
                     {formatIdInt(WATER_TANKS_STATIC.tank1.capacityL)} L
                   </div>
-                  <div className="text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-                    ({formatIdInt(WATER_TANKS_STATIC.tank1.volumeL)} L)
+                  <div className="mt-0.5 text-[9.5px] font-extrabold text-rose-600 dark:text-rose-400">
+                    {isEn ? "Level API Disconnected" : "API Level Tidak Tersambung"}
                   </div>
                 </div>
 
-                {/* Tank-2 */}
-                <div className="rounded-xl border border-emerald-300/80 dark:border-emerald-700/60 bg-gradient-to-b from-emerald-50/90 to-emerald-100/70 dark:from-emerald-950/40 dark:to-emerald-900/25 p-3 shadow-xs text-center">
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-emerald-200">
+                {/* Tank-2 (No Level Sensor API) */}
+                <div className="rounded-xl border border-slate-300/80 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60 p-3 shadow-xs text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
                     <span className="w-3 h-3 rounded-sm bg-sky-500/80 inline-block" />
                     <span>{WATER_TANKS_STATIC.tank2.name}</span>
                   </div>
-                  <div className="mt-1 text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                    {WATER_TANKS_STATIC.tank2.levelPct}%
-                  </div>
+                  <div className="mt-1 text-xl font-extrabold font-mono text-slate-400">—</div>
                   <div className="text-[11px] font-mono font-bold text-[#47729f] dark:text-slate-300">
                     {formatIdInt(WATER_TANKS_STATIC.tank2.capacityL)} L
                   </div>
-                  <div className="text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-                    ({formatIdInt(WATER_TANKS_STATIC.tank2.volumeL)} L)
+                  <div className="mt-0.5 text-[9.5px] font-extrabold text-rose-600 dark:text-rose-400">
+                    {isEn ? "Level API Disconnected" : "API Level Tidak Tersambung"}
                   </div>
                 </div>
 
-                {/* Upward Feed Connector from DW-3 ONLY */}
+                {/* Upward Feed Connector from DW-3 */}
                 <div className="flex items-center justify-center -my-1.5 text-sky-500">
                   <svg className="w-5 h-6" viewBox="0 0 20 24" fill="none">
                     <path d="M10 22V6" stroke="currentColor" strokeWidth="2.2" strokeDasharray="3 2" />
@@ -482,21 +482,37 @@ export default function WaterDistribution() {
                   </svg>
                 </div>
 
-                {/* Single DW Pump DW-3 Card (DW-4 removed) */}
+                {/* Single DW Pump DW-3 Card (LIVE) */}
                 <div className="rounded-xl border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 text-center shadow-2xs">
                   <div className="flex items-center justify-between gap-1.5 mb-1">
                     <span className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">DW Pump</span>
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-extrabold">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      {DIST_DW3_PUMP.status}
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold ${
+                        dw3PumpStatus === "RUN"
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          : dw3PumpStatus === "STOP"
+                            ? "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
+                            : "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          dw3PumpStatus === "RUN"
+                            ? "bg-emerald-500 animate-pulse"
+                            : dw3PumpStatus === "STOP"
+                              ? "bg-slate-400"
+                              : "bg-rose-500"
+                        }`}
+                      />
+                      {dw3PumpStatus === "OFFLINE" ? "NO API" : dw3PumpStatus}
                     </span>
                   </div>
-                  <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">{DIST_DW3_PUMP.label}</div>
+                  <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">DW-3</div>
                   <div className="mt-1 text-[10.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
-                    {formatIdNum(DIST_DW3_PUMP.flowLpm, 1)} L/min
+                    {dw3FlowLpm !== null ? `${formatIdNum(dw3FlowLpm, 1)} L/min` : "— L/min"}
                   </div>
                   <div className="text-[10.5px] font-mono font-extrabold text-[#002b5c] dark:text-slate-200">
-                    {formatIdNum(DIST_DW3_PUMP.dailyM3, 1)} m³{" "}
+                    {dw3TodayM3 !== null ? `${formatIdNum(dw3TodayM3, 2)} m³` : "—"}{" "}
                     <span className="font-sans text-[9px] font-semibold text-slate-400">
                       ({isEn ? "Today" : "Hari Ini"})
                     </span>
@@ -504,7 +520,7 @@ export default function WaterDistribution() {
                 </div>
               </div>
 
-              {/* COL 2: SVG CONNECTOR 1 — Tanks -> 9-Card Manifold */}
+              {/* COL 2: SVG CONNECTOR 1 */}
               <div className="h-[478px] flex items-center justify-center">
                 <svg width="44" height="478" viewBox="0 0 44 478" fill="none" className="text-sky-500">
                   <path d="M0 80H15V228H0" stroke="currentColor" strokeWidth="2.6" fill="none" />
@@ -518,11 +534,10 @@ export default function WaterDistribution() {
                 </svg>
               </div>
 
-              {/* COL 3: List 1 — 9 Items (8 Factory 2 Consumption Lines incl. RW-1.3 + Empty Factory-1 Pipeline Card) */}
+              {/* COL 3: List 1 — 8 Factory 2 Lines (Real Report input if filled, else — / No API) + Empty Factory-1 Pipeline */}
               <div className="space-y-2">
                 {DIST_DIAGRAM_LIST1_SLOTS.map((slot) => {
                   if (slot.kind === "pipeline") {
-                    // Empty title-only Factory-1 pipeline card (per Point 2)
                     return (
                       <div
                         key={slot.id}
@@ -542,14 +557,18 @@ export default function WaterDistribution() {
                   }
 
                   const def = WATER_DIST_LINE_MAP.get(slot.lineKey)!;
-                  const pv = DIST_DIAGRAM_PREVIEW_BY_KEY[slot.lineKey];
+                  const realRow = todayEntryMap.get(slot.lineKey);
+                  const hasFlow = realRow && (realRow.flowLpm !== null || realRow.flowM3h !== null);
+                  const hasUsage = realRow && realRow.consumptionM3 !== null;
                   const isDanger = def.accent === "danger";
                   const cardCls = isDanger
                     ? "border-rose-300/80 dark:border-rose-700/60 bg-white dark:bg-slate-900"
                     : "border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900";
-                  const pillCls = isDanger
-                    ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"
-                    : "bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300";
+                  const pillCls = hasUsage
+                    ? isDanger
+                      ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"
+                      : "bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300"
+                    : "bg-slate-50 dark:bg-slate-800/60 text-slate-400";
 
                   return (
                     <div
@@ -562,20 +581,25 @@ export default function WaterDistribution() {
                           <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight truncate">
                             {def.shortLabel}
                           </div>
-                          <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
-                            {formatIdNum(pv.flowLpm, 1)} L/min{" "}
-                            <span className="text-slate-300 dark:text-slate-600">|</span>{" "}
-                            {formatIdNum(pv.flowM3h, 2)} m³/h
-                          </div>
+                          {hasFlow ? (
+                            <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+                              {realRow.flowLpm !== null ? `${formatIdNum(realRow.flowLpm, 1)} L/min` : "—"} |{" "}
+                              {realRow.flowM3h !== null ? `${formatIdNum(realRow.flowM3h, 2)} m³/h` : "—"}
+                            </div>
+                          ) : (
+                            <div className="text-[9px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
+                              {isEn ? "No Flowmeter API" : "API Flowmeter Belum Ada"}
+                            </div>
+                          )}
                         </div>
                       </div>
 
                       <div className={`px-2.5 py-1 text-right flex flex-col justify-center shrink-0 min-w-[92px] ${pillCls}`}>
                         <div className="text-[8.5px] font-bold opacity-85 leading-none">
-                          {isEn ? "Today Usage" : "Konsumsi Hari Ini"}
+                          {isEn ? "Today Usage" : "Hari Ini"}
                         </div>
                         <div className="mt-0.5 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
-                          {formatIdNum(pv.dailyM3, 1)} m³
+                          {hasUsage ? `${formatIdNum(realRow.consumptionM3!, 1)} m³` : "—"}
                         </div>
                       </div>
                     </div>
@@ -583,7 +607,7 @@ export default function WaterDistribution() {
                 })}
               </div>
 
-              {/* COL 4: SVG CONNECTOR 2 — Orange Dashed PIPELINE from Factory-1 (y=347) -> Factory-1 Tank (y=239) */}
+              {/* COL 4: SVG CONNECTOR 2 */}
               <div className="h-[478px] relative flex items-center justify-center">
                 <svg width="64" height="478" viewBox="0 0 64 478" fill="none" className="text-amber-500">
                   <path
@@ -600,26 +624,26 @@ export default function WaterDistribution() {
                 </span>
               </div>
 
-              {/* COL 5: Factory-1 Tank */}
+              {/* COL 5: Factory-1 Tank (LIVE LevelTank_RW) */}
               <div className="flex flex-col items-center justify-center">
                 <div className="w-full rounded-xl border border-emerald-300/90 dark:border-emerald-700/60 bg-gradient-to-b from-emerald-50/90 to-cyan-50/90 dark:from-emerald-950/40 dark:to-cyan-950/35 p-3 shadow-sm text-center">
                   <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-emerald-200">
                     <span className="w-3 h-3 rounded-sm bg-sky-500/80 inline-block" />
                     <span>Factory-1 Tank</span>
                   </div>
-                  <div className="mt-1.5 text-3xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                    {WATER_TANKS_STATIC.tank3.levelPct}%
+                  <div className="mt-1.5 text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                    {tank3LevelPct !== null ? `${formatIdNum(tank3LevelPct, 1)}%` : "—"}
                   </div>
                   <div className="mt-1 text-[11px] font-mono font-bold text-[#47729f] dark:text-slate-300">
                     {formatIdInt(WATER_TANKS_STATIC.tank3.capacityL)} L
                   </div>
                   <div className="text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-                    ({formatIdInt(WATER_TANKS_STATIC.tank3.volumeL)} L)
+                    {tank3VolumeL !== null ? `(${formatIdInt(tank3VolumeL)} L)` : "(No API)"}
                   </div>
                 </div>
               </div>
 
-              {/* COL 6: SVG CONNECTOR 3a — Factory-1 Tank -> Flowmeter */}
+              {/* COL 6: SVG CONNECTOR 3a */}
               <div className="flex items-center justify-center text-sky-500">
                 <svg width="36" height="24" viewBox="0 0 36 24" fill="none">
                   <path d="M0 12H27" stroke="currentColor" strokeWidth="2.6" />
@@ -627,7 +651,7 @@ export default function WaterDistribution() {
                 </svg>
               </div>
 
-              {/* COL 7 (NEW!): FLOWMETER CARD between Factory-1 Tank & List 2 */}
+              {/* COL 7: FLOWMETER CARD (LIVE RWU3_Flow_Rate) */}
               <div className="flex flex-col items-center justify-center">
                 <div className="w-full rounded-xl border-2 border-[#1f6fb5]/65 dark:border-sky-500/60 bg-gradient-to-b from-[#eef6ff] to-white dark:from-sky-950/50 dark:to-slate-900 p-3 shadow-sm text-center">
                   <div className="mx-auto w-9 h-9 rounded-full bg-[#1f6fb5]/15 dark:bg-sky-500/20 border border-[#1f6fb5]/40 text-[#1f6fb5] dark:text-sky-300 flex items-center justify-center">
@@ -643,20 +667,28 @@ export default function WaterDistribution() {
                     Factory-1 Main
                   </div>
                   <div className="mt-1.5 pt-1.5 border-t border-[#acd3ff]/60 dark:border-slate-800 space-y-0.5">
-                    <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
-                      {formatIdNum(DIST_FLOWMETER_F1_PREVIEW.flowLpm, 1)} L/min
-                    </div>
-                    <div className="text-[9.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-                      ({formatIdNum(DIST_FLOWMETER_F1_PREVIEW.flowM3h, 2)} m³/h)
-                    </div>
+                    {f1FlowLpm !== null && f1FlowM3h !== null ? (
+                      <>
+                        <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+                          {formatIdNum(f1FlowLpm, 1)} L/min
+                        </div>
+                        <div className="text-[9.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+                          ({formatIdNum(f1FlowM3h, 2)} m³/h)
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-[9.5px] font-bold text-rose-600 dark:text-rose-400">
+                        — (No API)
+                      </div>
+                    )}
                     <div className="font-mono text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
-                      {formatIdNum(DIST_FLOWMETER_F1_PREVIEW.todayM3, 1)} m³
+                      {factory1TodayM3 !== null ? `${formatIdNum(factory1TodayM3, 2)} m³` : "—"}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* COL 8: SVG CONNECTOR 3b — Flowmeter -> 7 Factory-1 Sub-Distribution Lines */}
+              {/* COL 8: SVG CONNECTOR 3b */}
               <div className="h-[370px] flex items-center justify-center">
                 <svg width="40" height="370" viewBox="0 0 40 370" fill="none" className="text-sky-500">
                   <path d="M0 185H14" stroke="currentColor" strokeWidth="2.4" strokeDasharray="4 3" />
@@ -670,11 +702,13 @@ export default function WaterDistribution() {
                 </svg>
               </div>
 
-              {/* COL 9: List 2 — 7 Factory-1 Sub-Lines (incl. NEW RW-2!) */}
+              {/* COL 9: List 2 — 7 Factory-1 Sub-Lines (Real Report input if filled, else — / No API) */}
               <div className="space-y-2">
                 {DIST_DIAGRAM_LIST2_KEYS.map((lineKey) => {
                   const def = WATER_DIST_LINE_MAP.get(lineKey)!;
-                  const pv = DIST_DIAGRAM_PREVIEW_BY_KEY[lineKey];
+                  const realRow = todayEntryMap.get(lineKey);
+                  const hasFlow = realRow && (realRow.flowLpm !== null || realRow.flowM3h !== null);
+                  const hasUsage = realRow && realRow.consumptionM3 !== null;
                   const isDanger = def.accent === "danger";
                   const isAmber = def.accent === "amber";
 
@@ -684,11 +718,13 @@ export default function WaterDistribution() {
                       ? "border-amber-300/85 dark:border-amber-600/70"
                       : "border-[#acd3ff] dark:border-slate-700";
 
-                  const pillCls = isDanger
-                    ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"
-                    : isAmber
-                      ? "bg-amber-50 dark:bg-amber-950/35 text-amber-700 dark:text-amber-300"
-                      : "bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300";
+                  const pillCls = hasUsage
+                    ? isDanger
+                      ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"
+                      : isAmber
+                        ? "bg-amber-50 dark:bg-amber-950/35 text-amber-700 dark:text-amber-300"
+                        : "bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300"
+                    : "bg-slate-50 dark:bg-slate-800/60 text-slate-400";
 
                   return (
                     <div
@@ -701,20 +737,25 @@ export default function WaterDistribution() {
                           <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight truncate">
                             {def.shortLabel}
                           </div>
-                          <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
-                            {formatIdNum(pv.flowLpm, 1)} L/min{" "}
-                            <span className="text-slate-300 dark:text-slate-600">|</span>{" "}
-                            {formatIdNum(pv.flowM3h, 2)} m³/h
-                          </div>
+                          {hasFlow ? (
+                            <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+                              {realRow.flowLpm !== null ? `${formatIdNum(realRow.flowLpm, 1)} L/min` : "—"} |{" "}
+                              {realRow.flowM3h !== null ? `${formatIdNum(realRow.flowM3h, 2)} m³/h` : "—"}
+                            </div>
+                          ) : (
+                            <div className="text-[9px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
+                              {isEn ? "No Flowmeter API" : "API Flowmeter Belum Ada"}
+                            </div>
+                          )}
                         </div>
                       </div>
 
                       <div className={`px-2.5 py-1 text-right flex flex-col justify-center shrink-0 min-w-[88px] ${pillCls}`}>
                         <div className="text-[8.5px] font-bold opacity-85 leading-none">
-                          {isEn ? "Today Usage" : "Konsumsi Hari Ini"}
+                          {isEn ? "Today Usage" : "Hari Ini"}
                         </div>
                         <div className="mt-0.5 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
-                          {formatIdNum(pv.dailyM3, 1)} m³
+                          {hasUsage ? `${formatIdNum(realRow.consumptionM3!, 1)} m³` : "—"}
                         </div>
                       </div>
                     </div>
@@ -728,14 +769,8 @@ export default function WaterDistribution() {
     );
   };
 
-  const factory2TableEntries = useMemo(
-    () => WATER_DIST_LINE_DEFS.filter((d) => d.group === "factory2"),
-    []
-  );
-  const factory1TableEntries = useMemo(
-    () => WATER_DIST_LINE_DEFS.filter((d) => d.group === "factory1"),
-    []
-  );
+  const factory2TableEntries = useMemo(() => WATER_DIST_LINE_DEFS.filter((d) => d.group === "factory2"), []);
+  const factory1TableEntries = useMemo(() => WATER_DIST_LINE_DEFS.filter((d) => d.group === "factory1"), []);
 
   return (
     <div className="space-y-4 pb-6">
@@ -766,10 +801,22 @@ export default function WaterDistribution() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <StaticApiBadge />
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              {isEn ? "System Normal" : "Sistem Normal"}
+            <WaterLiveBadge online={rawApiOnline} />
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${
+                rawApiOnline
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                  : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35"
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${rawApiOnline ? "bg-emerald-500" : "bg-rose-500"}`} />
+              {rawApiOnline
+                ? isEn
+                  ? "Raw Water Connected"
+                  : "Raw Water Tersambung"
+                : isEn
+                  ? "API Disconnected"
+                  : "API Tidak Tersambung"}
             </span>
           </div>
         </div>
@@ -788,7 +835,7 @@ export default function WaterDistribution() {
         </div>
       )}
 
-      {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REVISED ORDER PER POINT 1 — ACHIEVEMENT REMOVED) ═══════════ */}
+      {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REAL DATA ONLY) ═══════════ */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
         {/* KPI 1: Total Production */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
@@ -796,10 +843,7 @@ export default function WaterDistribution() {
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Total Production" : "Total Produksi"}
             </span>
-            <span
-              title={isEn ? "Static preview (sensor API pending)" : "Data statis (API sensor belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            />
+            <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
@@ -809,28 +853,29 @@ export default function WaterDistribution() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 leading-tight">
-                {formatIdNum(dw3TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+                {dw3TodayM3 !== null ? (
+                  <>
+                    {formatIdNum(dw3TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-[#47729f] dark:text-slate-400 leading-tight">
-                {formatIdInt(dw3TodayM3 * 1000)} L
+                {dw3TodayM3 !== null ? `${formatIdInt(dw3TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Deep Well 3 (DW-3)
+            {hasTodayRawDb ? "Deep Well 3 (DW-3)" : "Belum ada data"}
           </div>
         </div>
 
         {/* KPI 2: Factory 1 */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
-              Factory 1
-            </span>
-            <span
-              title={isEn ? "Static preview (sensor API pending)" : "Data statis (API sensor belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            />
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">Factory 1</span>
+            <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -842,28 +887,29 @@ export default function WaterDistribution() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
-                {formatIdNum(factory1TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+                {factory1TodayM3 !== null ? (
+                  <>
+                    {formatIdNum(factory1TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-emerald-600 dark:text-emerald-400 leading-tight">
-                {formatIdInt(factory1TodayM3 * 1000)} L
+                {factory1TodayM3 !== null ? `${formatIdInt(factory1TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Tank-3 • Level {WATER_TANKS_STATIC.tank3.levelPct}%
+            Tank-3 • Level {tank3LevelPct !== null ? `${formatIdNum(tank3LevelPct, 1)}%` : "— (No API)"}
           </div>
         </div>
 
         {/* KPI 3: Factory 2 */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
-              Factory 2
-            </span>
-            <span
-              title={isEn ? "Calculated: DW-3 Today − Factory 1 (Tank-3)" : "Dihitung: Total DW-3 − Factory 1 (Tank-3)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            />
+            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">Factory 2</span>
+            <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-lg bg-cyan-500/12 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
@@ -875,28 +921,31 @@ export default function WaterDistribution() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
-                {formatIdNum(factory2TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+                {factory2TodayM3 !== null ? (
+                  <>
+                    {formatIdNum(factory2TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-cyan-600 dark:text-cyan-400 leading-tight">
-                {formatIdInt(factory2TodayM3 * 1000)} L
+                {factory2TodayM3 !== null ? `${formatIdInt(factory2TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Tank-1 ({WATER_TANKS_STATIC.tank1.levelPct}%) & Tank-2 ({WATER_TANKS_STATIC.tank2.levelPct}%)
+            Tank-1 & Tank-2 (Level: No API)
           </div>
         </div>
 
-        {/* KPI 4: Konsumsi Hari Ini (Automatic) */}
+        {/* KPI 4: Konsumsi Hari Ini */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Consumption Today" : "Konsumsi Hari Ini"}
             </span>
-            <span
-              title={isEn ? "Static preview (sensor API pending)" : "Data statis (API sensor belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            />
+            <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-lg bg-blue-500/12 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
@@ -906,10 +955,16 @@ export default function WaterDistribution() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
-                {formatIdNum(dw3TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+                {dw3TodayM3 !== null ? (
+                  <>
+                    {formatIdNum(dw3TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 leading-tight">
-                {formatIdInt(dw3TodayM3 * 1000)} L
+                {dw3TodayM3 !== null ? `${formatIdInt(dw3TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
@@ -918,16 +973,13 @@ export default function WaterDistribution() {
           </div>
         </div>
 
-        {/* KPI 5: Konsumsi Tahun Ini (YTD — Automatic) */}
+        {/* KPI 5: Konsumsi Tahun Ini (YTD — Real PostgreSQL) */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Yearly Consumption (YTD)" : "Konsumsi Tahun Ini"}
             </span>
-            <span
-              title={isEn ? "Static preview (sensor API pending)" : "Data statis (API sensor belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            />
+            <span className={`w-2 h-2 rounded-full shrink-0 ${hasYearRawDb ? "bg-emerald-500" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
@@ -938,20 +990,32 @@ export default function WaterDistribution() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
-                {formatIdNum(autoYtd.totalYtdM3, 1)} <span className="text-xs font-bold">m³</span>
+                {yearlyTotalM3 !== null ? (
+                  <>
+                    {formatIdNum(yearlyTotalM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-indigo-600 dark:text-indigo-400 leading-tight">
-                {formatIdInt(autoYtd.totalYtdM3 * 1000)} L
+                {yearlyTotalM3 !== null ? `${formatIdInt(yearlyTotalM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
-            {isEn ? `Cumulative YTD ${selectedYear}` : `Akumulasi YTD ${selectedYear}`}
+            {hasYearRawDb
+              ? isEn
+                ? `Cumulative YTD ${selectedYear} (DB)`
+                : `Akumulasi YTD ${selectedYear} (DB)`
+              : isEn
+                ? "No data recorded yet"
+                : "Belum ada data"}
           </div>
         </div>
       </section>
 
-      {/* ═══════════ ROW 2: FULL WATER DISTRIBUTION FLOW DIAGRAM (REVISED PER POINT 2) ═══════════ */}
+      {/* ═══════════ ROW 2: FULL WATER DISTRIBUTION FLOW DIAGRAM ═══════════ */}
       <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -965,7 +1029,7 @@ export default function WaterDistribution() {
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <StaticApiBadge compact />
+            <WaterLiveBadge online={rawApiOnline} compact />
             <ZoomExpandButton
               onClick={() => {
                 setDiagramZoom(100);
@@ -975,14 +1039,12 @@ export default function WaterDistribution() {
           </div>
         </div>
 
-        <div className="p-3 sm:p-4">
-          {renderFlowDiagramGrid(100)}
-        </div>
+        <div className="p-3 sm:p-4">{renderFlowDiagramGrid(100)}</div>
       </section>
 
-      {/* ═══════════ ROW 3: DISTRIBUTION CONSUMPTION TODAY (MANUAL USER INPUT ONLY) + AUTOMATIC DAILY MONTHLY TREND ═══════════ */}
+      {/* ═══════════ ROW 3: DISTRIBUTION CONSUMPTION TODAY (MANUAL INPUT) + DAILY MONTHLY TREND ═══════════ */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        {/* LEFT (5 cols): Distribution Consumption (Today) — STRICTLY Manual User Input from /air/laporan */}
+        {/* LEFT (5 cols): Distribution Consumption (Today) — Manual User Input from /air/laporan */}
         <div className="xl:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -1014,7 +1076,6 @@ export default function WaterDistribution() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {/* Factory 2 Group Header */}
                   <tr className="bg-[#eef6ff]/90 dark:bg-slate-900/80">
                     <td colSpan={6} className="py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-[#1f6fb5] dark:text-sky-400">
                       Factory 2 — {isEn ? "Main Manifold (8 Lines incl. RW-1.3)" : "Jalur Utama (8 Jalur incl. RW-1.3)"}
@@ -1049,7 +1110,6 @@ export default function WaterDistribution() {
                     );
                   })}
 
-                  {/* Factory 1 Group Header */}
                   <tr className="bg-emerald-50/90 dark:bg-emerald-950/35">
                     <td colSpan={6} className="py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       Factory 1 — {isEn ? "After Flowmeter (7 Lines incl. RW-2)" : "Setelah Flowmeter (7 Jalur incl. RW-2)"}
@@ -1112,7 +1172,7 @@ export default function WaterDistribution() {
           </div>
         </div>
 
-        {/* RIGHT (7 cols): Automatic Daily Distribution Flow Trend — Range Per Month (POINT 4) */}
+        {/* RIGHT (7 cols): Real Daily Distribution Flow Trend — Range Per Month (PostgreSQL raw_water ONLY) */}
         <div className="xl:col-span-7 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1135,7 +1195,7 @@ export default function WaterDistribution() {
                       : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
-                  {isEn ? "Total & Factory" : "Total & Factory"}
+                  Total & Factory
                 </button>
                 <button
                   type="button"
@@ -1161,20 +1221,23 @@ export default function WaterDistribution() {
                 }}
                 className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-mono font-bold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
               />
-              <StaticApiBadge compact />
-              <ZoomExpandButton onClick={() => setZoomView("trend")} />
+              {trendMode === "byLine" ? (
+                <StaticApiBadge compact />
+              ) : (
+                <WaterLiveBadge online={hasMonthlyDailyDb} compact />
+              )}
+              {dailyTrendData && <ZoomExpandButton onClick={() => setZoomView("trend")} />}
             </div>
           </div>
 
           <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-            {/* Monthly summary strip */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
                 <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
                   {isEn ? `Total (${selectedMonth})` : `Total Bulan (${selectedMonth})`}
                 </div>
                 <div className="mt-0.5 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white">
-                  {formatIdNum(autoMonthlyTrend.totalMonthM3, 1)} m³
+                  {selectedMonthTotalM3 !== null ? `${formatIdNum(selectedMonthTotalM3, 2)} m³` : "—"}
                 </div>
               </div>
               <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
@@ -1182,27 +1245,57 @@ export default function WaterDistribution() {
                   {isEn ? "Daily Average" : "Rata-Rata Harian"}
                 </div>
                 <div className="mt-0.5 font-mono text-sm font-extrabold text-[#1f6fb5] dark:text-sky-400">
-                  {formatIdNum(autoMonthlyTrend.totalMonthM3 / autoMonthlyTrend.daysInMonth, 1)} m³/hari
+                  {dailyAvgM3 !== null ? `${formatIdNum(dailyAvgM3, 2)} m³/hari` : "—"}
                 </div>
               </div>
               <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
                 <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
-                  {isEn ? "Interval & Range" : "Interval & Rentang"}
+                  {isEn ? "Days Recorded" : "Hari Terekam (DB)"}
                 </div>
                 <div className="mt-0.5 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
-                  {autoMonthlyTrend.daysInMonth} {isEn ? "Days (Daily Auto)" : "Hari (Otomatis Per Hari)"}
+                  {activeDaysInMonth > 0
+                    ? `${activeDaysInMonth} / ${rawOverview?.monthlyDaily?.daysInMonth ?? 30} ${isEn ? "Days" : "Hari"}`
+                    : isEn
+                      ? "No Data"
+                      : "Tidak Ada Data"}
                 </div>
               </div>
             </div>
 
-            <div className="flex-1 min-h-[340px] w-full">
-              <Line data={dailyTrendData} options={dailyTrendOptions} />
+            <div className="flex-1 min-h-[340px] w-full flex flex-col justify-center">
+              {trendMode === "byLine" ? (
+                <WaterNoApiEmptyState
+                  title={isEn ? "Sub-Line Flowmeter API Disconnected" : "API Flowmeter Per Jalur Tidak Tersambung"}
+                  description={
+                    isEn
+                      ? "Individual flowmeter APIs for the 15 distribution sub-lines (incl. RW-1.3 & RW-2) are not connected yet — no telemetry data."
+                      : "API flowmeter untuk 15 jalur sub-distribusi (termasuk RW-1.3 & RW-2) belum tersambung — tidak ada data telemetri."
+                  }
+                />
+              ) : dailyTrendData ? (
+                <div className="h-[340px] w-full">
+                  <Line data={dailyTrendData} options={dailyTrendOptions} />
+                </div>
+              ) : (
+                <WaterNoApiEmptyState
+                  title={isEn ? `No Data for ${selectedMonth}` : `Tidak Ada Data untuk Bulan ${selectedMonth}`}
+                  description={
+                    rawApiOnline
+                      ? isEn
+                        ? "No daily raw water telemetry has been logged in PostgreSQL for the selected month."
+                        : "Belum ada rekaman data harian air baku di PostgreSQL untuk bulan yang dipilih."
+                      : isEn
+                        ? "Raw Water API is disconnected — no daily distribution data available."
+                        : "API Raw Water tidak tersambung — tidak ada data distribusi harian."
+                  }
+                />
+              )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* ═══════════ ROW 4: TOTAL CONSUMPTION (AUTOMATIC YTD — MONTHLY PER YEAR + 15-LINE BREAKDOWN INCL. RW-1.3 & RW-2) ═══════════ */}
+      {/* ═══════════ ROW 4: TOTAL CONSUMPTION (REAL YTD — MONTHLY PER YEAR) ═══════════ */}
       <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1256,124 +1349,113 @@ export default function WaterDistribution() {
                 </option>
               ))}
             </select>
-            <StaticApiBadge compact />
-            <ZoomExpandButton onClick={() => setZoomView("ytd")} />
+            <WaterLiveBadge online={hasYtdMonthlyDb} compact />
+            {ytdMonthlyBarData && <ZoomExpandButton onClick={() => setZoomView("ytd")} />}
           </div>
         </div>
 
         <div className="p-4 space-y-4">
-          {/* Top Summary Strip inside Total Consumption YTD */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5">
               <div className="text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
-                {isEn ? `Selected Month (${selectedMonth})` : `Konsumsi Bulan Ini (${selectedMonth})`}
+                {isEn ? `Selected Month (${selectedMonth})` : `Konsumsi Bulan (${selectedMonth})`}
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-white">
-                {formatIdNum(autoYtd.selectedMonthTotalM3, 1)} m³
+                {selectedMonthTotalM3 !== null ? `${formatIdNum(selectedMonthTotalM3, 2)} m³` : "—"}
               </div>
             </div>
             <div className="rounded-xl border border-indigo-300/70 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 px-3.5 py-2.5">
               <div className="text-[10.5px] font-bold text-indigo-700 dark:text-indigo-400">
-                {isEn ? `Total YTD (${selectedYear})` : `Total YTD (${selectedYear})`}
+                Total YTD ({selectedYear})
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-indigo-900 dark:text-indigo-200">
-                {formatIdNum(autoYtd.totalYtdM3, 1)} m³
+                {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.totalYtdM3, 2)} m³` : "—"}
               </div>
             </div>
             <div className="rounded-xl border border-sky-300/70 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 px-3.5 py-2.5">
               <div className="text-[10.5px] font-bold text-[#1f6fb5] dark:text-sky-400">
-                Factory 2 YTD (incl. RW-1.3)
+                Factory 2 YTD (DW-3 − Fact-1)
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-sky-200">
-                {formatIdNum(autoYtd.factory2YtdM3, 1)} m³
+                {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory2YtdM3, 2)} m³` : "—"}
               </div>
             </div>
             <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5">
               <div className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400">
-                Factory 1 YTD (incl. RW-2)
+                Factory 1 YTD (RWU3)
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-emerald-800 dark:text-emerald-200">
-                {formatIdNum(autoYtd.factory1YtdM3, 1)} m³
+                {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory1YtdM3, 2)} m³` : "—"}
               </div>
             </div>
           </div>
 
-          {/* Main Split: Left Chart (Monthly Bar OR Donut) + Right 15-Line YTD Breakdown (incl. RW-1.3 & RW-2) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-            {/* Chart Area */}
             <div className="lg:col-span-6">
-              {ytdChartMode === "monthlyBar" ? (
+              {ytdChartMode === "donut" ? (
+                <WaterNoApiEmptyState
+                  title={isEn ? "Sub-Line YTD API Disconnected" : "API Konsumsi YTD Per Jalur Tidak Tersambung"}
+                  description={
+                    isEn
+                      ? "Flowmeter APIs for the 15 sub-distribution lines (incl. RW-1.3 & RW-2) are not connected yet."
+                      : "API flowmeter untuk 15 jalur sub-distribusi (termasuk RW-1.3 & RW-2) belum tersambung."
+                  }
+                />
+              ) : ytdMonthlyBarData ? (
                 <div className="h-[290px] w-full">
                   <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
                 </div>
               ) : (
-                <div className="relative h-[290px] max-w-[300px] mx-auto flex items-center justify-center">
-                  <Doughnut data={ytdDonutData} options={ytdDonutOptions} />
-                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-3">
-                    <div className="text-lg font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
-                      {formatIdNum(autoYtd.totalYtdM3, 1)}
-                    </div>
-                    <div className="text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
-                      m³ (YTD {selectedYear})
-                    </div>
-                  </div>
-                </div>
+                <WaterNoApiEmptyState
+                  title={isEn ? `No YTD Data (${selectedYear})` : `Tidak Ada Data YTD (${selectedYear})`}
+                  description={
+                    isEn
+                      ? "No monthly raw water totals recorded in PostgreSQL for this year."
+                      : "Belum ada total bulanan air baku yang terekam di PostgreSQL untuk tahun ini."
+                  }
+                />
               )}
             </div>
 
-            {/* 15-Line YTD Breakdown List (Factory 2 incl. RW-1.3 & Factory 1 incl. RW-2) */}
+            {/* 15-Line Breakdown Lists (No Sub-Line Flowmeter API -> All show "—" + Disconnected Badge) */}
             <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Factory 2 Breakdown (8 lines incl. RW-1.3) */}
               <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff]/80 dark:bg-slate-900/60 p-3">
-                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#1f6fb5] dark:text-sky-400 pb-1.5 mb-2 border-b border-[#acd3ff]/50 dark:border-slate-800">
-                  Factory 2 — YTD (8 {isEn ? "Lines" : "Jalur"})
+                <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#acd3ff]/50 dark:border-slate-800">
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#1f6fb5] dark:text-sky-400">
+                    Factory 2 (8 {isEn ? "Lines" : "Jalur"})
+                  </span>
+                  <StaticApiBadge compact label="No API" />
                 </div>
                 <div className="space-y-1.5 text-[11px]">
-                  {autoYtd.byLine
-                    .filter((item) => item.group === "factory2")
-                    .map((item) => (
-                      <div key={item.lineKey} className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                          <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">
-                            {item.label}
-                          </span>
-                        </div>
-                        <div className="font-mono font-bold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                          {formatIdNum(item.totalM3, 1)} m³{" "}
-                          <span className="text-[10px] text-[#47729f] dark:text-slate-400">
-                            ({formatIdNum(item.sharePct, 1)}%)
-                          </span>
-                        </div>
+                  {factory2TableEntries.map((item) => (
+                    <div key={item.lineKey} className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
+                        <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">{item.label}</span>
                       </div>
-                    ))}
+                      <span className="font-mono font-bold text-slate-400 whitespace-nowrap">—</span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
-              {/* Factory 1 Breakdown (7 lines incl. RW-2) */}
               <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3">
-                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 pb-1.5 mb-2 border-b border-emerald-200/70 dark:border-emerald-900/60">
-                  Factory 1 — YTD (7 {isEn ? "Lines" : "Jalur"})
+                <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-emerald-200/70 dark:border-emerald-900/60">
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    Factory 1 (7 {isEn ? "Lines" : "Jalur"})
+                  </span>
+                  <StaticApiBadge compact label="No API" />
                 </div>
                 <div className="space-y-1.5 text-[11px]">
-                  {autoYtd.byLine
-                    .filter((item) => item.group === "factory1")
-                    .map((item) => (
-                      <div key={item.lineKey} className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                          <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">
-                            {item.label}
-                          </span>
-                        </div>
-                        <div className="font-mono font-bold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                          {formatIdNum(item.totalM3, 1)} m³{" "}
-                          <span className="text-[10px] text-[#47729f] dark:text-slate-400">
-                            ({formatIdNum(item.sharePct, 1)}%)
-                          </span>
-                        </div>
+                  {factory1TableEntries.map((item) => (
+                    <div key={item.lineKey} className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
+                        <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">{item.label}</span>
                       </div>
-                    ))}
+                      <span className="font-mono font-bold text-slate-400 whitespace-nowrap">—</span>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -1381,11 +1463,10 @@ export default function WaterDistribution() {
         </div>
       </section>
 
-      {/* ═══════════ FULL-SCREEN ZOOM MODAL (DIAGRAM / DAILY TREND / YTD CONSUMPTION) ═══════════ */}
+      {/* ═══════════ FULL-SCREEN ZOOM MODAL ═══════════ */}
       <WaterZoomModal
         open={zoomView !== null}
         onClose={() => setZoomView(null)}
-        badge="static"
         title={
           zoomView === "diagram"
             ? isEn
@@ -1401,16 +1482,14 @@ export default function WaterDistribution() {
         }
         subtitle={
           zoomView === "diagram"
-            ? isEn
-              ? "DW-3 → Tank-1 & Tank-2 → 8 Main Lines (+ RW-1.3) & Factory-1 Pipeline → Factory-1 Tank → Flowmeter → 7 Sub-Lines (+ RW-2)"
-              : "DW-3 → Tank-1 & Tank-2 → 8 Jalur Utama (+ RW-1.3) & Pipeline Factory-1 → Factory-1 Tank → Flowmeter → 7 Sub-Jalur (+ RW-2)"
+            ? "DW-3 → Tank-1 & Tank-2 → 8 Main Lines (+ RW-1.3) & Factory-1 Pipeline → Factory-1 Tank → Flowmeter → 7 Sub-Lines (+ RW-2)"
             : zoomView === "trend"
               ? isEn
-                ? "Automatic daily consumption per calendar day across the full month"
-                : "Konsumsi harian otomatis per tanggal dalam rentang 1 bulan penuh"
+                ? "Real daily raw water volumes from PostgreSQL"
+                : "Volume harian air baku real dari PostgreSQL"
               : isEn
-                ? "Automatic monthly accumulation (Jan–Dec) & YTD line breakdown including RW-1.3 and RW-2"
-                : "Akumulasi otomatis per bulan (Jan–Des) & rincian YTD seluruh jalur termasuk RW-1.3 dan RW-2"
+                ? "Real monthly raw water accumulation (Jan–Dec)"
+                : "Akumulasi bulanan air baku real (Jan–Des)"
         }
         headerExtra={
           zoomView === "diagram" ? (
@@ -1434,29 +1513,14 @@ export default function WaterDistribution() {
         }
       >
         {zoomView === "diagram" && renderFlowDiagramGrid(diagramZoom)}
-        {zoomView === "trend" && (
+        {zoomView === "trend" && dailyTrendData && (
           <div className="h-[62vh] min-h-[380px] w-full">
             <Line data={dailyTrendData} options={dailyTrendOptions} />
           </div>
         )}
-        {zoomView === "ytd" && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-              <div className="lg:col-span-7 h-[360px]">
-                <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
-              </div>
-              <div className="lg:col-span-5 relative h-[320px] flex items-center justify-center">
-                <Doughnut data={ytdDonutData} options={ytdDonutOptions} />
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center">
-                  <div className="text-2xl font-extrabold font-mono text-[#002b5c] dark:text-white">
-                    {formatIdNum(autoYtd.totalYtdM3, 1)}
-                  </div>
-                  <div className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                    m³ (YTD {selectedYear})
-                  </div>
-                </div>
-              </div>
-            </div>
+        {zoomView === "ytd" && ytdMonthlyBarData && (
+          <div className="h-[62vh] min-h-[380px] w-full">
+            <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
           </div>
         )}
       </WaterZoomModal>

@@ -3,36 +3,82 @@ import { Link } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 
 /**
- * Compact static/preview indicator pill for gas equipment without PLC sensors yet (PGN main meter, Boiler 3, Genset CAT)
+ * Compact indicator pill showing that a gas sensor / flowmeter API is not connected and no data is available.
  */
-export function GasStaticBadge({ compact = false }: { compact?: boolean }) {
+export function GasStaticBadge({ compact = false, label }: { compact?: boolean; label?: string }) {
   const { language } = useTranslation();
   const isEn = language === "en";
+  const text =
+    label ||
+    (compact
+      ? isEn
+        ? "API Disconnected"
+        : "API Tidak Tersambung"
+      : isEn
+        ? "API Disconnected · No Data"
+        : "API Tidak Tersambung · Tidak Ada Data");
+
   return (
     <span
       title={
         isEn
-          ? "Static preview data — Sensor / Flowmeter API not connected yet"
-          : "Data preview statis — API sensor / flowmeter belum terhubung"
+          ? "Gas sensor / flowmeter API is not connected — no telemetry data available"
+          : "API sensor / flowmeter gas belum tersambung — tidak ada data telemetri"
       }
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/35 whitespace-nowrap shrink-0 select-none"
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/35 whitespace-nowrap shrink-0 select-none"
     >
-      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-      <span>
-        {compact
-          ? isEn
-            ? "Static · No API"
-            : "Statis · No API"
-          : isEn
-            ? "Static Preview · Partial API"
-            : "Data Statis · Sebagian API"}
-      </span>
+      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+      <span>{text}</span>
     </span>
   );
 }
 
 /**
- * Compact live PLC / Hybrid indicator pill for Boiler 4, Boiler 5, Pressure/Temp Gas & Live USD/IDR FX
+ * Clean centered empty-state panel shown inside gas charts/cards when PLC/Sensor API is disconnected or has no data.
+ */
+export function GasNoApiEmptyState({
+  title,
+  description,
+  compact = false
+}: {
+  title?: string;
+  description?: string;
+  compact?: boolean;
+}) {
+  const { language } = useTranslation();
+  const isEn = language === "en";
+  const heading =
+    title ||
+    (isEn ? "API Not Connected — No Data" : "API Tidak Tersambung — Tidak Ada Data");
+  const desc =
+    description ||
+    (isEn
+      ? "Gas PLC / flowmeter API is disconnected or no historical telemetry is recorded yet."
+      : "API PLC / flowmeter gas tidak tersambung atau belum ada data historis yang terekam.");
+
+  return (
+    <div
+      className={`w-full h-full flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-rose-300/80 dark:border-rose-800/60 bg-rose-50/40 dark:bg-rose-950/15 ${
+        compact ? "p-4 min-h-[160px]" : "p-6 min-h-[220px]"
+      }`}
+    >
+      <div className="w-10 h-10 rounded-full bg-rose-500/12 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-2.5">
+        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M18.364 5.636a9 9 0 010 12.728M5.636 18.364a9 9 0 010-12.728M3 3l18 18"
+          />
+        </svg>
+      </div>
+      <div className="text-xs sm:text-sm font-extrabold text-rose-700 dark:text-rose-300">{heading}</div>
+      <p className="mt-1 max-w-md text-[11px] font-medium text-[#47729f] dark:text-slate-400">{desc}</p>
+    </div>
+  );
+}
+
+/**
+ * Compact live PLC indicator pill for Boiler 4, Boiler 5, Pressure/Temp Gas & Live USD/IDR FX
  */
 export function GasLiveBadge({
   online,
@@ -55,11 +101,11 @@ export function GasLiveBadge({
           : "LIVE · PLC B4/B5 + Kurs"
       : compact
         ? isEn
-          ? "Hybrid · Preview"
-          : "Hybrid · Preview"
+          ? "PLC Offline"
+          : "API Terputus"
         : isEn
-          ? "Hybrid · PLC Standby (Preview)"
-          : "Hybrid · PLC Standby (Preview)");
+          ? "PLC API Disconnected · No Data"
+          : "API PLC Tidak Tersambung");
 
   return (
     <span
@@ -69,18 +115,18 @@ export function GasLiveBadge({
             ? "Connected to real-time PLC Boiler 4/5 Socket.IO stream & live USD/IDR exchange rate"
             : "Terhubung ke stream real-time PLC Boiler 4/5 & kurs USD/IDR live"
           : isEn
-            ? "Waiting for PLC Boiler 4/5 live packets — displaying deterministic fallback values"
-            : "Menunggu paket live PLC Boiler 4/5 — menampilkan nilai fallback sementara"
+            ? "PLC Boiler 4/5 API is disconnected — no live telemetry available"
+            : "API PLC Boiler 4/5 tidak tersambung — tidak ada data telemetri live"
       }
       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide border whitespace-nowrap shrink-0 select-none ${
         online
           ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
-          : "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35"
+          : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35"
       }`}
     >
       <span
         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-          online ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+          online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
         }`}
       />
       <span>{text}</span>

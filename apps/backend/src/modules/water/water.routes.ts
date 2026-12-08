@@ -1,6 +1,10 @@
 import { Router } from "express";
 import { authenticate, authorize } from "../auth/auth.middleware";
 import {
+  getLatestRawWaterLive,
+  getRawWaterOverviewAnalytics
+} from "../../services/raw-water.service";
+import {
   deleteWaterDistributionDaily,
   getWaterDistributionDaily,
   getWaterDistributionSummary,
@@ -136,6 +140,32 @@ waterRouter.get("/water/distribution/history", authenticate, async (req, res, ne
   try {
     const monthIso = isValidYearMonth(req.query.month) ? req.query.month.trim() : undefined;
     const data = await listWaterDistributionHistory(monthIso);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/v1/water/raw/live
+ * Returns latest real-time snapshot from Ignition /raw_water poller (DW-3, RWU3, LevelTank_RW).
+ */
+waterRouter.get("/water/raw/live", authenticate, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, data: getLatestRawWaterLive() });
+});
+
+/**
+ * GET /api/v1/water/raw/overview
+ * Returns live snapshot + PostgreSQL integrated period totals (Today/Yesterday/Month/LastMonth/Year)
+ * and 24-hour hourly DW-3 trend from raw_water_telemetry_minute & raw_water_telemetry.
+ */
+waterRouter.get("/water/raw/overview", authenticate, async (req, res, next) => {
+  try {
+    const monthIso = isValidYearMonth(req.query.month) ? req.query.month.trim() : undefined;
+    const yearStr = isValidYear(req.query.year) ? req.query.year.trim() : undefined;
+    const data = await getRawWaterOverviewAnalytics(monthIso, yearStr);
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, data });
   } catch (err) {

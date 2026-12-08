@@ -3,30 +3,124 @@ import { Link } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 
 /**
- * Compact static/dummy data indicator pill placed cleanly beside card titles
- * to make transparent that the Water PLC/Sensor API is not yet connected.
+ * Compact indicator pill showing that a sensor / PLC API is not connected and no data is available.
  */
-export function StaticApiBadge({ compact = false }: { compact?: boolean }) {
+export function StaticApiBadge({ compact = false, label }: { compact?: boolean; label?: string }) {
+  const { language } = useTranslation();
+  const isEn = language === "en";
+  const text =
+    label ||
+    (compact
+      ? isEn
+        ? "API Disconnected"
+        : "API Tidak Tersambung"
+      : isEn
+        ? "API Disconnected · No Data"
+        : "API Tidak Tersambung · Tidak Ada Data");
+
+  return (
+    <span
+      title={
+        isEn
+          ? "Sensor / PLC API is not connected — no telemetry data available"
+          : "API sensor / PLC belum tersambung — tidak ada data telemetri"
+      }
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/35 whitespace-nowrap shrink-0 select-none"
+    >
+      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+      <span>{text}</span>
+    </span>
+  );
+}
+
+/**
+ * Clean centered empty-state panel shown inside charts / cards when sensor API is disconnected or has no data.
+ */
+export function WaterNoApiEmptyState({
+  title,
+  description,
+  compact = false
+}: {
+  title?: string;
+  description?: string;
+  compact?: boolean;
+}) {
+  const { language } = useTranslation();
+  const isEn = language === "en";
+  const heading =
+    title ||
+    (isEn ? "API Not Connected — No Data" : "API Tidak Tersambung — Tidak Ada Data");
+  const desc =
+    description ||
+    (isEn
+      ? "Sensor / PLC endpoint for this chart is not connected yet."
+      : "Endpoint API sensor / PLC untuk grafik ini belum terhubung.");
+
+  return (
+    <div
+      className={`w-full h-full flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-rose-300/80 dark:border-rose-800/60 bg-rose-50/40 dark:bg-rose-950/15 ${
+        compact ? "p-4 min-h-[160px]" : "p-6 min-h-[220px]"
+      }`}
+    >
+      <div className="w-10 h-10 rounded-full bg-rose-500/12 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-2.5">
+        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M18.364 5.636a9 9 0 010 12.728M5.636 18.364a9 9 0 010-12.728M3 3l18 18"
+          />
+        </svg>
+      </div>
+      <div className="text-xs sm:text-sm font-extrabold text-rose-700 dark:text-rose-300">
+        {heading}
+      </div>
+      <p className="mt-1 max-w-md text-[11px] font-medium text-[#47729f] dark:text-slate-400">
+        {desc}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Compact live indicator pill for cards fed by real-time Ignition /raw_water API & PostgreSQL
+ */
+export function WaterLiveBadge({ online, compact = false }: { online: boolean; compact?: boolean }) {
   const { language } = useTranslation();
   const isEn = language === "en";
   return (
     <span
       title={
-        isEn
-          ? "Static preview data (dummy) — Water PLC / Sensor API is not connected yet"
-          : "Data preview statis (dummy) — API sensor / PLC air belum terhubung"
-      }
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/35 whitespace-nowrap shrink-0 select-none"
-    >
-      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-      <span>
-        {compact
+        online
           ? isEn
-            ? "Static · No API"
-            : "Statis · No API"
+            ? "Connected to real-time Ignition Raw Water API & PostgreSQL integration"
+            : "Terhubung ke API real-time Ignition Raw Water & penyimpanan PostgreSQL"
           : isEn
-            ? "Static Data · API Unavailable"
-            : "Data Statis · API Belum Ada"}
+            ? "Raw Water API standby / reconnecting"
+            : "API Raw Water standby / menghubungkan ulang"
+      }
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide border whitespace-nowrap shrink-0 select-none ${
+        online
+          ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+          : "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35"
+      }`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+          online ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+        }`}
+      />
+      <span>
+        {online
+          ? compact
+            ? "LIVE · API"
+            : isEn
+              ? "LIVE · Raw Water API"
+              : "LIVE · Raw Water API"
+          : compact
+            ? "API Standby"
+            : isEn
+              ? "Raw Water API Standby"
+              : "API Raw Water Standby"}
       </span>
     </span>
   );
@@ -196,16 +290,17 @@ export function CylindricalTankSvg({
 }: {
   name: string;
   capacityL: number;
-  levelPct: number;
-  volumeL: number;
+  levelPct: number | null;
+  volumeL: number | null;
   large?: boolean;
 }) {
+  const hasLevel = levelPct !== null && Number.isFinite(levelPct);
   const w = large ? 124 : 104;
   const h = large ? 148 : 136;
   const bodyTop = 22;
   const bodyBottom = h - 18;
   const bodyH = bodyBottom - bodyTop;
-  const fillH = Math.max(8, (Math.min(100, Math.max(0, levelPct)) / 100) * bodyH);
+  const fillH = hasLevel ? Math.max(8, (Math.min(100, Math.max(0, levelPct)) / 100) * bodyH) : 0;
   const fillY = bodyBottom - fillH;
   const rx = (w - 12) / 2;
   const cx = w / 2;
@@ -245,41 +340,76 @@ export function CylindricalTankSvg({
           strokeWidth="1.5"
         />
 
-        {/* Water Fill Body */}
-        <rect x={7} y={fillY} width={w - 14} height={fillH} fill={`url(#${waterGradId})`} opacity="0.9" />
-        {/* Water Bottom Ellipse */}
-        <ellipse cx={cx} cy={bodyBottom} rx={rx - 1} ry={10} fill="#0369a1" stroke="#0284c7" strokeWidth="1" />
-        {/* Water Surface Meniscus */}
-        <ellipse cx={cx} cy={fillY} rx={rx - 1} ry={9} fill="#7dd3fc" stroke="#e0f2fe" strokeWidth="1" opacity="0.95" />
+        {hasLevel ? (
+          <>
+            {/* Water Fill Body */}
+            <rect x={7} y={fillY} width={w - 14} height={fillH} fill={`url(#${waterGradId})`} opacity="0.9" />
+            {/* Water Bottom Ellipse */}
+            <ellipse cx={cx} cy={bodyBottom} rx={rx - 1} ry={10} fill="#0369a1" stroke="#0284c7" strokeWidth="1" />
+            {/* Water Surface Meniscus */}
+            <ellipse cx={cx} cy={fillY} rx={rx - 1} ry={9} fill="#7dd3fc" stroke="#e0f2fe" strokeWidth="1" opacity="0.95" />
+          </>
+        ) : (
+          <ellipse cx={cx} cy={bodyBottom} rx={rx - 1} ry={10} fill="#cbd5e1" stroke="#94a3b8" strokeWidth="1" opacity="0.65" />
+        )}
 
         {/* Tank Top Rim Ellipse */}
         <ellipse cx={cx} cy={bodyTop} rx={rx} ry={11} fill="#cbd5e1" stroke="#64748b" strokeWidth="1.5" opacity="0.88" />
         <ellipse cx={cx} cy={bodyTop} rx={rx - 6} ry={7} fill="#f1f5f9" opacity="0.65" />
 
         {/* Level Readout */}
-        <text
-          x={cx}
-          y={fillY + Math.min(fillH / 2 + 4, fillH - 18)}
-          textAnchor="middle"
-          fill="#ffffff"
-          fontSize="16"
-          fontWeight="800"
-          fontFamily="ui-monospace, SFMono-Regular, monospace"
-          style={{ textShadow: "0 1px 4px rgba(0,0,0,0.45)" }}
-        >
-          {levelPct}%
-        </text>
-        <text
-          x={cx}
-          y={fillY + Math.min(fillH / 2 + 19, fillH - 4)}
-          textAnchor="middle"
-          fill="#e0f2fe"
-          fontSize="10"
-          fontWeight="700"
-          fontFamily="ui-monospace, SFMono-Regular, monospace"
-        >
-          ({volumeL.toLocaleString("id-ID")} L)
-        </text>
+        {hasLevel ? (
+          <>
+            <text
+              x={cx}
+              y={fillY + Math.min(fillH / 2 + 4, fillH - 18)}
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize="16"
+              fontWeight="800"
+              fontFamily="ui-monospace, SFMono-Regular, monospace"
+              style={{ textShadow: "0 1px 4px rgba(0,0,0,0.45)" }}
+            >
+              {levelPct.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%
+            </text>
+            <text
+              x={cx}
+              y={fillY + Math.min(fillH / 2 + 19, fillH - 4)}
+              textAnchor="middle"
+              fill="#e0f2fe"
+              fontSize="10"
+              fontWeight="700"
+              fontFamily="ui-monospace, SFMono-Regular, monospace"
+            >
+              ({(volumeL ?? 0).toLocaleString("id-ID")} L)
+            </text>
+          </>
+        ) : (
+          <>
+            <text
+              x={cx}
+              y={bodyTop + bodyH / 2 - 2}
+              textAnchor="middle"
+              fill="#be123c"
+              fontSize="15"
+              fontWeight="800"
+              fontFamily="ui-monospace, SFMono-Regular, monospace"
+            >
+              —
+            </text>
+            <text
+              x={cx}
+              y={bodyTop + bodyH / 2 + 14}
+              textAnchor="middle"
+              fill="#9f1239"
+              fontSize="9"
+              fontWeight="800"
+              fontFamily="ui-sans-serif, system-ui, sans-serif"
+            >
+              No API
+            </text>
+          </>
+        )}
       </svg>
     </div>
   );

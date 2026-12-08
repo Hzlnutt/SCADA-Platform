@@ -1,12 +1,20 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
+import { getSocket } from "../../services/socket.service";
+import {
+  fetchRawWaterOverview,
+  type RawWaterLivePayload,
+  type RawWaterOverviewPayload
+} from "../../services/water.service";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
   CylindricalTankSvg,
   StaticApiBadge,
+  WaterLiveBadge,
+  WaterNoApiEmptyState,
   WaterSubNav,
   WaterZoomModal,
   ZoomExpandButton
@@ -14,17 +22,17 @@ import {
 import {
   formatIdInt,
   formatIdNum,
-  formatIdRp,
-  OVERVIEW_CONSUMPTION_TABLE,
-  OVERVIEW_DW3_NODE,
   OVERVIEW_OPERATIONAL_INFO,
-  OVERVIEW_PUMP_ENERGY,
-  OVERVIEW_PUMP_STATUS,
-  OVERVIEW_TREND_24H,
-  OVERVIEW_WATER_QUALITY,
-  WATER_KPI_STATIC,
   WATER_TANKS_STATIC
 } from "../../data/waterMockupData";
+
+// Fixed SOP reference standards for raw water quality (values remain null until sensor API is connected)
+const WATER_QUALITY_STANDARDS = [
+  { parameter: "Turbidity", standard: "≤ 1,0 NTU" },
+  { parameter: "Hardness", standard: "≤ 300 ppm" },
+  { parameter: "pH", standard: "6,5 – 8,5" },
+  { parameter: "TDS", standard: "≤ 500 ppm" }
+];
 
 export default function WaterOverview() {
   const theme = useSystemStore((state) => state.theme);
@@ -33,22 +41,127 @@ export default function WaterOverview() {
   const isEn = language === "en";
   const [zoomView, setZoomView] = useState<"diagram" | "trend" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
+  const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
+  const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
 
-  // Derived Factory 2 consumption = Total Production Today (DW-3) - Factory 1 (Tank-3)
-  const dw3TodayM3 = WATER_KPI_STATIC.dw3TodayM3;
-  const factory1TodayM3 = WATER_KPI_STATIC.factory1ConsumptionTodayM3;
-  const factory2TodayM3 = Math.max(0, Number((dw3TodayM3 - factory1TodayM3).toFixed(1)));
-  const factory1TodayLiters = Math.round(factory1TodayM3 * 1000);
-  const factory2TodayLiters = Math.round(factory2TodayM3 * 1000);
+  const loadRawWater = useCallback(() => {
+    fetchRawWaterOverview()
+      .then((data) => {
+        setRawOverview(data);
+        if (data?.live) setRawLive(data.live);
+      })
+      .catch(() => {});
+  }, []);
 
-  // 24-hour hourly trend — DW-3 only (1-hour interval, 24 data points)
-  const trendChartData = useMemo(
-    () => ({
-      labels: OVERVIEW_TREND_24H.labels,
+  useEffect(() => {
+    loadRawWater();
+    const iv = setInterval(loadRawWater, 30_000);
+    return () => clearInterval(iv);
+  }, [loadRawWater]);
+
+  useEffect(() => {
+    const socket = getSocket();
+    const handleRawLive = (payload: RawWaterLivePayload) => {
+      if (payload) setRawLive(payload);
+    };
+    const handleConnect = () => socket.emit("water:subscribe");
+    socket.on("water:raw_live", handleRawLive);
+    socket.on("connect", handleConnect);
+    socket.emit("water:subscribe");
+    return () => {
+      socket.off("water:raw_live", handleRawLive);
+      socket.off("connect", handleConnect);
+    };
+  }, []);
+
+  const apiOnline = Boolean(rawLive?.online);
+  const hasTodayDb = Boolean(rawOverview?.periods?.today?.hasData);
+  const hasMonthDb = Boolean(rawOverview?.periods?.thisMonth?.hasData);
+  const hasTrend24h = Boolean(rawOverview?.trend24h?.hasData);
+
+  // Strictly real values from Ignition /raw_water + PostgreSQL (null when API offline or no DB data — ZERO dummy fallbacks)
+  const dw3FlowM3h =
+    apiOnline && rawLive?.dw3FlowM3h !== null && rawLive?.dw3FlowM3h !== undefined
+      ? rawLive.dw3FlowM3h
+      : null;
+  const dw3FlowLpm =
+    apiOnline && rawLive?.dw3FlowLpm !== null && rawLive?.dw3FlowLpm !== undefined
+      ? rawLive.dw3FlowLpm
+      : null;
+  const dw3Status: "RUN" | "STOP" | "OFFLINE" = apiOnline
+    ? rawLive?.dw3Running
+      ? "RUN"
+      : "STOP"
+    : "OFFLINE";
+
+  const tank3LevelPct =
+    apiOnline && rawLive?.levelTankRwPct !== null && rawLive?.levelTankRwPct !== undefined
+      ? rawLive.levelTankRwPct
+      : null;
+  const tank3VolumeL =
+    apiOnline && rawLive?.tank3VolumeL !== null && rawLive?.tank3VolumeL !== undefined
+      ? rawLive.tank3VolumeL
+      : null;
+
+  const dw3TodayM3 = hasTodayDb ? rawOverview!.periods.today.dw3M3 : null;
+  const factory1TodayM3 = hasTodayDb ? rawOverview!.periods.today.factory1M3 : null;
+  const factory2TodayM3 =
+    dw3TodayM3 !== null && factory1TodayM3 !== null
+      ? Math.max(0, Number((dw3TodayM3 - factory1TodayM3).toFixed(2)))
+      : null;
+  const factory1TodayLiters = factory1TodayM3 !== null ? Math.round(factory1TodayM3 * 1000) : null;
+  const factory2TodayLiters = factory2TodayM3 !== null ? Math.round(factory2TodayM3 * 1000) : null;
+  const monthlyConsumptionM3 = hasMonthDb ? rawOverview!.periods.thisMonth.dw3M3 : null;
+
+  const consumptionTableRows = useMemo(() => {
+    const p = rawOverview?.periods;
+    return [
+      {
+        period: "Hari Ini",
+        periodEn: "Today",
+        fact1M3: p?.today?.hasData ? p.today.factory1M3 : null,
+        fact2M3: p?.today?.hasData ? p.today.factory2M3 : null,
+        dw3M3: p?.today?.hasData ? p.today.dw3M3 : null
+      },
+      {
+        period: "Kemarin",
+        periodEn: "Yesterday",
+        fact1M3: p?.yesterday?.hasData ? p.yesterday.factory1M3 : null,
+        fact2M3: p?.yesterday?.hasData ? p.yesterday.factory2M3 : null,
+        dw3M3: p?.yesterday?.hasData ? p.yesterday.dw3M3 : null
+      },
+      {
+        period: "Bulan Ini",
+        periodEn: "This Month",
+        fact1M3: p?.thisMonth?.hasData ? p.thisMonth.factory1M3 : null,
+        fact2M3: p?.thisMonth?.hasData ? p.thisMonth.factory2M3 : null,
+        dw3M3: p?.thisMonth?.hasData ? p.thisMonth.dw3M3 : null
+      },
+      {
+        period: "Bulan Lalu",
+        periodEn: "Last Month",
+        fact1M3: p?.lastMonth?.hasData ? p.lastMonth.factory1M3 : null,
+        fact2M3: p?.lastMonth?.hasData ? p.lastMonth.factory2M3 : null,
+        dw3M3: p?.lastMonth?.hasData ? p.lastMonth.dw3M3 : null
+      },
+      {
+        period: "Tahun Ini",
+        periodEn: "This Year",
+        fact1M3: p?.thisYear?.hasData ? p.thisYear.factory1M3 : null,
+        fact2M3: p?.thisYear?.hasData ? p.thisYear.factory2M3 : null,
+        dw3M3: p?.thisYear?.hasData ? p.thisYear.dw3M3 : null
+      }
+    ];
+  }, [rawOverview]);
+
+  const trendChartData = useMemo(() => {
+    if (!hasTrend24h || !rawOverview) return null;
+    return {
+      labels: rawOverview.trend24h.labels,
       datasets: [
         {
           label: "Deep Well 3 (DW-3)",
-          data: OVERVIEW_TREND_24H.dw3,
+          data: rawOverview.trend24h.dw3FlowM3h,
           borderColor: "#0ea5e9",
           backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(14, 165, 233, 0.18)",
           borderWidth: 2.2,
@@ -59,9 +172,8 @@ export default function WaterOverview() {
           fill: true
         }
       ]
-    }),
-    [isDark]
-  );
+    };
+  }, [isDark, rawOverview, hasTrend24h]);
 
   const trendChartOptions = useMemo<ChartOptions<"line">>(
     () => ({
@@ -89,7 +201,7 @@ export default function WaterOverview() {
           borderWidth: 1,
           callbacks: {
             title: (items) => (items[0]?.label ? `${items[0].label} WIB` : ""),
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} m³/h`
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³/h`
           }
         }
       },
@@ -105,10 +217,8 @@ export default function WaterOverview() {
           }
         },
         y: {
-          min: 0,
-          max: 40,
+          beginAtZero: true,
           ticks: {
-            stepSize: 10,
             color: isDark ? "#94a3b8" : "#47729f",
             font: { size: 10, weight: "bold" }
           },
@@ -125,7 +235,6 @@ export default function WaterOverview() {
     [isDark]
   );
 
-  // Diagram visual ONLY (Distribution list removed) + Factory 2 (Tank-1 & Tank-2) & Factory 1 (Tank-3) group boxes
   const renderOverviewDiagram = (scalePct = 100) => {
     const scale = scalePct / 100;
     return (
@@ -140,20 +249,26 @@ export default function WaterOverview() {
             }
           >
             <div className="flex items-center justify-center gap-3">
-              {/* Source: Deep Well DW-3 */}
-              <div className="w-[196px] shrink-0 flex flex-col items-center">
+              {/* Source: Deep Well DW-3 (LIVE from Ignition /raw_water) */}
+              <div className="w-[202px] shrink-0 flex flex-col items-center">
                 <div className="w-full rounded-xl border border-sky-400/50 dark:border-sky-700/60 bg-white/95 dark:bg-slate-900/95 p-3 shadow-sm">
                   <div className="flex items-center justify-between gap-1.5 mb-2">
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
                         Deep Well
                       </div>
-                      <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">
-                        {OVERVIEW_DW3_NODE.name}
-                      </div>
+                      <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">DW-3</div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-500 text-white shadow-xs">
-                      {OVERVIEW_DW3_NODE.status}
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold shadow-xs ${
+                        dw3Status === "RUN"
+                          ? "bg-emerald-500 text-white"
+                          : dw3Status === "STOP"
+                            ? "bg-slate-400 dark:bg-slate-700 text-white"
+                            : "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35"
+                      }`}
+                    >
+                      {dw3Status === "OFFLINE" ? "NO API" : dw3Status}
                     </span>
                   </div>
 
@@ -169,19 +284,27 @@ export default function WaterOverview() {
                     <div className="min-w-0 flex-1 space-y-1.5 text-[10.5px]">
                       <div>
                         <div className="text-[9.5px] font-bold text-[#47729f] dark:text-slate-400">Flow</div>
-                        <div className="font-mono font-extrabold text-[#002b5c] dark:text-sky-300 leading-tight">
-                          {formatIdNum(OVERVIEW_DW3_NODE.flowLpm, 1)} L/min
-                        </div>
-                        <div className="font-mono text-[9.5px] font-semibold text-[#47729f] dark:text-slate-400">
-                          ({formatIdNum(OVERVIEW_DW3_NODE.flowM3h, 2)} m³/h)
-                        </div>
+                        {dw3FlowLpm !== null && dw3FlowM3h !== null ? (
+                          <>
+                            <div className="font-mono font-extrabold text-[#002b5c] dark:text-sky-300 leading-tight">
+                              {formatIdNum(dw3FlowLpm, 1)} L/min
+                            </div>
+                            <div className="font-mono text-[9.5px] font-semibold text-[#47729f] dark:text-slate-400">
+                              ({formatIdNum(dw3FlowM3h, 2)} m³/h)
+                            </div>
+                          </>
+                        ) : (
+                          <div className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                            — <span className="font-sans text-[9px]">(No API)</span>
+                          </div>
+                        )}
                       </div>
                       <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800">
                         <div className="text-[9.5px] font-bold text-[#47729f] dark:text-slate-400">
                           {isEn ? "Total (Today)" : "Total (Hari Ini)"}
                         </div>
                         <div className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
-                          {formatIdNum(OVERVIEW_DW3_NODE.todayM3, 1)} m³
+                          {dw3TodayM3 !== null ? `${formatIdNum(dw3TodayM3, 2)} m³` : "—"}
                         </div>
                       </div>
                     </div>
@@ -198,7 +321,7 @@ export default function WaterOverview() {
                 </svg>
               </div>
 
-              {/* GROUP BOX 1: FACTORY 2 (Tank-1 & Tank-2) */}
+              {/* GROUP BOX 1: FACTORY 2 (Tank-1 & Tank-2 — No Level Sensor API yet) */}
               <div className="rounded-2xl border-2 border-dashed border-sky-400/80 dark:border-sky-500/60 bg-white/75 dark:bg-sky-950/20 px-4 pt-3 pb-3.5 shadow-xs">
                 <div className="flex items-center justify-between gap-2 mb-2.5 pb-1.5 border-b border-sky-200/80 dark:border-sky-800/60">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#1f6fb5] text-white text-[11px] font-extrabold tracking-wide shadow-2xs">
@@ -213,8 +336,8 @@ export default function WaterOverview() {
                   <CylindricalTankSvg
                     name={WATER_TANKS_STATIC.tank1.name}
                     capacityL={WATER_TANKS_STATIC.tank1.capacityL}
-                    levelPct={WATER_TANKS_STATIC.tank1.levelPct}
-                    volumeL={WATER_TANKS_STATIC.tank1.volumeL}
+                    levelPct={null}
+                    volumeL={null}
                   />
                   <svg className="w-6 h-6 mb-12 text-sky-500 shrink-0" viewBox="0 0 24 24" fill="none">
                     <path d="M2 12h14" stroke="currentColor" strokeWidth="2.6" />
@@ -223,8 +346,8 @@ export default function WaterOverview() {
                   <CylindricalTankSvg
                     name={WATER_TANKS_STATIC.tank2.name}
                     capacityL={WATER_TANKS_STATIC.tank2.capacityL}
-                    levelPct={WATER_TANKS_STATIC.tank2.levelPct}
-                    volumeL={WATER_TANKS_STATIC.tank2.volumeL}
+                    levelPct={null}
+                    volumeL={null}
                   />
                 </div>
               </div>
@@ -238,7 +361,7 @@ export default function WaterOverview() {
                 </svg>
               </div>
 
-              {/* GROUP BOX 2: FACTORY 1 (Tank-3) */}
+              {/* GROUP BOX 2: FACTORY 1 (Tank-3 — LIVE LevelTank_RW) */}
               <div className="rounded-2xl border-2 border-dashed border-emerald-400/85 dark:border-emerald-500/60 bg-white/75 dark:bg-emerald-950/20 px-4 pt-3 pb-3.5 shadow-xs">
                 <div className="flex items-center justify-between gap-2 mb-2.5 pb-1.5 border-b border-emerald-200/80 dark:border-emerald-800/60">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-extrabold tracking-wide shadow-2xs">
@@ -253,8 +376,8 @@ export default function WaterOverview() {
                   <CylindricalTankSvg
                     name={WATER_TANKS_STATIC.tank3.name}
                     capacityL={WATER_TANKS_STATIC.tank3.capacityL}
-                    levelPct={WATER_TANKS_STATIC.tank3.levelPct}
-                    volumeL={WATER_TANKS_STATIC.tank3.volumeL}
+                    levelPct={tank3LevelPct}
+                    volumeL={tank3VolumeL}
                     large
                   />
                 </div>
@@ -292,26 +415,38 @@ export default function WaterOverview() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <StaticApiBadge />
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              {isEn ? "System Normal" : "Sistem Normal"}
+            <WaterLiveBadge online={apiOnline} />
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${
+                apiOnline
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                  : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35"
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${apiOnline ? "bg-emerald-500" : "bg-rose-500"}`} />
+              {apiOnline
+                ? isEn
+                  ? "Raw Water Connected"
+                  : "Raw Water Tersambung"
+                : isEn
+                  ? "API Disconnected"
+                  : "API Tidak Tersambung"}
             </span>
           </div>
         </div>
       </div>
 
-      {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REVISED PER USER SPEC) ═══════════ */}
+      {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REAL DATA ONLY) ═══════════ */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        {/* KPI 1: Total Produksi Hari Ini (Deep Well 3 saja) */}
+        {/* KPI 1: Total Produksi Hari Ini (DW-3) */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Total Production Today" : "Total Produksi Hari Ini"}
             </span>
             <span
-              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+              title={hasTodayDb ? "LIVE PostgreSQL Raw Water" : "API Tidak Tersambung / Belum Ada Data"}
+              className={`w-2 h-2 rounded-full shrink-0 ${hasTodayDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
             />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
@@ -321,23 +456,29 @@ export default function WaterOverview() {
               </svg>
             </span>
             <div className="text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 leading-tight">
-              {formatIdNum(dw3TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+              {dw3TodayM3 !== null ? (
+                <>
+                  {formatIdNum(dw3TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                </>
+              ) : (
+                <span className="text-slate-400">—</span>
+              )}
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Deep Well 3 (DW-3)
+            {hasTodayDb ? "Deep Well 3 (DW-3) • LIVE" : "API Tidak Tersambung / Belum Ada Data"}
           </div>
         </div>
 
-        {/* KPI 2: Konsumsi Factory 1 (Tank-3 saja) */}
+        {/* KPI 2: Konsumsi Factory 1 (Tank-3 / RWU3) */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Factory 1 Consumption" : "Konsumsi Factory 1"}
             </span>
             <span
-              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+              title={hasTodayDb ? "LIVE RWU3 Raw Water" : "API Tidak Tersambung / Belum Ada Data"}
+              className={`w-2 h-2 rounded-full shrink-0 ${hasTodayDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
             />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
@@ -350,30 +491,33 @@ export default function WaterOverview() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
-                {formatIdNum(factory1TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+                {factory1TodayM3 !== null ? (
+                  <>
+                    {formatIdNum(factory1TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400 leading-tight">
-                {formatIdInt(factory1TodayLiters)} L{" "}
-                <span className="font-sans font-semibold text-[#47729f] dark:text-slate-400">
-                  {isEn ? "today" : "hari ini"}
-                </span>
+                {factory1TodayLiters !== null ? `${formatIdInt(factory1TodayLiters)} L` : "—"}
               </div>
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Tank-3 • Level {WATER_TANKS_STATIC.tank3.levelPct}%
+            Tank-3 • Level {tank3LevelPct !== null ? `${formatIdNum(tank3LevelPct, 1)}%` : "— (No API)"}
           </div>
         </div>
 
-        {/* KPI 3: Konsumsi Factory 2 (Tank-1 & Tank-2 = DW-3 - Factory 1 Tank-3) */}
+        {/* KPI 3: Konsumsi Factory 2 (DW-3 − Factory 1) */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Factory 2 Consumption" : "Konsumsi Factory 2"}
             </span>
             <span
-              title={isEn ? "Calculated: DW-3 Today − Factory 1 (Tank-3)" : "Dihitung: Total DW-3 Hari Ini − Konsumsi Factory 1 (Tank-3)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+              title={hasTodayDb ? "Dihitung dari API: DW-3 − Factory 1" : "Belum Ada Data"}
+              className={`w-2 h-2 rounded-full shrink-0 ${hasTodayDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
             />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
@@ -386,30 +530,33 @@ export default function WaterOverview() {
             </span>
             <div className="min-w-0">
               <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
-                {formatIdNum(factory2TodayM3, 1)} <span className="text-xs font-bold">m³</span>
+                {factory2TodayM3 !== null ? (
+                  <>
+                    {formatIdNum(factory2TodayM3, 2)} <span className="text-xs font-bold">m³</span>
+                  </>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
               </div>
               <div className="mt-0.5 text-[11px] font-mono font-bold text-cyan-600 dark:text-cyan-400 leading-tight">
-                {formatIdInt(factory2TodayLiters)} L{" "}
-                <span className="font-sans font-semibold text-[#47729f] dark:text-slate-400">
-                  {isEn ? "today" : "hari ini"}
-                </span>
+                {factory2TodayLiters !== null ? `${formatIdInt(factory2TodayLiters)} L` : "—"}
               </div>
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Tank-1 ({WATER_TANKS_STATIC.tank1.levelPct}%) & Tank-2 ({WATER_TANKS_STATIC.tank2.levelPct}%) • DW-3 − Fact-1
+            DW-3 − Fact-1 • Tank-1/2: No API
           </div>
         </div>
 
-        {/* KPI 4: Konsumsi Bulan Ini (Total) */}
+        {/* KPI 4: Konsumsi Bulan Ini */}
         <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Monthly Consumption" : "Konsumsi Bulan Ini"}
             </span>
             <span
-              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+              title={hasMonthDb ? "Akumulasi PostgreSQL bulan ini" : "Belum Ada Data"}
+              className={`w-2 h-2 rounded-full shrink-0 ${hasMonthDb ? "bg-emerald-500" : "bg-rose-500"}`}
             />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
@@ -420,37 +567,49 @@ export default function WaterOverview() {
               </svg>
             </span>
             <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
-              {formatIdNum(WATER_KPI_STATIC.monthlyConsumptionM3, 1)} <span className="text-xs font-bold">m³</span>
+              {monthlyConsumptionM3 !== null ? (
+                <>
+                  {formatIdNum(monthlyConsumptionM3, 2)} <span className="text-xs font-bold">m³</span>
+                </>
+              ) : (
+                <span className="text-slate-400">—</span>
+              )}
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
-            {isEn ? "Total month-to-date" : "Total akumulasi bulan ini"}
+            {hasMonthDb
+              ? isEn
+                ? "Total month-to-date (DB)"
+                : "Total akumulasi bulan ini (DB)"
+              : isEn
+                ? "No data recorded yet"
+                : "Belum ada data"}
           </div>
         </div>
 
-        {/* KPI 5: kW Realtime */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        {/* KPI 5: Daya Aktif Realtime (Power Meter DW-3 API Not Connected) */}
+        <div className="rounded-xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
               {isEn ? "Realtime Power (kW)" : "Daya Aktif Realtime"}
             </span>
             <span
-              title={isEn ? "Static preview (API not connected)" : "Data statis (API belum tersedia)"}
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+              title={isEn ? "Power Meter API not connected" : "API Power Meter belum tersambung"}
+              className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
             />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
               </svg>
             </span>
-            <div className="text-xl font-extrabold font-mono text-amber-600 dark:text-amber-400 leading-tight">
-              {formatIdNum(WATER_KPI_STATIC.realtimeActivePowerKw, 1)} <span className="text-xs font-bold">kW</span>
+            <div className="text-xl font-extrabold font-mono text-slate-400 leading-tight">
+              — <span className="text-xs font-bold">kW</span>
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
-            {isEn ? "Deep Well Pump (Realtime)" : "Pompa Deep Well (Realtime)"}
+          <div className="mt-2 text-[10px] font-extrabold text-rose-600 dark:text-rose-400">
+            {isEn ? "Power Meter API Disconnected" : "API Power Meter Tidak Tersambung"}
           </div>
         </div>
       </section>
@@ -473,7 +632,7 @@ export default function WaterOverview() {
               </h2>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <StaticApiBadge compact />
+              <WaterLiveBadge online={apiOnline} compact />
               <ZoomExpandButton
                 onClick={() => {
                   setDiagramZoom(100);
@@ -490,7 +649,7 @@ export default function WaterOverview() {
 
         {/* RIGHT (4 cols): Stacked Status Pompa Deep Well + Kualitas Air Baku */}
         <div className="xl:col-span-4 flex flex-col gap-4">
-          {/* Card: Status Pompa Deep Well */}
+          {/* Card: Status Pompa Deep Well (Status LIVE; Arus & Run Hour No API) */}
           <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
             <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -504,7 +663,7 @@ export default function WaterOverview() {
                   {isEn ? "Deep Well Pump Status" : "Status Pompa Deep Well"}
                 </h3>
               </div>
-              <StaticApiBadge compact />
+              <WaterLiveBadge online={apiOnline} compact />
             </div>
 
             <div className="p-3">
@@ -519,31 +678,48 @@ export default function WaterOverview() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {OVERVIEW_PUMP_STATUS.map((p) => (
-                      <tr key={p.id} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
-                        <td className="py-2.5 px-2 font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                          {p.name}
-                        </td>
-                        <td className="py-2.5 px-2 text-center">
-                          <span className="inline-flex px-2.5 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-500 text-white">
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-2 text-center font-mono font-extrabold text-[#002b5c] dark:text-slate-100">
-                          {formatIdNum(p.currentA, 1)}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                          {formatIdInt(p.runHours)} h
-                        </td>
-                      </tr>
-                    ))}
+                    <tr className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
+                      <td className="py-2.5 px-2 font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                        DW-3 Pump
+                      </td>
+                      <td className="py-2.5 px-2 text-center">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                            dw3Status === "RUN"
+                              ? "bg-emerald-500 text-white"
+                              : dw3Status === "STOP"
+                                ? "bg-slate-400 dark:bg-slate-700 text-white"
+                                : "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35"
+                          }`}
+                        >
+                          {dw3Status === "OFFLINE" ? "NO API" : dw3Status}
+                        </span>
+                      </td>
+                      <td
+                        className="py-2.5 px-2 text-center font-mono font-bold text-slate-400"
+                        title={isEn ? "Current sensor API not connected" : "API sensor arus belum tersambung"}
+                      >
+                        —
+                      </td>
+                      <td
+                        className="py-2.5 px-2 text-right font-mono font-bold text-slate-400 whitespace-nowrap"
+                        title={isEn ? "Run hour API not connected" : "API run hour belum tersambung"}
+                      >
+                        —
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
+              <p className="mt-2 text-[10px] font-semibold text-rose-600/90 dark:text-rose-400">
+                {isEn
+                  ? "* Current (A) & Run Hour API not connected yet."
+                  : "* API sensor Arus (A) & Run Hour pompa belum tersambung."}
+              </p>
             </div>
           </div>
 
-          {/* Card: Kualitas Air Baku (Deep Well) */}
+          {/* Card: Kualitas Air Baku (Deep Well) — No Quality Sensor API Yet */}
           <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex-1 flex flex-col">
             <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -561,34 +737,30 @@ export default function WaterOverview() {
 
             <div className="p-3 flex-1 flex flex-col">
               <div className="overflow-x-auto scrollbar-thin flex-1">
-                <table className="w-full min-w-[340px] text-xs border-collapse">
+                <table className="w-full min-w-[300px] text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
                       <th className="py-2 px-2 text-left">Parameter</th>
                       <th className="py-2 px-1.5 text-center">DW-3</th>
-                      <th className="py-2 px-1.5 text-center">DW-4</th>
                       <th className="py-2 px-1.5 text-center">{isEn ? "Standard" : "Standar"}</th>
                       <th className="py-2 px-1.5 text-center">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {OVERVIEW_WATER_QUALITY.map((row) => (
+                    {WATER_QUALITY_STANDARDS.map((row) => (
                       <tr key={row.parameter} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
                         <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
                           {row.parameter}
                         </td>
-                        <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
-                          {row.dw3}
-                        </td>
-                        <td className="py-2.5 px-1.5 text-center font-mono font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
-                          {row.dw4}
+                        <td className="py-2.5 px-1.5 text-center font-mono font-bold text-slate-400 whitespace-nowrap">
+                          —
                         </td>
                         <td className="py-2.5 px-1.5 text-center font-mono text-[11px] font-semibold text-[#47729f] dark:text-slate-400 whitespace-nowrap">
                           {row.standard}
                         </td>
                         <td className="py-2.5 px-1.5 text-center">
-                          <span className="inline-flex w-5 h-5 rounded-full bg-emerald-500 text-white items-center justify-center text-[11px] font-extrabold">
-                            ✓
+                          <span className="inline-flex px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                            No API
                           </span>
                         </td>
                       </tr>
@@ -601,9 +773,9 @@ export default function WaterOverview() {
         </div>
       </section>
 
-      {/* ═══════════ ROW 3: TREND (DW-3 24H HOURLY), CONSUMPTION & PUMP ENERGY (WH-7 STYLE) ═══════════ */}
+      {/* ═══════════ ROW 3: TREND (DW-3 24H HOURLY), CONSUMPTION & PUMP ENERGY ═══════════ */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Card 1 (5 cols): Tren Produksi Deep Well (24 Jam Terakhir — DW-3, Interval 1 Jam) */}
+        {/* Card 1 (5 cols): Tren Produksi Deep Well (24 Jam Terakhir — Real DB Only) */}
         <div className="lg:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -615,50 +787,65 @@ export default function WaterOverview() {
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <StaticApiBadge compact />
-              <ZoomExpandButton onClick={() => setZoomView("trend")} />
+              <WaterLiveBadge online={apiOnline || hasTrend24h} compact />
+              {hasTrend24h && <ZoomExpandButton onClick={() => setZoomView("trend")} />}
             </div>
           </div>
           <div className="p-3.5 flex-1 flex flex-col justify-center">
-            <div className="h-[250px] w-full">
-              <Line data={trendChartData} options={trendChartOptions} />
-            </div>
+            {trendChartData ? (
+              <div className="h-[250px] w-full">
+                <Line data={trendChartData} options={trendChartOptions} />
+              </div>
+            ) : (
+              <WaterNoApiEmptyState
+                title={isEn ? "No 24-Hour Telemetry Data" : "Belum Ada Data Tren 24 Jam"}
+                description={
+                  apiOnline
+                    ? isEn
+                      ? "Raw Water API is connected — waiting for hourly data buckets in PostgreSQL."
+                      : "API Raw Water tersambung — menunggu akumulasi data per jam di database."
+                    : isEn
+                      ? "Raw Water API is disconnected — no production trend data available."
+                      : "API Raw Water tidak tersambung — tidak ada data tren produksi."
+                }
+              />
+            )}
           </div>
         </div>
 
-        {/* Card 2 (3 cols): Konsumsi Deep Well */}
+        {/* Card 2 (3 cols): Konsumsi Deep Well (Real DB Periods Only) */}
         <div className="lg:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
-              {isEn ? "Deep Well Consumption" : "Konsumsi Deep Well"}
+              {isEn ? "Deep Well Consumption (DW-3)" : "Konsumsi Deep Well (DW-3)"}
             </h3>
-            <StaticApiBadge compact />
+            <WaterLiveBadge online={hasTodayDb || apiOnline} compact />
           </div>
           <div className="p-3 flex-1 flex flex-col">
             <div className="overflow-x-auto scrollbar-thin flex-1 flex flex-col">
-              <table className="w-full h-full flex-1 min-w-[250px] text-xs border-collapse">
+              <table className="w-full h-full flex-1 min-w-[260px] text-xs border-collapse">
                 <thead className="h-9">
                   <tr className="h-9 border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
                     <th className="py-1.5 px-1.5 text-left">{isEn ? "Period" : "Periode"}</th>
+                    <th className="py-1.5 px-1.5 text-right">Fact-1 (m³)</th>
+                    <th className="py-1.5 px-1.5 text-right">Fact-2 (m³)</th>
                     <th className="py-1.5 px-1.5 text-right">DW-3 (m³)</th>
-                    <th className="py-1.5 px-1.5 text-right">DW-4 (m³)</th>
-                    <th className="py-1.5 px-1.5 text-right">Total (m³)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {OVERVIEW_CONSUMPTION_TABLE.map((row) => (
+                  {consumptionTableRows.map((row) => (
                     <tr key={row.period} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
                       <td className="py-2.5 px-1.5 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
                         {isEn ? row.periodEn : row.period}
                       </td>
                       <td className="py-2.5 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
-                        {formatIdNum(row.dw3M3, 1)}
+                        {row.fact1M3 !== null ? formatIdNum(row.fact1M3, 2) : "—"}
                       </td>
                       <td className="py-2.5 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
-                        {formatIdNum(row.dw4M3, 1)}
+                        {row.fact2M3 !== null ? formatIdNum(row.fact2M3, 2) : "—"}
                       </td>
                       <td className="py-2.5 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-white">
-                        {formatIdNum(row.totalM3, 1)}
+                        {row.dw3M3 !== null ? formatIdNum(row.dw3M3, 2) : "—"}
                       </td>
                     </tr>
                   ))}
@@ -668,7 +855,7 @@ export default function WaterOverview() {
           </div>
         </div>
 
-        {/* Card 3 (4 cols): Konsumsi Energi Pompa (Identical parameter layout to WH-7 HVAC Energy!) */}
+        {/* Card 3 (4 cols): Konsumsi Energi Pompa — Power Meter API Not Connected */}
         <div className="lg:col-span-4 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -685,65 +872,42 @@ export default function WaterOverview() {
           </div>
 
           <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
-            {/* Row 1: Active Power */}
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#47729f] dark:text-slate-300">
-                {isEn ? "Active Power" : "Daya Aktif"}
-              </span>
-              <span className="font-mono text-sm sm:text-base font-extrabold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
-                {formatIdNum(OVERVIEW_PUMP_ENERGY.activePowerKw, 1)} kW
-              </span>
-            </div>
+            {[
+              { label: isEn ? "Active Power" : "Daya Aktif", unit: "kW" },
+              { label: isEn ? "Today's Energy" : "Energi Hari Ini", unit: "kWh" },
+              { label: isEn ? "Monthly Energy" : "Energi Bulan Ini", unit: "kWh" },
+              { label: "Power Factor (PF)", unit: "" }
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2"
+              >
+                <span className="text-xs font-semibold text-[#47729f] dark:text-slate-300">{item.label}</span>
+                <span className="font-mono text-sm sm:text-base font-extrabold text-slate-400 whitespace-nowrap">
+                  — {item.unit}
+                </span>
+              </div>
+            ))}
 
-            {/* Row 2: Today's Energy */}
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#47729f] dark:text-slate-300">
-                {isEn ? "Today's Energy" : "Energi Hari Ini"}
-              </span>
-              <span className="font-mono text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                {formatIdNum(OVERVIEW_PUMP_ENERGY.energyTodayKwh, 1)} kWh
-              </span>
-            </div>
-
-            {/* Row 3: Monthly Energy */}
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#47729f] dark:text-slate-300">
-                {isEn ? "Monthly Energy" : "Energi Bulan Ini"}
-              </span>
-              <span className="font-mono text-sm sm:text-base font-extrabold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                {formatIdNum(OVERVIEW_PUMP_ENERGY.energyMonthKwh, 1)} kWh
-              </span>
-            </div>
-
-            {/* Row 4: Power Factor (PF) */}
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#47729f] dark:text-slate-300">
-                Power Factor (PF)
-              </span>
-              <span className="font-mono text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
-                {OVERVIEW_PUMP_ENERGY.powerFactor.toFixed(3)}
-              </span>
-            </div>
-
-            {/* Row 5: Today's Cost & Monthly Cost side-by-side (matching WH-7) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-              <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-800/60 bg-emerald-50/75 dark:bg-emerald-950/30 px-3 py-2">
-                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/40 px-3 py-2">
+                <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
                   {isEn ? "Today's Cost" : "Biaya Hari Ini"}
                 </div>
-                <div className="mt-0.5 font-mono text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 truncate">
-                  {formatIdRp(OVERVIEW_PUMP_ENERGY.costTodayRp)}
-                </div>
+                <div className="mt-0.5 font-mono text-xs sm:text-sm font-extrabold text-slate-400 truncate">—</div>
               </div>
-              <div className="rounded-xl border border-sky-300/70 dark:border-sky-800/60 bg-sky-50/75 dark:bg-sky-950/30 px-3 py-2">
-                <div className="text-[11px] font-bold text-[#1f6fb5] dark:text-sky-400">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/40 px-3 py-2">
+                <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
                   {isEn ? "Monthly Cost" : "Biaya Bulan Ini"}
                 </div>
-                <div className="mt-0.5 font-mono text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-sky-300 truncate">
-                  {formatIdRp(OVERVIEW_PUMP_ENERGY.costMonthRp)}
-                </div>
+                <div className="mt-0.5 font-mono text-xs sm:text-sm font-extrabold text-slate-400 truncate">—</div>
               </div>
             </div>
+            <p className="text-[10px] font-semibold text-rose-600/90 dark:text-rose-400 text-center">
+              {isEn
+                ? "Water Power Meter (PM-DW3) API is not connected — no energy telemetry."
+                : "API Power Meter Air (PM-DW3) belum tersambung — tidak ada data energi."}
+            </p>
           </div>
         </div>
       </section>
@@ -752,8 +916,8 @@ export default function WaterOverview() {
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-full bg-emerald-500 text-white flex items-center justify-center font-extrabold text-base shrink-0">
-              ✓
+            <span className="w-9 h-9 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/35 flex items-center justify-center font-extrabold text-sm shrink-0">
+              !
             </span>
             <div className="min-w-0">
               <div className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100">
@@ -761,13 +925,13 @@ export default function WaterOverview() {
               </div>
               <div className="text-[11px] font-medium text-[#47729f] dark:text-slate-400">
                 {isEn
-                  ? "Water quality, pump operation & tank levels within SOP"
-                  : "Kualitas Air, Operasi Pompa & Level Tangki sesuai SOP"}
+                  ? "Waiting for water quality & power meter sensor APIs"
+                  : "Menunggu API sensor kualitas air & power meter"}
               </div>
             </div>
           </div>
-          <span className="px-3.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-mono text-base font-extrabold shrink-0">
-            {formatIdNum(WATER_KPI_STATIC.compliancePct, 2)} %
+          <span className="px-3.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-sm font-extrabold shrink-0">
+            — % (No API)
           </span>
         </div>
 
@@ -817,9 +981,7 @@ export default function WaterOverview() {
         }
         subtitle={
           zoomView === "diagram"
-            ? isEn
-              ? "Deep Well DW-3 → Factory 2 (Tank-1 & Tank-2) → Factory 1 (Tank-3)"
-              : "Deep Well DW-3 → Factory 2 (Tank-1 & Tank-2) → Factory 1 (Tank-3)"
+            ? "Deep Well DW-3 → Factory 2 (Tank-1 & Tank-2) → Factory 1 (Tank-3)"
             : isEn
               ? "Polling interval: 1 hour (24-hour range)"
               : "Interval data: per 1 jam (rentang 24 jam)"
@@ -846,7 +1008,7 @@ export default function WaterOverview() {
         }
       >
         {zoomView === "diagram" && renderOverviewDiagram(diagramZoom)}
-        {zoomView === "trend" && (
+        {zoomView === "trend" && trendChartData && (
           <div className="h-[62vh] min-h-[360px] w-full">
             <Line data={trendChartData} options={trendChartOptions} />
           </div>

@@ -208,6 +208,36 @@ export const ensurePostgresTables = async () => {
         updated_by VARCHAR(100),
         updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
       );
+
+      -- RAW WATER LIVE TELEMETRY (Ignition /raw_water -> Minute Integrated Buffer + Hourly Rollup)
+      CREATE TABLE IF NOT EXISTS raw_water_telemetry_minute (
+        id SERIAL PRIMARY KEY,
+        t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL UNIQUE,
+        level_tank_rw_pct NUMERIC(6,2),
+        dw3_flow_m3h NUMERIC(12,3),
+        rwu3_flow_m3h NUMERIC(12,3),
+        dw3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
+        rwu3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
+        dw3_total_flow_raw NUMERIC(18,3),
+        rwu3_total_flow_raw NUMERIC(18,3),
+        samples_count INT NOT NULL DEFAULT 1,
+        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_raw_water_minute_ts
+        ON raw_water_telemetry_minute (t_stamp DESC);
+
+      CREATE TABLE IF NOT EXISTS raw_water_telemetry (
+        id SERIAL PRIMARY KEY,
+        t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL UNIQUE,
+        level_tank_rw_pct NUMERIC(6,2),
+        dw3_flow_avg_m3h NUMERIC(12,3),
+        rwu3_flow_avg_m3h NUMERIC(12,3),
+        dw3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
+        rwu3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_raw_water_hourly_ts
+        ON raw_water_telemetry (t_stamp DESC);
     `);
 
     await pool.query(`
