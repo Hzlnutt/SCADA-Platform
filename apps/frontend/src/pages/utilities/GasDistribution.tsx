@@ -4,6 +4,7 @@ import "../../components/charts/chartjs";
 import { useSystemStore } from "../../store/system.store";
 import { getSocket } from "../../services/socket.service";
 import { getJson } from "../../services/api.client";
+import { GasSubNav } from "../../components/gas/GasShared";
 
 interface EquipmentState {
   flow: number;
@@ -547,6 +548,7 @@ export default function GasDistribution() {
   /* ── Render ───────────────────────────────────────────────── */
   return (
     <div>
+      <GasSubNav active="distribution" />
       <section
         className="rounded-2xl overflow-hidden shadow-2xl border transition-colors duration-200"
         style={{
