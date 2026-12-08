@@ -755,43 +755,185 @@ export default function GasDistribution() {
   // ── Main P&ID Gas Distribution Diagram Renderer (Light/Dark Harmonized, ZERO Dummy) ──
   const renderDistributionDiagram = (scalePct = 100) => {
     const scale = scalePct / 100;
+    const dropCenters = [492, 667, 843, 1018];
+    const mainPipePath = "M318 190 H342 Q352 190 352 180 V114 Q352 104 362 104 H1030";
 
     return (
       <div className="overflow-x-auto scrollbar-thin">
-        <div className="min-w-[1060px] flex justify-center rounded-xl border border-[#acd3ff]/75 dark:border-slate-800 bg-gradient-to-br from-[#f5faff] via-[#eef6ff] to-[#e6f2ff] dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-950 p-5">
+        <div className="min-w-[1140px] flex justify-center rounded-xl border border-[#acd3ff]/75 dark:border-slate-800 bg-gradient-to-br from-[#f5faff] via-[#eef6ff] to-[#e6f2ff] dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-950 p-5">
           <div
             className="mx-auto w-fit transition-transform duration-150 origin-top"
             style={
               scale !== 1
-                ? { transform: `scale(${scale})`, marginBottom: `${Math.max(0, (scale - 1) * 380)}px` }
+                ? { transform: `scale(${scale})`, marginBottom: `${Math.max(0, (scale - 1) * 420)}px` }
                 : undefined
             }
           >
-            <div className="grid grid-cols-[260px_142px_690px] items-stretch">
-              {/* LEFT: PGN Supply Card */}
-              <div className="flex flex-col justify-center">
+            {/* Unified P&ID Coordinate Canvas (1100x418) so all pipes, header, valves & PT-101 align seamlessly */}
+            <div className="relative w-[1100px] h-[418px]">
+              {/* UNIFIED SVG PIPING LAYER: Inlet → Filter → Continuous Riser → Overhead Gas Header → 4 Drops & Valves + PT-101 Header Tap */}
+              <svg
+                className="absolute inset-0 w-[1100px] h-[418px] pointer-events-none"
+                viewBox="0 0 1100 418"
+                fill="none"
+              >
+                {/* 1. Vertical Branch Drops (drawn beneath header first so T-junctions join cleanly) */}
+                {dropCenters.map((cx, idx) => {
+                  const vState = equipmentCards[idx]?.valveState;
+                  const isOpen = vState === "OPEN";
+                  return (
+                    <g key={`drop-base-${cx}`}>
+                      <line
+                        x1={cx}
+                        y1={104}
+                        x2={cx}
+                        y2={180}
+                        stroke={isOpen ? "#ca8a04" : "#94a3b8"}
+                        strokeWidth="10"
+                      />
+                      <line
+                        x1={cx}
+                        y1={104}
+                        x2={cx}
+                        y2={180}
+                        stroke={isOpen ? "#facc15" : "#cbd5e1"}
+                        strokeWidth="6"
+                      />
+                    </g>
+                  );
+                })}
+
+                {/* 2. Inlet Pipe from PGN Supply Right Edge (x=258, y=190) to Industrial Filter (x=295, y=190) */}
+                <line x1="258" y1="190" x2="295" y2="190" stroke="#ca8a04" strokeWidth="13" />
+                <line x1="258" y1="190" x2="295" y2="190" stroke="#facc15" strokeWidth="9" />
+                <line x1="258" y1="188" x2="295" y2="188" stroke="#fef08a" strokeWidth="2" strokeOpacity="0.7" />
+                {/* Inlet Flanges */}
+                <rect x="260" y="180" width="4" height="20" rx="1.2" fill="#a16207" />
+                <rect x="288" y="180" width="4" height="20" rx="1.2" fill="#a16207" />
+                {/* Flow arrow on inlet pipe */}
+                <path d="M271 187 L279 190 L271 193 Z" fill="#ffffff" fillOpacity="0.9" />
+
+                {/* 3. Continuous Unbroken Yellow Pipe: Filter → Riser → 90° Bend → Overhead Gas Header */}
+                <path
+                  d={mainPipePath}
+                  stroke="#ca8a04"
+                  strokeWidth="13"
+                  strokeLinecap="butt"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={mainPipePath}
+                  stroke="#facc15"
+                  strokeWidth="9"
+                  strokeLinecap="butt"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={mainPipePath}
+                  stroke="#fef08a"
+                  strokeWidth="2"
+                  strokeOpacity="0.65"
+                  strokeLinejoin="round"
+                />
+
+                {/* Seamless Yellow T-Junction Inner Fill for OPEN Branches */}
+                {dropCenters.map((cx, idx) => {
+                  const isOpen = equipmentCards[idx]?.valveState === "OPEN";
+                  if (!isOpen) return null;
+                  return (
+                    <line
+                      key={`drop-open-${cx}`}
+                      x1={cx}
+                      y1={104}
+                      x2={cx}
+                      y2={180}
+                      stroke="#facc15"
+                      strokeWidth="6"
+                    />
+                  );
+                })}
+
+                {/* Header End-Cap Flange (right end at x=1030) */}
+                <rect x="1028" y="94" width="6" height="20" rx="2" fill="#ca8a04" stroke="#854d0e" strokeWidth="1.2" />
+
+                {/* Subtle White Flow Direction Arrows along Overhead Gas Header */}
+                <path d="M572 101.2 L581 104 L572 106.8 Z" fill="#ffffff" fillOpacity="0.9" />
+                <path d="M748 101.2 L757 104 L748 106.8 Z" fill="#ffffff" fillOpacity="0.9" />
+                <path d="M924 101.2 L933 104 L924 106.8 Z" fill="#ffffff" fillOpacity="0.9" />
+
+                {/* 4. Industrial Gas Filter Vessel centered at (306, 190) */}
+                <rect x="294" y="160" width="24" height="60" rx="9" fill="#cbd5e1" stroke="#475569" strokeWidth="1.6" />
+                <rect x="299" y="166" width="6" height="46" rx="3" fill="#f8fafc" opacity="0.75" />
+                <rect x="291" y="176" width="30" height="4" rx="1.5" fill="#64748b" />
+                <rect x="291" y="202" width="30" height="4" rx="1.5" fill="#64748b" />
+                <rect x="302" y="220" width="8" height="10" rx="1.5" fill="#64748b" />
+                <rect x="319" y="180" width="4" height="20" rx="1.2" fill="#a16207" />
+
+                {/* 5. PT-101 Pressure Transmitter Tapped Directly onto Overhead Gas Header at (422, 104) */}
+                {/* Telemetry signal dashed line from PT-101 readout card (y=56) to PT element (y=69) */}
+                <line x1="422" y1="56" x2="422" y2="69" stroke="#0284c7" strokeWidth="2.2" strokeDasharray="3 2" />
+                {/* Solid process impulse stem from PT element (y=86) directly into Gas Header tap boss (y=95) */}
+                <line x1="422" y1="86" x2="422" y2="95" stroke="#475569" strokeWidth="3.2" />
+                {/* Welded Header Tap Flange sitting flush on top wall of Overhead Gas Header */}
+                <rect x="415" y="93" width="14" height="6" rx="1.5" fill="#64748b" stroke="#334155" strokeWidth="1.1" />
+                {/* PT Transmitter Circle */}
+                <circle cx="422" cy="77.5" r="8.5" fill="#0ea5e9" stroke="#0369a1" strokeWidth="1.6" />
+                <text x="422" y="80.3" textAnchor="middle" fill="#ffffff" fontSize="7.2" fontWeight="800">
+                  PT
+                </text>
+
+                {/* 6. Motorized Isolation Valves (XV-201..204) on each vertical drop */}
+                {dropCenters.map((cx, idx) => {
+                  const vState = equipmentCards[idx]?.valveState;
+                  const isOpen = vState === "OPEN";
+                  return (
+                    <g key={`valve-${cx}`}>
+                      <rect
+                        x={cx - 12}
+                        y={133}
+                        width="24"
+                        height="18"
+                        rx="4"
+                        fill="#e2e8f0"
+                        stroke="#475569"
+                        strokeWidth="1.4"
+                      />
+                      <circle
+                        cx={cx}
+                        cy={142}
+                        r="4.5"
+                        fill={isOpen ? "#10b981" : vState === "NO API" ? "#f43f5e" : "#64748b"}
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* LEFT: PGN Supply Card (aligned so its internal yellow pipe sits at exact y=190) */}
+              <div className="absolute left-0 top-[102px] w-[260px] z-10">
                 <div className="rounded-xl border-2 border-[#7eb7f5] dark:border-sky-700/70 bg-white/95 dark:bg-slate-900/95 shadow-md overflow-hidden">
-                  <div className="px-3 py-2 bg-gradient-to-r from-[#0f4c81] to-[#1f6fb5] dark:from-sky-950 dark:to-slate-900 text-center border-b border-[#7eb7f5]/50 dark:border-sky-800/60">
-                    <div className="text-xs font-extrabold text-white tracking-wide uppercase">PGN Supply</div>
-                    <div className="text-[10px] font-semibold text-sky-100/90">
+                  <div className="px-3 h-[48px] flex flex-col justify-center bg-gradient-to-r from-[#0f4c81] to-[#1f6fb5] dark:from-sky-950 dark:to-slate-900 text-center border-b border-[#7eb7f5]/50 dark:border-sky-800/60">
+                    <div className="text-xs leading-4 font-extrabold text-white tracking-wide uppercase">PGN Supply</div>
+                    <div className="text-[10px] leading-3.5 font-semibold text-sky-100/90">
                       {isEn ? "Industrial Gas Inlet Supply" : "Suplai Gas Industri (PGN)"}
                     </div>
                   </div>
 
-                  {/* Inline Yellow Pipe + PGN Valve/Gauge Graphic */}
-                  <div className="px-3 pt-2.5 pb-1.5 bg-[#f8fbff] dark:bg-slate-950/60 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-center">
-                    <svg className="w-full max-w-[228px] h-14" viewBox="0 0 228 56" fill="none">
-                      <rect x="4" y="26" width="220" height="10" rx="3" fill="#eab308" stroke="#ca8a04" strokeWidth="1.2" />
-                      <path d="M12 31H26" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" />
-                      <path d="M23 27L31 31L23 35Z" fill="#ffffff" />
-                      <rect x="46" y="21" width="5" height="20" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
-                      <rect x="174" y="21" width="5" height="20" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
-                      <rect x="92" y="16" width="38" height="28" rx="6" fill="#facc15" stroke="#ca8a04" strokeWidth="1.4" />
-                      <rect x="107" y="6" width="8" height="12" rx="2" fill="#eab308" />
-                      <rect x="93" y="3" width="36" height="5" rx="2.5" fill="#fde047" stroke="#a16207" strokeWidth="1" />
-                      <circle cx="144" cy="14" r="7" fill="#0f172a" stroke="#eab308" strokeWidth="2" />
-                      <path d="M144 14l3.5-3" stroke="#38bdf8" strokeWidth="1.6" strokeLinecap="round" />
-                      <rect x="142.5" y="21" width="3" height="8" fill="#eab308" />
+                  {/* Inline Yellow Pipe + PGN Valve/Gauge Graphic (edge-to-edge pipe centered at exact y=190) */}
+                  <div className="pt-[8px] pb-[6px] bg-[#f8fbff] dark:bg-slate-950/60 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-center">
+                    <svg className="w-full h-[56px]" viewBox="0 0 256 56" fill="none">
+                      <rect x="0" y="25" width="256" height="10" fill="#eab308" stroke="#ca8a04" strokeWidth="1.2" />
+                      <line x1="0" y1="27.5" x2="256" y2="27.5" stroke="#fef08a" strokeWidth="1.6" strokeOpacity="0.65" />
+                      <path d="M16 30H30" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" />
+                      <path d="M27 26L35 30L27 34Z" fill="#ffffff" />
+                      <rect x="52" y="20" width="5" height="20" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
+                      <rect x="196" y="20" width="5" height="20" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
+                      <rect x="104" y="15" width="38" height="28" rx="6" fill="#facc15" stroke="#ca8a04" strokeWidth="1.4" />
+                      <rect x="119" y="5" width="8" height="12" rx="2" fill="#eab308" />
+                      <rect x="105" y="2" width="36" height="5" rx="2.5" fill="#fde047" stroke="#a16207" strokeWidth="1" />
+                      <circle cx="158" cy="13" r="7" fill="#0f172a" stroke="#eab308" strokeWidth="2" />
+                      <path d="M158 13l3.5-3" stroke="#38bdf8" strokeWidth="1.6" strokeLinecap="round" />
+                      <rect x="156.5" y="20" width="3" height="8" fill="#eab308" />
                     </svg>
                   </div>
 
@@ -860,9 +1002,9 @@ export default function GasDistribution() {
                 </div>
               </div>
 
-              {/* MIDDLE: Filter/Regulator + PT-101 Pressure Badge + Riser Pipe */}
-              <div className="relative flex flex-col items-center justify-start">
-                <div className="mt-1 rounded-xl border border-[#7eb7f5] dark:border-sky-600/70 bg-white/95 dark:bg-slate-900/95 px-3 py-1.5 shadow-sm text-center z-10">
+              {/* PT-101 Pressure Header Badge (positioned directly above Overhead Gas Header at x=422) */}
+              <div className="absolute left-[365px] top-0 w-[114px] z-10">
+                <div className="rounded-xl border border-[#7eb7f5] dark:border-sky-600/70 bg-white/95 dark:bg-slate-900/95 px-2.5 py-1.5 shadow-sm text-center">
                   <div className="flex items-center justify-center gap-1.5">
                     <span className="text-[10px] font-extrabold text-[#002b5c] dark:text-slate-200">PT-101</span>
                     <span
@@ -875,212 +1017,166 @@ export default function GasDistribution() {
                     (Header Gas)
                   </div>
                   <div
-                    className={`mt-0.5 font-mono text-sm font-extrabold ${
+                    className={`mt-0.5 font-mono text-sm font-extrabold leading-tight ${
                       headerPressureBar !== null ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"
                     }`}
                   >
                     {headerPressureBar !== null ? `${formatIdNum(headerPressureBar, 2)} bar` : "—"}
                   </div>
                 </div>
-
-                <svg className="w-[142px] h-[240px] -mt-2" viewBox="0 0 142 240" fill="none">
-                  <line x1="71" y1="6" x2="71" y2="112" stroke="#0284c7" strokeWidth="2.4" strokeDasharray="3 2" />
-                  <circle cx="71" cy="84" r="8" fill="#0ea5e9" stroke="#0369a1" strokeWidth="1.6" />
-                  <text x="71" y="87" textAnchor="middle" fill="#ffffff" fontSize="7" fontWeight="800">
-                    PT
-                  </text>
-                  <rect x="0" y="109" width="44" height="10" fill="#eab308" stroke="#ca8a04" strokeWidth="1.2" />
-                  <rect x="38" y="86" width="24" height="58" rx="9" fill="#cbd5e1" stroke="#475569" strokeWidth="1.5" />
-                  <rect x="43" y="92" width="6" height="44" rx="3" fill="#f8fafc" opacity="0.7" />
-                  <rect x="35" y="102" width="30" height="4" rx="1.5" fill="#64748b" />
-                  <rect x="35" y="128" width="30" height="4" rx="1.5" fill="#64748b" />
-                  <rect x="46" y="144" width="8" height="10" rx="1.5" fill="#64748b" />
-                  <path
-                    d="M62 114 H116 Q124 114 124 106 V46 Q124 38 132 38 H142"
-                    stroke="#ca8a04"
-                    strokeWidth="12"
-                    strokeLinecap="round"
-                    fill="none"
-                  />
-                  <path
-                    d="M62 114 H116 Q124 114 124 106 V46 Q124 38 132 38 H142"
-                    stroke="#facc15"
-                    strokeWidth="8.5"
-                    strokeLinecap="round"
-                    fill="none"
-                  />
-                </svg>
               </div>
 
-              {/* RIGHT: Overhead Gas Header + 4 Valves (XV-201..204) + 4 Equipment Cards */}
-              <div className="flex flex-col justify-start">
-                <div className="relative h-[108px] w-full">
-                  <svg className="w-full h-[108px]" viewBox="0 0 690 108" fill="none" preserveAspectRatio="none">
-                    <path d="M0 32 H604" stroke="#ca8a04" strokeWidth="12" strokeLinecap="round" />
-                    <path d="M0 32 H604" stroke="#facc15" strokeWidth="8.5" strokeLinecap="round" />
-                    {[82, 256, 430, 604].map((x, idx) => {
-                      const vState = equipmentCards[idx]?.valveState;
-                      const isOpen = vState === "OPEN";
-                      return (
-                        <g key={x}>
-                          <line x1={x} y1="32" x2={x} y2="108" stroke={isOpen ? "#ca8a04" : "#94a3b8"} strokeWidth="8" />
-                          <line x1={x} y1="32" x2={x} y2="108" stroke={isOpen ? "#facc15" : "#cbd5e1"} strokeWidth="5" />
-                          <rect x={x - 12} y="58" width="24" height="18" rx="4" fill="#e2e8f0" stroke="#475569" strokeWidth="1.4" />
-                          <circle
-                            cx={x}
-                            cy="67"
-                            r="4.5"
-                            fill={isOpen ? "#10b981" : vState === "NO API" ? "#f43f5e" : "#64748b"}
-                          />
-                        </g>
-                      );
-                    })}
-                  </svg>
+              {/* Overhead Gas Header Label Pill */}
+              <div className="absolute left-[710px] top-[72px] z-10 pointer-events-none">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100/95 dark:bg-amber-500/20 border border-amber-400/75 dark:border-amber-500/40 text-[9px] font-extrabold tracking-wider text-amber-800 dark:text-amber-300 uppercase shadow-xs">
+                  Gas Header
+                </span>
+              </div>
 
-                  <div className="absolute inset-x-0 top-[54px] grid grid-cols-4 gap-3 pointer-events-none">
-                    {equipmentCards.map((eq) => (
-                      <div key={eq.id} className="flex items-center justify-end pr-1.5">
-                        <div className="flex flex-col items-end gap-0.5">
-                          <span className="text-[8.5px] font-mono font-bold text-[#47729f] dark:text-slate-400">
-                            {eq.valveTag}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[8.5px] font-extrabold tracking-wider ${
-                              eq.valveState === "OPEN"
-                                ? "bg-emerald-500 text-white shadow-xs"
-                                : eq.valveState === "NO API"
-                                  ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35"
-                                  : "bg-slate-400 dark:bg-slate-700 text-white dark:text-slate-200"
-                            }`}
-                          >
-                            {eq.valveState}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-4 gap-3">
-                  {equipmentCards.map((eq) => {
-                    const isRun = eq.status === "RUN";
-                    const isTrouble = eq.status === "TROUBLE";
-                    const isNoApi = eq.status === "NO API";
-                    return (
-                      <div
-                        key={eq.id}
-                        className={`rounded-xl border bg-white/95 dark:bg-slate-900/95 shadow-sm overflow-hidden flex flex-col ${
-                          isTrouble
-                            ? "border-rose-500 dark:border-rose-600"
-                            : isRun
-                              ? "border-[#7eb7f5] dark:border-sky-700/70"
-                              : "border-slate-300 dark:border-slate-700"
+              {/* Valve Tags & Status Badges (aligned right next to each XV-201..204 actuator at y=142) */}
+              <div className="absolute left-[410px] top-[127px] w-[690px] grid grid-cols-4 gap-3 pointer-events-none z-10">
+                {equipmentCards.map((eq) => (
+                  <div key={eq.id} className="flex items-center justify-end pr-1.5">
+                    <div className="flex flex-col items-end gap-0.5">
+                      <span className="text-[8.5px] font-mono font-bold text-[#47729f] dark:text-slate-400">
+                        {eq.valveTag}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[8.5px] font-extrabold tracking-wider ${
+                          eq.valveState === "OPEN"
+                            ? "bg-emerald-500 text-white shadow-xs"
+                            : eq.valveState === "NO API"
+                              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35"
+                              : "bg-slate-400 dark:bg-slate-700 text-white dark:text-slate-200"
                         }`}
                       >
-                        <div className="px-2.5 py-2 bg-[#eef6ff] dark:bg-slate-800/80 border-b border-[#acd3ff]/70 dark:border-slate-700">
-                          <div className="text-[11px] font-extrabold text-[#002b5c] dark:text-white leading-tight truncate">
-                            {eq.name}
-                          </div>
-                          <div className="mt-1 flex items-center justify-between gap-1">
-                            <span
-                              className={`px-1.5 py-0.2 rounded text-[8.5px] font-extrabold ${
-                                eq.factory === "Fact-1"
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35"
-                                  : "bg-sky-500/15 text-[#1f6fb5] dark:text-sky-300 border border-sky-500/35"
-                              }`}
-                            >
-                              {eq.factory}
-                            </span>
-                            <span
-                              className={`text-[8.5px] font-extrabold ${
-                                eq.isLive ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
-                              }`}
-                            >
-                              {eq.isLive ? "• LIVE PLC" : "• No API"}
-                            </span>
-                          </div>
+                        {eq.valveState}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* RIGHT: 4 Equipment Cards (centers at exact x = 492, 667, 843, 1018; top at y = 178) */}
+              <div className="absolute left-[410px] top-[178px] w-[690px] grid grid-cols-4 gap-3 z-10">
+                {equipmentCards.map((eq) => {
+                  const isRun = eq.status === "RUN";
+                  const isTrouble = eq.status === "TROUBLE";
+                  const isNoApi = eq.status === "NO API";
+                  return (
+                    <div
+                      key={eq.id}
+                      className={`rounded-xl border bg-white/95 dark:bg-slate-900/95 shadow-sm overflow-hidden flex flex-col ${
+                        isTrouble
+                          ? "border-rose-500 dark:border-rose-600"
+                          : isRun
+                            ? "border-[#7eb7f5] dark:border-sky-700/70"
+                            : "border-slate-300 dark:border-slate-700"
+                      }`}
+                    >
+                      <div className="px-2.5 py-2 bg-[#eef6ff] dark:bg-slate-800/80 border-b border-[#acd3ff]/70 dark:border-slate-700">
+                        <div className="text-[11px] font-extrabold text-[#002b5c] dark:text-white leading-tight truncate">
+                          {eq.name}
                         </div>
-
-                        <div className="px-2.5 py-2 flex items-center justify-between gap-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                          {eq.kind === "genset" ? (
-                            <div className="w-12 h-9 rounded-lg bg-amber-100 dark:bg-amber-400/20 border border-amber-400/70 flex flex-col items-center justify-center shrink-0">
-                              <span className="text-[9.5px] font-black text-amber-700 dark:text-amber-300 leading-none">
-                                CAT
-                              </span>
-                              <span className="text-[8px] font-bold text-amber-800 dark:text-amber-100 leading-tight">
-                                1350
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="w-12 h-9 rounded-lg bg-[#eef6ff] dark:bg-sky-400/15 border border-[#acd3ff] dark:border-sky-300/40 flex items-center justify-center shrink-0">
-                              <svg className="w-9 h-7" viewBox="0 0 40 30" fill="none">
-                                <rect x="4" y="7" width="26" height="16" rx="5" fill="#cbd5e1" stroke="#64748b" strokeWidth="1.2" />
-                                <rect x="28" y="10" width="8" height="10" rx="2" fill="#1f6fb5" />
-                                <rect x="12" y="2" width="4" height="6" rx="1" fill="#64748b" />
-                                <circle cx="15" cy="15" r="3.2" fill={isRun ? "#10b981" : isTrouble ? "#ef4444" : "#94a3b8"} />
-                              </svg>
-                            </div>
-                          )}
-
+                        <div className="mt-1 flex items-center justify-between gap-1">
                           <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide ${
-                              isTrouble
-                                ? "bg-rose-600 text-white"
-                                : isRun
-                                  ? "bg-emerald-500 text-white"
-                                  : isNoApi
-                                    ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/30"
-                                    : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-200"
+                            className={`px-1.5 py-0.2 rounded text-[8.5px] font-extrabold ${
+                              eq.factory === "Fact-1"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35"
+                                : "bg-sky-500/15 text-[#1f6fb5] dark:text-sky-300 border border-sky-500/35"
                             }`}
                           >
-                            {isRun ? "▶ RUN" : eq.status}
+                            {eq.factory}
+                          </span>
+                          <span
+                            className={`text-[8.5px] font-extrabold ${
+                              eq.isLive ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {eq.isLive ? "• LIVE PLC" : "• No API"}
                           </span>
                         </div>
+                      </div>
 
-                        <div className="p-2.5 space-y-1 text-[10px] flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[#47729f] dark:text-slate-400 font-semibold">Flow (Aktual)</span>
-                            <span className={`font-mono font-extrabold ${eq.flowNm3h !== null ? "text-[#002b5c] dark:text-white" : "text-slate-400"}`}>
-                              {eq.flowNm3h !== null ? `${formatIdNum(eq.flowNm3h, 1)} Nm³/h` : "—"}
+                      <div className="px-2.5 py-2 flex items-center justify-between gap-1.5 border-b border-slate-100 dark:border-slate-800/80">
+                        {eq.kind === "genset" ? (
+                          <div className="w-12 h-9 rounded-lg bg-amber-100 dark:bg-amber-400/20 border border-amber-400/70 flex flex-col items-center justify-center shrink-0">
+                            <span className="text-[9.5px] font-black text-amber-700 dark:text-amber-300 leading-none">
+                              CAT
+                            </span>
+                            <span className="text-[8px] font-bold text-amber-800 dark:text-amber-100 leading-tight">
+                              1350
                             </span>
                           </div>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[#47729f] dark:text-slate-400 font-semibold">Hari Ini</span>
-                            <span className={`font-mono font-bold ${eq.todayNm3 !== null ? "text-[#1f6fb5] dark:text-sky-300" : "text-slate-400"}`}>
-                              {eq.todayNm3 !== null ? `${formatIdNum(eq.todayNm3, 1)} Nm³` : "—"}
-                            </span>
+                        ) : (
+                          <div className="w-12 h-9 rounded-lg bg-[#eef6ff] dark:bg-sky-400/15 border border-[#acd3ff] dark:border-sky-300/40 flex items-center justify-center shrink-0">
+                            <svg className="w-9 h-7" viewBox="0 0 40 30" fill="none">
+                              <rect x="4" y="7" width="26" height="16" rx="5" fill="#cbd5e1" stroke="#64748b" strokeWidth="1.2" />
+                              <rect x="28" y="10" width="8" height="10" rx="2" fill="#1f6fb5" />
+                              <rect x="12" y="2" width="4" height="6" rx="1" fill="#64748b" />
+                              <circle cx="15" cy="15" r="3.2" fill={isRun ? "#10b981" : isTrouble ? "#ef4444" : "#94a3b8"} />
+                            </svg>
                           </div>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[#47729f] dark:text-slate-400 font-semibold">Kontribusi</span>
-                            <span className={`font-mono font-bold ${eq.sharePct !== null ? "text-[#002b5c] dark:text-slate-200" : "text-slate-400"}`}>
-                              {eq.sharePct !== null ? `${formatIdNum(eq.sharePct, 1)} %` : "—"}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[#47729f] dark:text-slate-400 font-semibold">Tekanan Inlet</span>
-                            <span className={`font-mono font-bold ${eq.inletBar !== null ? "text-[#002b5c] dark:text-slate-200" : "text-slate-400"}`}>
-                              {eq.inletBar !== null ? `${formatIdNum(eq.inletBar, 2)} bar` : "—"}
-                            </span>
-                          </div>
-                          <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1">
-                            <span className="text-[#47729f] dark:text-slate-400 font-semibold">Alarm</span>
-                            <span
-                              className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold ${
-                                eq.alarmOk === true
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
-                                  : eq.alarmOk === false
-                                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35"
-                                    : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25"
-                              }`}
-                            >
-                              {eq.alarmText}
-                            </span>
-                          </div>
+                        )}
+
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide ${
+                            isTrouble
+                              ? "bg-rose-600 text-white"
+                              : isRun
+                                ? "bg-emerald-500 text-white"
+                                : isNoApi
+                                  ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/30"
+                                  : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-200"
+                          }`}
+                        >
+                          {isRun ? "▶ RUN" : eq.status}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 space-y-1 text-[10px] flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[#47729f] dark:text-slate-400 font-semibold">Flow (Aktual)</span>
+                          <span className={`font-mono font-extrabold ${eq.flowNm3h !== null ? "text-[#002b5c] dark:text-white" : "text-slate-400"}`}>
+                            {eq.flowNm3h !== null ? `${formatIdNum(eq.flowNm3h, 1)} Nm³/h` : "—"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[#47729f] dark:text-slate-400 font-semibold">Hari Ini</span>
+                          <span className={`font-mono font-bold ${eq.todayNm3 !== null ? "text-[#1f6fb5] dark:text-sky-300" : "text-slate-400"}`}>
+                            {eq.todayNm3 !== null ? `${formatIdNum(eq.todayNm3, 1)} Nm³` : "—"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[#47729f] dark:text-slate-400 font-semibold">Kontribusi</span>
+                          <span className={`font-mono font-bold ${eq.sharePct !== null ? "text-[#002b5c] dark:text-slate-200" : "text-slate-400"}`}>
+                            {eq.sharePct !== null ? `${formatIdNum(eq.sharePct, 1)} %` : "—"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[#47729f] dark:text-slate-400 font-semibold">Tekanan Inlet</span>
+                          <span className={`font-mono font-bold ${eq.inletBar !== null ? "text-[#002b5c] dark:text-slate-200" : "text-slate-400"}`}>
+                            {eq.inletBar !== null ? `${formatIdNum(eq.inletBar, 2)} bar` : "—"}
+                          </span>
+                        </div>
+                        <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1">
+                          <span className="text-[#47729f] dark:text-slate-400 font-semibold">Alarm</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold ${
+                              eq.alarmOk === true
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                                : eq.alarmOk === false
+                                  ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35"
+                                  : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25"
+                            }`}
+                          >
+                            {eq.alarmText}
+                          </span>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1283,42 +1379,42 @@ export default function GasDistribution() {
         {/* LEFT (5 cols): Symmetrical vertical stack of Neraca Gas + Status Komunikasi Instrumen */}
         <div className="xl:col-span-5 flex flex-col gap-4">
           {/* Card 3A: Neraca Gas (Gas Balance) */}
-          <div className="flex-1 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs flex flex-col">
+            <div className="px-4 py-2.5 rounded-t-xl border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
                 {isEn ? "Gas Balance (Source vs Usage)" : "Neraca Gas (Gas Balance)"}
               </h2>
               <GasLiveBadge online={plcOnline || hasTodayDb} compact />
             </div>
 
-            <div className="p-3 flex-1 flex flex-col justify-center">
+            <div className="px-4 pt-3 pb-4">
               <div className="overflow-x-auto scrollbar-thin">
                 <table className="w-full min-w-[380px] text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#acd3ff]/80 dark:border-slate-800 text-[10.5px] uppercase text-[#47729f] dark:text-slate-400">
-                      <th className="py-1.5 pr-2 font-extrabold">{isEn ? "Description" : "Uraian"}</th>
-                      <th className="py-1.5 px-2 text-right font-extrabold">Flow (Nm³/h)</th>
-                      <th className="py-1.5 px-2 text-right font-extrabold">{isEn ? "Today (Nm³)" : "Hari Ini (Nm³)"}</th>
-                      <th className="py-1.5 pl-2 text-right font-extrabold">%</th>
+                      <th className="py-2 pr-2 font-extrabold">{isEn ? "Description" : "Uraian"}</th>
+                      <th className="py-2 px-2 text-right font-extrabold">Flow (Nm³/h)</th>
+                      <th className="py-2 px-2 text-right font-extrabold">{isEn ? "Today (Nm³)" : "Hari Ini (Nm³)"}</th>
+                      <th className="py-2 pl-2 text-right font-extrabold">%</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11px]">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11.5px]">
                     <tr className="bg-[#f4f9ff] dark:bg-slate-800/45 font-bold">
-                      <td className="py-1.5 pr-2 text-[#002b5c] dark:text-white">
+                      <td className="py-2 pr-2 text-[#002b5c] dark:text-white">
                         PGN Supply ({isEn ? "Source" : "Sumber"})
                       </td>
-                      <td className="py-1.5 px-2 text-right font-mono text-slate-400">—</td>
-                      <td className="py-1.5 px-2 text-right font-mono text-[#002b5c] dark:text-white">
+                      <td className="py-2 px-2 text-right font-mono text-slate-400">—</td>
+                      <td className="py-2 px-2 text-right font-mono text-[#002b5c] dark:text-white">
                         {dbTodaySm3 > 0 ? formatIdNum(dbTodaySm3, 1) : <span className="text-slate-400">—</span>}
                       </td>
-                      <td className="py-1.5 pl-2 text-right font-mono text-slate-400">
+                      <td className="py-2 pl-2 text-right font-mono text-slate-400">
                         {dbTodaySm3 > 0 ? "100,0 %" : "No API"}
                       </td>
                     </tr>
 
                     {equipmentCards.map((eq) => (
                       <tr key={eq.id} className="hover:bg-[#f8fbff] dark:hover:bg-slate-800/35">
-                        <td className="py-1.5 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">
+                        <td className="py-2 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">
                           <div className="flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: eq.color }} />
                             <span className="truncate">{eq.shortName}</span>
@@ -1327,42 +1423,42 @@ export default function GasDistribution() {
                             </span>
                           </div>
                         </td>
-                        <td className="py-1.5 px-2 text-right font-mono font-bold text-[#002b5c] dark:text-slate-200">
+                        <td className="py-2 px-2 text-right font-mono font-bold text-[#002b5c] dark:text-slate-200">
                           {eq.flowNm3h !== null ? formatIdNum(eq.flowNm3h, 1) : <span className="text-slate-400">—</span>}
                         </td>
-                        <td className="py-1.5 px-2 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-300">
+                        <td className="py-2 px-2 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-300">
                           {eq.todayNm3 !== null ? formatIdNum(eq.todayNm3, 1) : <span className="text-slate-400">—</span>}
                         </td>
-                        <td className="py-1.5 pl-2 text-right font-mono font-bold text-[#47729f] dark:text-slate-300">
+                        <td className="py-2 pl-2 text-right font-mono font-bold text-[#47729f] dark:text-slate-300">
                           {eq.sharePct !== null ? `${formatIdNum(eq.sharePct, 1)} %` : <span className="text-slate-400">—</span>}
                         </td>
                       </tr>
                     ))}
 
                     <tr className="bg-slate-50 dark:bg-slate-800/60 font-extrabold">
-                      <td className="py-1.5 pr-2 text-[#002b5c] dark:text-white">
+                      <td className="py-2 pr-2 text-[#002b5c] dark:text-white">
                         {isEn ? "Total Measured Usage" : "Total Pemakaian Terukur"}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-mono text-[#002b5c] dark:text-white">
+                      <td className="py-2 px-2 text-right font-mono text-[#002b5c] dark:text-white">
                         {totalUseFlowNm3h !== null ? formatIdNum(totalUseFlowNm3h, 1) : "—"}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-mono text-[#002b5c] dark:text-white">
+                      <td className="py-2 px-2 text-right font-mono text-[#002b5c] dark:text-white">
                         {totalUseTodayNm3 !== null ? formatIdNum(totalUseTodayNm3, 1) : "—"}
                       </td>
-                      <td className="py-1.5 pl-2 text-right font-mono text-[#002b5c] dark:text-white">
+                      <td className="py-2 pl-2 text-right font-mono text-[#002b5c] dark:text-white">
                         {gasBalancePct !== null ? `${formatIdNum(gasBalancePct, 1)} %` : "—"}
                       </td>
                     </tr>
 
                     <tr className="bg-emerald-500/12 dark:bg-emerald-500/15 font-extrabold text-emerald-800 dark:text-emerald-300">
-                      <td className="py-1.5 pr-2 rounded-bl-lg">
+                      <td className="py-2 pr-2 pl-2 rounded-bl-lg">
                         {isEn ? "Difference (Source − Use)" : "Selisih (Source − Use)"}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-mono">—</td>
-                      <td className="py-1.5 px-2 text-right font-mono">
+                      <td className="py-2 px-2 text-right font-mono">—</td>
+                      <td className="py-2 px-2 text-right font-mono">
                         {balanceDiffTodayNm3 !== null ? formatIdNum(balanceDiffTodayNm3, 1) : "—"}
                       </td>
-                      <td className="py-1.5 pl-2 text-right font-mono rounded-br-lg">
+                      <td className="py-2 pl-2 pr-2 text-right font-mono rounded-br-lg">
                         {balanceDiffPct !== null ? `${formatIdNum(balanceDiffPct, 1)} %` : "—"}
                       </td>
                     </tr>
@@ -1372,40 +1468,46 @@ export default function GasDistribution() {
             </div>
           </div>
 
-          {/* Card 3B: Status Komunikasi Instrumen */}
-          <div className="flex-1 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+          {/* Card 3B: Status Komunikasi Instrumen (flex-auto so it NEVER shrinks/clips bottom row!) */}
+          <div className="flex-auto rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between">
+            <div className="px-4 py-2.5 rounded-t-xl border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
                 {isEn ? "Instrument Communication Status" : "Status Komunikasi Instrumen"}
               </h2>
               <GasLiveBadge online={plcOnline} compact />
             </div>
 
-            <div className="p-3 flex-1 flex flex-col justify-center">
+            <div className="px-4 pt-3 pb-3 flex-auto">
               <div className="overflow-x-auto scrollbar-thin">
                 <table className="w-full min-w-[340px] text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#acd3ff]/80 dark:border-slate-800 text-[10.5px] uppercase text-[#47729f] dark:text-slate-400">
-                      <th className="py-1.5 pr-2 font-extrabold">{isEn ? "Instrument" : "Instrumen"}</th>
-                      <th className="py-1.5 px-2 font-extrabold">Tag</th>
-                      <th className="py-1.5 pl-2 text-right font-extrabold">Status</th>
+                      <th className="py-2 pr-3 font-extrabold w-[46%]">{isEn ? "Instrument" : "Instrumen"}</th>
+                      <th className="py-2 px-2 font-extrabold text-center w-[26%]">Tag</th>
+                      <th className="py-2 pl-2 text-right font-extrabold w-[28%]">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11px]">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11.5px]">
                     {instrumentRows.map((row) => (
                       <tr key={row.tag} className="hover:bg-[#f8fbff] dark:hover:bg-slate-800/35">
-                        <td className="py-1.5 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">{row.name}</td>
-                        <td className="py-1.5 px-2 font-mono font-bold text-[#1f6fb5] dark:text-sky-400">{row.tag}</td>
-                        <td className="py-1.5 pl-2 text-right">
+                        <td className="py-2 pr-3 font-semibold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                          {row.name}
+                        </td>
+                        <td className="py-2 px-2 text-center whitespace-nowrap">
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-[#eef6ff] dark:bg-slate-800 border border-[#acd3ff]/60 dark:border-slate-700 font-mono text-[10.5px] font-bold text-[#1f6fb5] dark:text-sky-400">
+                            {row.tag}
+                          </span>
+                        </td>
+                        <td className="py-2 pl-2 text-right whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold border ${
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
                               row.online
                                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
                                 : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35"
                             }`}
                           >
                             <span
-                              className={`w-1.5 h-1.5 rounded-full ${
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                                 row.online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
                               }`}
                             />
@@ -1417,6 +1519,18 @@ export default function GasDistribution() {
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            {/* Clean Bottom Summary Bar so the last row always has clear breathing space */}
+            <div className="px-4 py-2 rounded-b-xl border-t border-slate-100 dark:border-slate-800 bg-[#f8fbff]/70 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-bold">
+              <span className="text-emerald-700 dark:text-emerald-400">
+                Online: {instrumentRows.filter((r) => r.online).length}/{instrumentRows.length}{" "}
+                {isEn ? "Instruments" : "Instrumen"}
+              </span>
+              <span className="text-rose-600 dark:text-rose-400">
+                {isEn ? "Disconnected" : "Tidak Tersambung"}: {instrumentRows.filter((r) => !r.online).length}/
+                {instrumentRows.length}
+              </span>
             </div>
           </div>
         </div>
