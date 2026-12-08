@@ -42,7 +42,8 @@ import {
   verifyAndRegisterNewPmHandler,
   discoverEndpointPmsHandler,
   streamBoiler5SseHandler,
-  getBoilerTrendHandler
+  getBoilerTrendHandler,
+  getBoilerGasDistributionSummaryHandler
 } from "./config.controller";
 
 export const configRouter = Router();
@@ -97,6 +98,7 @@ configRouter.delete("/config/api-sources/:id", authenticate, authorize(configAdm
 configRouter.post("/config/api-sources/test", authenticate, testApiSourceHandler);
 configRouter.get("/config/boiler5/stream", attachQueryTokenToHeader, authenticate, streamBoiler5SseHandler);
 configRouter.get("/config/boiler/trend", authenticate, getBoilerTrendHandler);
+configRouter.get("/config/boiler/distribution-summary", authenticate, getBoilerGasDistributionSummaryHandler);
 configRouter.get("/config/api-sources-map", authenticate, getApiSourcesMapHandler);
 configRouter.post("/config/api-sources-map", authenticate, authorize(configAdminRoles), upsertApiSourcesMapHandler);
 

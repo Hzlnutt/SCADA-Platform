@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Chart, Doughnut } from "react-chartjs-2";
+import { Bar, Doughnut, Line } from "react-chartjs-2";
 import type { ChartData, ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
 import { getJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
+import { getWibMonthIso, getWibYearStr } from "../../services/water.service";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
@@ -13,7 +14,10 @@ import {
   GasZoomExpandButton,
   GasZoomModal
 } from "../../components/gas/GasShared";
-import { formatIdNum, GAS_24H_LABELS, NM3_TO_MMBTU } from "../../data/gasOverviewData";
+import { formatIdNum, NM3_TO_MMBTU } from "../../data/gasOverviewData";
+
+const MONTH_LABELS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+const MONTH_LABELS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 interface BoilerLivePayload {
   online: boolean;
@@ -39,19 +43,68 @@ interface BoilerLivePayload {
   } | null;
 }
 
-interface BoilerTrendPoint {
-  ts: number;
-  boiler5VbRate: number;
-  boiler4VbRate: number;
-  totalBoilerVbRate: number;
-  pressureGas: number | null;
-  tempGas: number | null;
-  gasCorrectionFactor: number;
+interface BoilerGasDailyBucket {
+  date: string;
+  dayLabel: string;
+  boiler4Nm3: number;
+  boiler5Nm3: number;
+  fact1Nm3: number;
+  fact2Nm3: number;
+  totalNm3: number;
+  hasData: boolean;
 }
 
-function getWibHourFromTs(tsMs: number): number {
-  const wib = new Date(tsMs + 7 * 60 * 60 * 1000);
-  return wib.getUTCHours();
+interface BoilerGasMonthlyBucket {
+  month: string;
+  monthIndex: number;
+  boiler4Nm3: number;
+  boiler5Nm3: number;
+  fact1Nm3: number;
+  fact2Nm3: number;
+  totalNm3: number;
+  hasData: boolean;
+}
+
+interface BoilerGasDistributionSummary {
+  today: {
+    date: string;
+    boiler4Nm3: number;
+    boiler5Nm3: number;
+    fact1Nm3: number;
+    fact2Nm3: number;
+    totalNm3: number;
+    hasData: boolean;
+  };
+  thisMonth: {
+    month: string;
+    boiler4Nm3: number;
+    boiler5Nm3: number;
+    fact1Nm3: number;
+    fact2Nm3: number;
+    totalNm3: number;
+    hasData: boolean;
+  };
+  monthlyDaily: {
+    month: string;
+    daysInMonth: number;
+    activeDays: number;
+    totalMonthNm3: number;
+    fact1MonthNm3: number;
+    fact2MonthNm3: number;
+    hasData: boolean;
+    days: BoilerGasDailyBucket[];
+  };
+  ytdMonthly: {
+    year: string;
+    totalYtdNm3: number;
+    fact1YtdNm3: number;
+    fact2YtdNm3: number;
+    boiler4YtdNm3: number;
+    boiler5YtdNm3: number;
+    selectedMonthTotalNm3: number;
+    hasData: boolean;
+    months: BoilerGasMonthlyBucket[];
+  };
 }
 
 function formatWibTimestamp(tsMs: number): string {
@@ -73,12 +126,16 @@ export default function GasDistribution() {
   const { language } = useTranslation();
   const isEn = language === "en";
 
-  const [zoomView, setZoomView] = useState<"diagram" | "trend" | "donut" | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getWibMonthIso());
+  const [selectedYear, setSelectedYear] = useState<string>(() => getWibYearStr());
+  const [trendMode, setTrendMode] = useState<"summary" | "byAsset">("summary");
+  const [ytdChartMode, setYtdChartMode] = useState<"monthlyBar" | "donut">("monthlyBar");
+  const [zoomView, setZoomView] = useState<"diagram" | "trend" | "ytd" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
 
-  // Analytics & 24h trend from backend PostgreSQL (STRICTLY real — ZERO dummy fallbacks)
+  // Real PostgreSQL summaries & gas analytics (ZERO dummy fallbacks)
   const [analyticsData, setAnalyticsData] = useState<any>(null);
-  const [boiler24hPoints, setBoiler24hPoints] = useState<BoilerTrendPoint[]>([]);
+  const [distSummary, setDistSummary] = useState<BoilerGasDistributionSummary | null>(null);
 
   // Live PLC state for Boiler 4, Boiler 5, Pressure Gas & Temp Gas
   const [plcOnline, setPlcOnline] = useState<boolean>(false);
@@ -94,30 +151,29 @@ export default function GasDistribution() {
   const [liveTempC, setLiveTempC] = useState<number | null>(null);
 
   const fetchGasAnalytics = useCallback(() => {
-    const yr = new Date().getFullYear();
-    getJson<{ data: any }>(`/analytics/gas?year=${yr}`)
+    getJson<{ data: any }>(`/analytics/gas?year=${encodeURIComponent(selectedYear)}`)
       .then((res) => {
         if (res?.data) setAnalyticsData(res.data);
       })
       .catch(() => {});
-  }, []);
+  }, [selectedYear]);
 
-  const fetchBoilerTrend24h = useCallback(() => {
-    getJson<{ points?: BoilerTrendPoint[] }>("/config/boiler/trend?range=24h")
+  const fetchDistSummary = useCallback(() => {
+    getJson<{ success: boolean; data: BoilerGasDistributionSummary }>(
+      `/config/boiler/distribution-summary?month=${encodeURIComponent(selectedMonth)}&year=${encodeURIComponent(selectedYear)}`
+    )
       .then((res) => {
-        if (Array.isArray(res?.points)) {
-          setBoiler24hPoints(res.points);
-        }
+        if (res?.data) setDistSummary(res.data);
       })
       .catch(() => {});
-  }, []);
+  }, [selectedMonth, selectedYear]);
 
   useEffect(() => {
     fetchGasAnalytics();
-    fetchBoilerTrend24h();
-    const iv = setInterval(fetchBoilerTrend24h, 60_000);
+    fetchDistSummary();
+    const iv = setInterval(fetchDistSummary, 60_000);
     return () => clearInterval(iv);
-  }, [fetchGasAnalytics, fetchBoilerTrend24h]);
+  }, [fetchGasAnalytics, fetchDistSummary]);
 
   useEffect(() => {
     const socket = getSocket();
@@ -197,7 +253,7 @@ export default function GasDistribution() {
     };
   }, [fetchGasAnalytics]);
 
-  // ── Strictly Real Live Telemetry (ZERO dummy fallbacks) ─────────────────────
+  // ── Strictly Real Live & DB Telemetry (ZERO dummy fallbacks) ────────────────
   // Fact-1: Boiler 3 (No API), Boiler 4 (LIVE PLC), Genset CAT (No API)
   // Fact-2: Boiler 5 (LIVE PLC)
   const boiler4Flow: number | null = plcOnline ? liveBoiler4Flow : null;
@@ -217,56 +273,13 @@ export default function GasDistribution() {
   const headerPressureBar: number | null = plcOnline ? livePressureBar : null;
   const tempGasC: number | null = plcOnline ? liveTempC : null;
 
-  // ── 24-Hour Hourly Series (REAL PostgreSQL /config/boiler/trend ONLY) ───────
-  const hourlySeries = useMemo(() => {
-    const b4Buckets: number[][] = Array.from({ length: 24 }, () => []);
-    const b5Buckets: number[][] = Array.from({ length: 24 }, () => []);
-    let hasLiveB45History = false;
+  const hasTodayDb = Boolean(distSummary?.today?.hasData);
+  const hasThisMonthDb = Boolean(distSummary?.thisMonth?.hasData);
+  const hasMonthlyDailyDb = Boolean(distSummary?.monthlyDaily?.hasData);
+  const hasYtdMonthlyDb = Boolean(distSummary?.ytdMonthly?.hasData);
 
-    for (const pt of boiler24hPoints) {
-      const hr = getWibHourFromTs(pt.ts);
-      if (hr >= 0 && hr <= 23) {
-        if (Number.isFinite(pt.boiler4VbRate)) {
-          b4Buckets[hr].push(pt.boiler4VbRate);
-          hasLiveB45History = true;
-        }
-        if (Number.isFinite(pt.boiler5VbRate)) {
-          b5Buckets[hr].push(pt.boiler5VbRate);
-          hasLiveB45History = true;
-        }
-      }
-    }
-
-    const avgOrZero = (bucket: number[]) =>
-      bucket.length > 0 ? Number((bucket.reduce((s, v) => s + v, 0) / bucket.length).toFixed(1)) : 0;
-
-    const b4Hourly = GAS_24H_LABELS.map((_, hr) => avgOrZero(b4Buckets[hr]));
-    const b5Hourly = GAS_24H_LABELS.map((_, hr) => avgOrZero(b5Buckets[hr]));
-
-    const cumulativeHourly: number[] = [];
-    let runningSum = 0;
-    for (let hr = 0; hr < 24; hr++) {
-      runningSum += b4Hourly[hr] + b5Hourly[hr];
-      cumulativeHourly.push(Number(runningSum.toFixed(1)));
-    }
-
-    return {
-      hasLiveB45History,
-      b4Hourly,
-      b5Hourly,
-      cumulativeHourly
-    };
-  }, [boiler24hPoints]);
-
-  // ── Real Per-Equipment Totals & Balance Metrics (NO dummy numbers) ──────────
-  const boiler3TodayNm3: number | null = null;
-  const gensetTodayNm3: number | null = null;
-  const boiler4TodayNm3: number | null = hourlySeries.hasLiveB45History
-    ? Number(hourlySeries.b4Hourly.reduce((a, b) => a + b, 0).toFixed(1))
-    : null;
-  const boiler5TodayNm3: number | null = hourlySeries.hasLiveB45History
-    ? Number(hourlySeries.b5Hourly.reduce((a, b) => a + b, 0).toFixed(1))
-    : null;
+  const boiler4TodayNm3: number | null = hasTodayDb ? distSummary!.today.boiler4Nm3 : null;
+  const boiler5TodayNm3: number | null = hasTodayDb ? distSummary!.today.boiler5Nm3 : null;
 
   const totalUseFlowNm3h: number | null =
     plcOnline && (boiler4Flow !== null || boiler5Flow !== null)
@@ -275,25 +288,25 @@ export default function GasDistribution() {
   const sourceFlowMmbtuh: number | null =
     totalUseFlowNm3h !== null ? Number((totalUseFlowNm3h * NM3_TO_MMBTU).toFixed(2)) : null;
 
-  const totalUseTodayNm3: number | null =
-    boiler4TodayNm3 !== null || boiler5TodayNm3 !== null
-      ? Number(((boiler4TodayNm3 ?? 0) + (boiler5TodayNm3 ?? 0)).toFixed(1))
-      : null;
-
+  const totalUseTodayNm3: number | null = hasTodayDb ? distSummary!.today.totalNm3 : null;
   const dbTodaySm3 = Number(analyticsData?.summary?.todaySm3 ?? 0);
   const sourceTodayNm3: number | null = dbTodaySm3 > 0 ? Number(dbTodaySm3.toFixed(1)) : totalUseTodayNm3;
   const sourceTodayMmbtu: number | null =
     sourceTodayNm3 !== null ? Number((sourceTodayNm3 * NM3_TO_MMBTU).toFixed(1)) : null;
 
   const dbMonthlySm3 = Number(analyticsData?.summary?.monthlySm3 ?? 0);
-  const totalMonthNm3: number | null = dbMonthlySm3 > 0 ? Number(dbMonthlySm3.toFixed(1)) : null;
+  const totalMonthNm3: number | null =
+    dbMonthlySm3 > 0
+      ? Number(dbMonthlySm3.toFixed(1))
+      : hasThisMonthDb
+        ? distSummary!.thisMonth.totalNm3
+        : null;
 
   const totalizerKumulatifNm3: number | null =
     plcOnline && (liveBoiler5VbTotal !== null || liveBoiler4VbTotal !== null)
       ? Number(((liveBoiler5VbTotal ?? 0) + (liveBoiler4VbTotal ?? 0)).toFixed(1))
       : null;
 
-  // Gas balance only calculable when both source & usage exist (standalone PGN source meter API is not wired yet)
   const balanceDiffTodayNm3: number | null =
     dbTodaySm3 > 0 && totalUseTodayNm3 !== null ? Number((dbTodaySm3 - totalUseTodayNm3).toFixed(1)) : null;
   const gasBalancePct: number | null =
@@ -303,13 +316,32 @@ export default function GasDistribution() {
   const balanceDiffPct: number | null =
     gasBalancePct !== null ? Number(Math.max(0, 100 - gasBalancePct).toFixed(1)) : null;
 
-  const fact1TodayNm3: number | null = boiler4TodayNm3;
-  const fact2TodayNm3: number | null = boiler5TodayNm3;
-
-  const sharePct = (val: number | null): number | null =>
+  const sharePctToday = (val: number | null): number | null =>
     val !== null && totalUseTodayNm3 !== null && totalUseTodayNm3 > 0
       ? Number(((val / totalUseTodayNm3) * 100).toFixed(1))
       : null;
+
+  const ytdTotalNm3 = hasYtdMonthlyDb ? distSummary!.ytdMonthly.totalYtdNm3 : null;
+  const ytdFact1Nm3 = hasYtdMonthlyDb ? distSummary!.ytdMonthly.fact1YtdNm3 : null;
+  const ytdFact2Nm3 = hasYtdMonthlyDb ? distSummary!.ytdMonthly.fact2YtdNm3 : null;
+  const ytdBoiler4Nm3 = hasYtdMonthlyDb ? distSummary!.ytdMonthly.boiler4YtdNm3 : null;
+  const ytdBoiler5Nm3 = hasYtdMonthlyDb ? distSummary!.ytdMonthly.boiler5YtdNm3 : null;
+  const selectedMonthTotalNm3 = hasMonthlyDailyDb ? distSummary!.monthlyDaily.totalMonthNm3 : null;
+  const activeDaysInMonth = distSummary?.monthlyDaily?.activeDays ?? 0;
+  const dailyAvgNm3 =
+    selectedMonthTotalNm3 !== null && activeDaysInMonth > 0
+      ? Number((selectedMonthTotalNm3 / activeDaysInMonth).toFixed(1))
+      : null;
+
+  const sharePctYtd = (val: number | null): number | null =>
+    val !== null && ytdTotalNm3 !== null && ytdTotalNm3 > 0
+      ? Number(((val / ytdTotalNm3) * 100).toFixed(1))
+      : null;
+
+  const yearOptions = useMemo(() => {
+    const cur = Number(getWibYearStr());
+    return [String(cur), String(cur - 1), String(cur - 2)];
+  }, []);
 
   const equipmentCards = useMemo(
     () => [
@@ -324,7 +356,7 @@ export default function GasDistribution() {
         status: "NO API" as const,
         valveState: "NO API" as const,
         flowNm3h: null as number | null,
-        todayNm3: boiler3TodayNm3,
+        todayNm3: null as number | null,
         sharePct: null as number | null,
         inletBar: null as number | null,
         alarmText: "No API",
@@ -343,11 +375,11 @@ export default function GasDistribution() {
         valveState: plcOnline ? (boiler4Status === "RUN" ? ("OPEN" as const) : ("CLOSED" as const)) : ("NO API" as const),
         flowNm3h: boiler4Flow,
         todayNm3: boiler4TodayNm3,
-        sharePct: sharePct(boiler4TodayNm3),
+        sharePct: sharePctToday(boiler4TodayNm3),
         inletBar: headerPressureBar,
         alarmText: plcOnline ? "Normal" : "No API",
         alarmOk: plcOnline ? true : null,
-        color: "#38bdf8"
+        color: "#10b981"
       },
       {
         id: "genset",
@@ -360,12 +392,12 @@ export default function GasDistribution() {
         status: "NO API" as const,
         valveState: "NO API" as const,
         flowNm3h: null as number | null,
-        todayNm3: gensetTodayNm3,
+        todayNm3: null as number | null,
         sharePct: null as number | null,
         inletBar: null as number | null,
         alarmText: "No API",
         alarmOk: null as boolean | null,
-        color: "#10b981"
+        color: "#14b8a6"
       },
       {
         id: "boiler5",
@@ -379,7 +411,7 @@ export default function GasDistribution() {
         valveState: plcOnline ? (boiler5Status === "RUN" ? ("OPEN" as const) : ("CLOSED" as const)) : ("NO API" as const),
         flowNm3h: boiler5Flow,
         todayNm3: boiler5TodayNm3,
-        sharePct: sharePct(boiler5TodayNm3),
+        sharePct: sharePctToday(boiler5TodayNm3),
         inletBar: headerPressureBar,
         alarmText: !plcOnline ? "No API" : boiler5Status === "TROUBLE" ? "Trouble" : "Normal",
         alarmOk: !plcOnline ? null : boiler5Status !== "TROUBLE",
@@ -399,11 +431,11 @@ export default function GasDistribution() {
     ]
   );
 
-  // ── Instrument Communication Table (Honest Live Connectivity) ───────────────
+  // ── Instrument Communication Table ──────────────────────────────────────────
   const instrumentRows = useMemo(
     () => [
       {
-        name: "Flow Meter (PGN Source)",
+        name: "Flow Meter (PGN Supply)",
         tag: "FT-100",
         status: isEn ? "Disconnected" : "Tidak Tersambung",
         online: false
@@ -448,63 +480,97 @@ export default function GasDistribution() {
     [plcOnline, livePressureBar, isEn]
   );
 
-  // ── Mixed Chart: Stacked Bar (Connected PLC Units B4 + B5) + Cumulative Line ──
-  const trendMixedData = useMemo<ChartData<"bar" | "line"> | null>(() => {
-    if (!hourlySeries.hasLiveB45History) return null;
+  // ── Chart 1 (Row 3 Right): Daily Gas Trend across Selected Month (1 day/point, 1 month range) ──
+  const dailyTrendData = useMemo(() => {
+    if (!hasMonthlyDailyDb || !distSummary?.monthlyDaily) return null;
+    const days = distSummary.monthlyDaily.days;
+    const labels = days.map((d) => d.dayLabel);
+
+    if (trendMode === "summary") {
+      return {
+        labels,
+        datasets: [
+          {
+            label: isEn ? "Total Daily (Nm³)" : "Total Harian (Nm³)",
+            data: days.map((d) => d.totalNm3),
+            borderColor: "#1f6fb5",
+            backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(31, 111, 181, 0.14)",
+            borderWidth: 2.3,
+            pointRadius: 2.5,
+            pointHoverRadius: 4.5,
+            tension: 0.28,
+            fill: true
+          },
+          {
+            label: "Factory 1 — Boiler 4 (Nm³)",
+            data: days.map((d) => d.fact1Nm3),
+            borderColor: "#10b981",
+            backgroundColor: "#10b981",
+            borderWidth: 2,
+            pointRadius: 2.2,
+            pointHoverRadius: 4.5,
+            tension: 0.28,
+            fill: false
+          },
+          {
+            label: "Factory 2 — Boiler 5 (Nm³)",
+            data: days.map((d) => d.fact2Nm3),
+            borderColor: "#f59e0b",
+            backgroundColor: "#f59e0b",
+            borderWidth: 2,
+            pointRadius: 2.2,
+            pointHoverRadius: 4.5,
+            tension: 0.28,
+            fill: false
+          }
+        ]
+      };
+    }
+
+    // Per Asset view (connected PLC units: Boiler 4 & Boiler 5)
     return {
-      labels: GAS_24H_LABELS,
+      labels,
       datasets: [
         {
-          type: "bar" as const,
-          label: "Boiler 4 (Live)",
-          data: hourlySeries.b4Hourly,
-          backgroundColor: "#38bdf8",
-          borderRadius: 2,
-          stack: "gasFlow",
-          yAxisID: "y",
-          order: 2
-        },
-        {
-          type: "bar" as const,
-          label: "Boiler 5 (Live)",
-          data: hourlySeries.b5Hourly,
-          backgroundColor: "#f59e0b",
-          borderRadius: 2,
-          stack: "gasFlow",
-          yAxisID: "y",
-          order: 2
-        },
-        {
-          type: "line" as const,
-          label: isEn ? "Cumulative (Nm³)" : "Kumulatif (Nm³)",
-          data: hourlySeries.cumulativeHourly,
-          borderColor: isDark ? "#facc15" : "#ca8a04",
-          backgroundColor: isDark ? "#facc15" : "#ca8a04",
+          label: "Boiler 4 (Fact-1 • Live)",
+          data: days.map((d) => d.boiler4Nm3),
+          borderColor: "#10b981",
+          backgroundColor: isDark ? "rgba(16, 185, 129, 0.14)" : "rgba(16, 185, 129, 0.12)",
           borderWidth: 2.2,
-          pointRadius: 2.2,
+          pointRadius: 2.4,
           pointHoverRadius: 4.5,
-          tension: 0.25,
-          fill: false,
-          yAxisID: "y1",
-          order: 1
+          tension: 0.28,
+          fill: true
+        },
+        {
+          label: "Boiler 5 (Fact-2 • Live)",
+          data: days.map((d) => d.boiler5Nm3),
+          borderColor: "#f59e0b",
+          backgroundColor: isDark ? "rgba(245, 158, 11, 0.14)" : "rgba(245, 158, 11, 0.12)",
+          borderWidth: 2.2,
+          pointRadius: 2.4,
+          pointHoverRadius: 4.5,
+          tension: 0.28,
+          fill: true
         }
       ]
     };
-  }, [hourlySeries, isDark, isEn]);
+  }, [hasMonthlyDailyDb, distSummary, trendMode, isDark, isEn]);
 
-  const trendMixedOptions = useMemo<ChartOptions<"bar" | "line">>(
+  const dailyTrendOptions = useMemo<ChartOptions<"line">>(
     () => ({
       responsive: true,
       maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: {
-          position: "bottom",
+          position: "top",
           labels: {
             boxWidth: 9,
             boxHeight: 9,
             usePointStyle: true,
-            pointStyle: "rectRounded",
+            pointStyle: "circle",
+            padding: 10,
             color: isDark ? "#cbd5e1" : "#334155",
             font: { size: 10, weight: "bold" }
           }
@@ -516,11 +582,100 @@ export default function GasDistribution() {
           borderColor: isDark ? "#334155" : "#acd3ff",
           borderWidth: 1,
           callbacks: {
-            title: (items) => (items[0]?.label ? `${items[0].label} WIB` : ""),
-            label: (ctx) => {
-              const val = Number(ctx.parsed.y ?? 0);
-              const unit = ctx.dataset.yAxisID === "y1" ? "Nm³" : "Nm³/h";
-              return ` ${ctx.dataset.label}: ${formatIdNum(val, 1)} ${unit}`;
+            title: (items) => {
+              const idx = items[0]?.dataIndex;
+              const dayObj = idx !== undefined ? distSummary?.monthlyDaily?.days[idx] : undefined;
+              return dayObj ? `${isEn ? "Date" : "Tanggal"}: ${dayObj.date}` : "";
+            },
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} Nm³`
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(172, 211, 255, 0.35)" },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 9, weight: "bold" },
+            autoSkip: false,
+            maxRotation: 0
+          },
+          title: {
+            display: true,
+            text: isEn ? `Day of Month (${selectedMonth})` : `Tanggal (${selectedMonth})`,
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 10, weight: "bold" }
+          }
+        },
+        y: {
+          beginAtZero: true,
+          ticks: {
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 10, weight: "bold" }
+          },
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(172, 211, 255, 0.35)" },
+          title: {
+            display: true,
+            text: isEn ? "Consumption (Nm³/day)" : "Konsumsi (Nm³/hari)",
+            color: isDark ? "#94a3b8" : "#47729f",
+            font: { size: 10, weight: "bold" }
+          }
+        }
+      }
+    }),
+    [isDark, isEn, selectedMonth, distSummary]
+  );
+
+  // ── Chart 2A (Row 4): Monthly YTD Stacked Bar (Jan–Des, 1 Year Range) ──────
+  const ytdMonthlyBarData = useMemo(() => {
+    if (!hasYtdMonthlyDb || !distSummary?.ytdMonthly) return null;
+    const labels = isEn ? MONTH_LABELS_EN : MONTH_LABELS_ID;
+    return {
+      labels,
+      datasets: [
+        {
+          label: "Factory 1 — Boiler 4 (Nm³)",
+          data: distSummary.ytdMonthly.months.map((m) => m.fact1Nm3),
+          backgroundColor: "#10b981",
+          borderRadius: 4
+        },
+        {
+          label: "Factory 2 — Boiler 5 (Nm³)",
+          data: distSummary.ytdMonthly.months.map((m) => m.fact2Nm3),
+          backgroundColor: "#f59e0b",
+          borderRadius: 4
+        }
+      ]
+    };
+  }, [hasYtdMonthlyDb, distSummary, isEn]);
+
+  const ytdMonthlyBarOptions = useMemo<ChartOptions<"bar">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: {
+          position: "top",
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 10.5, weight: "bold" }
+          }
+        },
+        tooltip: {
+          backgroundColor: isDark ? "#0f172a" : "#ffffff",
+          titleColor: isDark ? "#f8fafc" : "#002b5c",
+          bodyColor: isDark ? "#e2e8f0" : "#334155",
+          borderColor: isDark ? "#334155" : "#acd3ff",
+          borderWidth: 1,
+          callbacks: {
+            title: (items) => `${items[0]?.label || ""} ${selectedYear}`,
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} Nm³`,
+            footer: (items) => {
+              const total = items.reduce((acc, it) => acc + Number(it.parsed.y ?? 0), 0);
+              return `Total: ${formatIdNum(total, 1)} Nm³`;
             }
           }
         }
@@ -528,74 +683,54 @@ export default function GasDistribution() {
       scales: {
         x: {
           stacked: true,
-          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(172, 211, 255, 0.35)" },
-          ticks: {
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 8.5, weight: "bold" },
-            maxRotation: 45,
-            minRotation: 45
-          }
+          grid: { display: false },
+          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 10, weight: "bold" } }
         },
         y: {
           stacked: true,
           beginAtZero: true,
-          position: "left",
-          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(172, 211, 255, 0.35)" },
-          ticks: {
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 9.5, weight: "bold" }
-          },
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(172, 211, 255, 0.35)" },
+          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 10, weight: "bold" } },
           title: {
             display: true,
-            text: "Flow (Nm³/h)",
+            text: isEn ? "Monthly Total (Nm³)" : "Total Bulanan (Nm³)",
             color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 9.5, weight: "bold" }
-          }
-        },
-        y1: {
-          beginAtZero: true,
-          position: "right",
-          grid: { drawOnChartArea: false },
-          ticks: {
-            color: isDark ? "#facc15" : "#a16207",
-            font: { size: 9.5, weight: "bold" }
-          },
-          title: {
-            display: true,
-            text: isEn ? "Cumulative (Nm³)" : "Kumulatif (Nm³)",
-            color: isDark ? "#facc15" : "#a16207",
-            font: { size: 9.5, weight: "bold" }
+            font: { size: 10, weight: "bold" }
           }
         }
       }
     }),
-    [isDark, isEn]
+    [isDark, isEn, selectedYear]
   );
 
-  // ── Doughnut Chart: Asset Distribution (Real Data Only) ─────────────────────
-  const hasDonutData = totalUseTodayNm3 !== null && totalUseTodayNm3 > 0;
-  const donutData = useMemo<ChartData<"doughnut"> | null>(() => {
-    if (!hasDonutData) return null;
-    const active = equipmentCards.filter((eq) => eq.todayNm3 !== null && eq.todayNm3 > 0);
+  // ── Chart 2B (Row 4): YTD Asset Consumption Doughnut ────────────────────────
+  const hasYtdDonutData = ytdTotalNm3 !== null && ytdTotalNm3 > 0;
+  const ytdDonutData = useMemo<ChartData<"doughnut"> | null>(() => {
+    if (!hasYtdDonutData) return null;
+    const slices = [
+      { label: "Boiler 4 (Fact-1)", val: ytdBoiler4Nm3 ?? 0, color: "#10b981" },
+      { label: "Boiler 5 (Fact-2)", val: ytdBoiler5Nm3 ?? 0, color: "#f59e0b" }
+    ].filter((s) => s.val > 0);
+    if (slices.length === 0) return null;
     return {
-      labels: active.map((eq) => eq.shortName),
+      labels: slices.map((s) => s.label),
       datasets: [
         {
-          data: active.map((eq) => eq.todayNm3 ?? 0),
-          backgroundColor: active.map((eq) => eq.color),
+          data: slices.map((s) => s.val),
+          backgroundColor: slices.map((s) => s.color),
           borderColor: isDark ? "#0f172a" : "#ffffff",
           borderWidth: 2.5,
-          hoverOffset: 6
+          hoverOffset: 5
         }
       ]
     };
-  }, [hasDonutData, equipmentCards, isDark]);
+  }, [hasYtdDonutData, ytdBoiler4Nm3, ytdBoiler5Nm3, isDark]);
 
-  const donutOptions = useMemo<ChartOptions<"doughnut">>(
+  const ytdDonutOptions = useMemo<ChartOptions<"doughnut">>(
     () => ({
       responsive: true,
       maintainAspectRatio: false,
-      cutout: "62%",
+      cutout: "65%",
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -607,14 +742,14 @@ export default function GasDistribution() {
           callbacks: {
             label: (ctx) => {
               const val = Number(ctx.parsed ?? 0);
-              const pct = sharePct(val) ?? 0;
+              const pct = sharePctYtd(val) ?? 0;
               return ` ${ctx.label}: ${formatIdNum(val, 1)} Nm³ (${formatIdNum(pct, 1)}%)`;
             }
           }
         }
       }
     }),
-    [isDark, totalUseTodayNm3]
+    [isDark, ytdTotalNm3]
   );
 
   // ── Main P&ID Gas Distribution Diagram Renderer (Light/Dark Harmonized, ZERO Dummy) ──
@@ -633,43 +768,33 @@ export default function GasDistribution() {
             }
           >
             <div className="grid grid-cols-[260px_142px_690px] items-stretch">
-              {/* ── LEFT: PGN Meter (Real PLC B4/B5 Measured Flow or No API) ── */}
+              {/* LEFT: PGN Supply Card */}
               <div className="flex flex-col justify-center">
                 <div className="rounded-xl border-2 border-[#7eb7f5] dark:border-sky-700/70 bg-white/95 dark:bg-slate-900/95 shadow-md overflow-hidden">
                   <div className="px-3 py-2 bg-gradient-to-r from-[#0f4c81] to-[#1f6fb5] dark:from-sky-950 dark:to-slate-900 text-center border-b border-[#7eb7f5]/50 dark:border-sky-800/60">
-                    <div className="text-xs font-extrabold text-white tracking-wide uppercase">PGN Meter</div>
+                    <div className="text-xs font-extrabold text-white tracking-wide uppercase">PGN Supply</div>
                     <div className="text-[10px] font-semibold text-sky-100/90">
-                      {isEn ? "Industrial Gas Inlet Metering" : "Metering Gas Industri (PGN)"}
+                      {isEn ? "Industrial Gas Inlet Supply" : "Suplai Gas Industri (PGN)"}
                     </div>
                   </div>
 
-                  {/* Inline Yellow Pipe + PGN Metering Unit SVG */}
+                  {/* Inline Yellow Pipe + PGN Valve/Gauge Graphic */}
                   <div className="px-3 pt-2.5 pb-1.5 bg-[#f8fbff] dark:bg-slate-950/60 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-center">
                     <svg className="w-full max-w-[228px] h-14" viewBox="0 0 228 56" fill="none">
-                      <rect x="4" y="23" width="220" height="10" rx="3" fill="#eab308" stroke="#ca8a04" strokeWidth="1.2" />
-                      <path d="M12 28H26" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" />
-                      <path d="M23 24L31 28L23 32Z" fill="#ffffff" />
-                      <rect x="46" y="18" width="5" height="20" rx="1.5" fill="#94a3b8" stroke="#475569" strokeWidth="1" />
-                      <rect x="174" y="18" width="5" height="20" rx="1.5" fill="#94a3b8" stroke="#475569" strokeWidth="1" />
-                      <rect x="78" y="14" width="70" height="28" rx="6" fill="#cbd5e1" stroke="#475569" strokeWidth="1.4" />
-                      <rect x="86" y="6" width="54" height="20" rx="4" fill="#0f172a" stroke="#38bdf8" strokeWidth="1.2" />
-                      <text
-                        x="113"
-                        y="19"
-                        textAnchor="middle"
-                        fill={totalUseFlowNm3h !== null ? "#4ade80" : "#fb7185"}
-                        fontSize="8.5"
-                        fontWeight="800"
-                        fontFamily="ui-monospace, monospace"
-                      >
-                        {totalUseFlowNm3h !== null ? formatIdNum(totalUseFlowNm3h, 1) : "NO API"}
-                      </text>
-                      <rect x="109" y="42" width="8" height="8" rx="1" fill="#64748b" />
-                      <rect x="97" y="48" width="32" height="4" rx="2" fill="#475569" />
+                      <rect x="4" y="26" width="220" height="10" rx="3" fill="#eab308" stroke="#ca8a04" strokeWidth="1.2" />
+                      <path d="M12 31H26" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" />
+                      <path d="M23 27L31 31L23 35Z" fill="#ffffff" />
+                      <rect x="46" y="21" width="5" height="20" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
+                      <rect x="174" y="21" width="5" height="20" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
+                      <rect x="92" y="16" width="38" height="28" rx="6" fill="#facc15" stroke="#ca8a04" strokeWidth="1.4" />
+                      <rect x="107" y="6" width="8" height="12" rx="2" fill="#eab308" />
+                      <rect x="93" y="3" width="36" height="5" rx="2.5" fill="#fde047" stroke="#a16207" strokeWidth="1" />
+                      <circle cx="144" cy="14" r="7" fill="#0f172a" stroke="#eab308" strokeWidth="2" />
+                      <path d="M144 14l3.5-3" stroke="#38bdf8" strokeWidth="1.6" strokeLinecap="round" />
+                      <rect x="142.5" y="21" width="3" height="8" fill="#eab308" />
                     </svg>
                   </div>
 
-                  {/* Telemetry Rows inside PGN Meter Card */}
                   <div className="p-3 space-y-1.5 text-[11px]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-[#47729f] dark:text-slate-400">Flow Rate</span>
@@ -726,7 +851,7 @@ export default function GasDistribution() {
                       </span>
                     </div>
                     <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                      <span className="font-bold text-[#47729f] dark:text-slate-400">API PGN Meter</span>
+                      <span className="font-bold text-[#47729f] dark:text-slate-400">API PGN Supply</span>
                       <span className="px-2 py-0.5 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[9.5px] font-extrabold">
                         No API
                       </span>
@@ -735,7 +860,7 @@ export default function GasDistribution() {
                 </div>
               </div>
 
-              {/* ── MIDDLE: Filter/Regulator + PT-101 Pressure Badge + Riser Pipe ── */}
+              {/* MIDDLE: Filter/Regulator + PT-101 Pressure Badge + Riser Pipe */}
               <div className="relative flex flex-col items-center justify-start">
                 <div className="mt-1 rounded-xl border border-[#7eb7f5] dark:border-sky-600/70 bg-white/95 dark:bg-slate-900/95 px-3 py-1.5 shadow-sm text-center z-10">
                   <div className="flex items-center justify-center gap-1.5">
@@ -787,7 +912,7 @@ export default function GasDistribution() {
                 </svg>
               </div>
 
-              {/* ── RIGHT: Overhead Gas Header + 4 Control Valves (XV-201..204) + 4 Equipment Cards ── */}
+              {/* RIGHT: Overhead Gas Header + 4 Valves (XV-201..204) + 4 Equipment Cards */}
               <div className="flex flex-col justify-start">
                 <div className="relative h-[108px] w-full">
                   <svg className="w-full h-[108px]" viewBox="0 0 690 108" fill="none" preserveAspectRatio="none">
@@ -836,7 +961,6 @@ export default function GasDistribution() {
                   </div>
                 </div>
 
-                {/* 4 Side-by-Side Equipment Cards */}
                 <div className="grid grid-cols-4 gap-3">
                   {equipmentCards.map((eq) => {
                     const isRun = eq.status === "RUN";
@@ -1054,7 +1178,7 @@ export default function GasDistribution() {
             {sourceTodayNm3 !== null && <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">Nm³</span>}
           </div>
           <div className="mt-1 text-[10px] font-bold text-[#47729f] dark:text-slate-400">
-            {sourceTodayMmbtu !== null ? `${formatIdNum(sourceTodayMmbtu, 1)} MMBTU` : "Tidak Ada Data"}
+            {sourceTodayMmbtu !== null ? `${formatIdNum(sourceTodayMmbtu, 1)} MMBTU (DB)` : "Tidak Ada Data"}
           </div>
         </div>
 
@@ -1072,7 +1196,7 @@ export default function GasDistribution() {
             {totalMonthNm3 !== null && <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">Nm³</span>}
           </div>
           <div className="mt-1 text-[10px] font-semibold text-[#47729f] dark:text-slate-400">
-            {totalMonthNm3 !== null ? "Akumulasi DB" : "Belum Ada Data DB"}
+            {totalMonthNm3 !== null ? "Akumulasi DB (B4+B5)" : "Belum Ada Data DB"}
           </div>
         </div>
 
@@ -1129,7 +1253,7 @@ export default function GasDistribution() {
           <div className="mt-1 text-[10px] font-semibold text-rose-600/90 dark:text-rose-400">
             {gasBalancePct !== null
               ? `Selisih: ${formatIdNum(balanceDiffTodayNm3 ?? 0, 1)} Nm³`
-              : "API PGN Source Belum Ada"}
+              : "API PGN Supply Belum Ada"}
           </div>
         </div>
       </div>
@@ -1154,260 +1278,529 @@ export default function GasDistribution() {
         {renderDistributionDiagram(100)}
       </section>
 
-      {/* ── Row 3: Gas Balance Table + 24h Trend Chart ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
-              {isEn ? "Gas Balance (Source vs Usage)" : "Neraca Gas (Gas Balance)"}
-            </h2>
-            <GasLiveBadge online={plcOnline} compact />
-          </div>
-
-          <div className="overflow-x-auto scrollbar-thin flex-1">
-            <table className="w-full min-w-[380px] text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-[#acd3ff]/80 dark:border-slate-800 text-[10.5px] uppercase text-[#47729f] dark:text-slate-400">
-                  <th className="py-2 pr-2 font-extrabold">{isEn ? "Description" : "Uraian"}</th>
-                  <th className="py-2 px-2 text-right font-extrabold">Flow (Nm³/h)</th>
-                  <th className="py-2 px-2 text-right font-extrabold">{isEn ? "Today (Nm³)" : "Hari Ini (Nm³)"}</th>
-                  <th className="py-2 pl-2 text-right font-extrabold">%</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11.5px]">
-                <tr className="bg-[#f4f9ff] dark:bg-slate-800/45 font-bold">
-                  <td className="py-2 pr-2 text-[#002b5c] dark:text-white">
-                    PGN Meter ({isEn ? "Source" : "Sumber"})
-                  </td>
-                  <td className="py-2 px-2 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-2 text-right font-mono text-[#002b5c] dark:text-white">
-                    {dbTodaySm3 > 0 ? formatIdNum(dbTodaySm3, 1) : <span className="text-slate-400">—</span>}
-                  </td>
-                  <td className="py-2 pl-2 text-right font-mono text-slate-400">
-                    {dbTodaySm3 > 0 ? "100,0 %" : "No API"}
-                  </td>
-                </tr>
-
-                {equipmentCards.map((eq) => (
-                  <tr key={eq.id} className="hover:bg-[#f8fbff] dark:hover:bg-slate-800/35">
-                    <td className="py-2 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: eq.color }} />
-                        <span className="truncate">{eq.name}</span>
-                        <span className="text-[9px] font-extrabold text-[#47729f] dark:text-slate-400">
-                          ({eq.factory})
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono font-bold text-[#002b5c] dark:text-slate-200">
-                      {eq.flowNm3h !== null ? formatIdNum(eq.flowNm3h, 1) : <span className="text-slate-400">—</span>}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-300">
-                      {eq.todayNm3 !== null ? formatIdNum(eq.todayNm3, 1) : <span className="text-slate-400">—</span>}
-                    </td>
-                    <td className="py-2 pl-2 text-right font-mono font-bold text-[#47729f] dark:text-slate-300">
-                      {eq.sharePct !== null ? `${formatIdNum(eq.sharePct, 1)} %` : <span className="text-slate-400">—</span>}
-                    </td>
-                  </tr>
-                ))}
-
-                <tr className="bg-slate-50 dark:bg-slate-800/60 font-extrabold">
-                  <td className="py-2 pr-2 text-[#002b5c] dark:text-white">
-                    {isEn ? "Total Measured Usage" : "Total Pemakaian Terukur"}
-                  </td>
-                  <td className="py-2 px-2 text-right font-mono text-[#002b5c] dark:text-white">
-                    {totalUseFlowNm3h !== null ? formatIdNum(totalUseFlowNm3h, 1) : "—"}
-                  </td>
-                  <td className="py-2 px-2 text-right font-mono text-[#002b5c] dark:text-white">
-                    {totalUseTodayNm3 !== null ? formatIdNum(totalUseTodayNm3, 1) : "—"}
-                  </td>
-                  <td className="py-2 pl-2 text-right font-mono text-[#002b5c] dark:text-white">
-                    {gasBalancePct !== null ? `${formatIdNum(gasBalancePct, 1)} %` : "—"}
-                  </td>
-                </tr>
-
-                <tr className="bg-emerald-500/12 dark:bg-emerald-500/15 font-extrabold text-emerald-800 dark:text-emerald-300">
-                  <td className="py-2 pr-2 rounded-bl-lg">
-                    {isEn ? "Difference (Source − Use)" : "Selisih (Source − Use)"}
-                  </td>
-                  <td className="py-2 px-2 text-right font-mono">—</td>
-                  <td className="py-2 px-2 text-right font-mono">
-                    {balanceDiffTodayNm3 !== null ? formatIdNum(balanceDiffTodayNm3, 1) : "—"}
-                  </td>
-                  <td className="py-2 pl-2 text-right font-mono rounded-br-lg">
-                    {balanceDiffPct !== null ? `${formatIdNum(balanceDiffPct, 1)} %` : "—"}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        {/* Tren Konsumsi Gas (24 Jam — Real History Only) */}
-        <section className="lg:col-span-7 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
+      {/* ── Row 3: SYMMETRICAL 5/7 SPLIT — Left (Gas Balance + Instrument Status stacked) | Right (Daily Trend per Month) ── */}
+      <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* LEFT (5 cols): Symmetrical vertical stack of Neraca Gas + Status Komunikasi Instrumen */}
+        <div className="xl:col-span-5 flex flex-col gap-4">
+          {/* Card 3A: Neraca Gas (Gas Balance) */}
+          <div className="flex-1 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden flex flex-col">
+            <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
-                {isEn ? "Gas Consumption Trend (Last 24 Hours)" : "Tren Konsumsi Gas (24 Jam Terakhir)"}
+                {isEn ? "Gas Balance (Source vs Usage)" : "Neraca Gas (Gas Balance)"}
               </h2>
-              <p className="text-[10.5px] font-medium text-[#47729f] dark:text-slate-400">
-                {isEn
-                  ? "Real hourly flow from connected PLC units (Boiler 4 & Boiler 5) + cumulative Nm³"
-                  : "Flow per jam real dari PLC tersambung (Boiler 4 & Boiler 5) + kumulatif Nm³"}
-              </p>
+              <GasLiveBadge online={plcOnline || hasTodayDb} compact />
             </div>
-            <div className="flex items-center gap-2">
-              <GasLiveBadge online={hourlySeries.hasLiveB45History} compact />
-              {trendMixedData && <GasZoomExpandButton onClick={() => setZoomView("trend")} />}
+
+            <div className="p-3 flex-1 flex flex-col justify-center">
+              <div className="overflow-x-auto scrollbar-thin">
+                <table className="w-full min-w-[380px] text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#acd3ff]/80 dark:border-slate-800 text-[10.5px] uppercase text-[#47729f] dark:text-slate-400">
+                      <th className="py-1.5 pr-2 font-extrabold">{isEn ? "Description" : "Uraian"}</th>
+                      <th className="py-1.5 px-2 text-right font-extrabold">Flow (Nm³/h)</th>
+                      <th className="py-1.5 px-2 text-right font-extrabold">{isEn ? "Today (Nm³)" : "Hari Ini (Nm³)"}</th>
+                      <th className="py-1.5 pl-2 text-right font-extrabold">%</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11px]">
+                    <tr className="bg-[#f4f9ff] dark:bg-slate-800/45 font-bold">
+                      <td className="py-1.5 pr-2 text-[#002b5c] dark:text-white">
+                        PGN Supply ({isEn ? "Source" : "Sumber"})
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-slate-400">—</td>
+                      <td className="py-1.5 px-2 text-right font-mono text-[#002b5c] dark:text-white">
+                        {dbTodaySm3 > 0 ? formatIdNum(dbTodaySm3, 1) : <span className="text-slate-400">—</span>}
+                      </td>
+                      <td className="py-1.5 pl-2 text-right font-mono text-slate-400">
+                        {dbTodaySm3 > 0 ? "100,0 %" : "No API"}
+                      </td>
+                    </tr>
+
+                    {equipmentCards.map((eq) => (
+                      <tr key={eq.id} className="hover:bg-[#f8fbff] dark:hover:bg-slate-800/35">
+                        <td className="py-1.5 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: eq.color }} />
+                            <span className="truncate">{eq.shortName}</span>
+                            <span className="text-[9px] font-extrabold text-[#47729f] dark:text-slate-400">
+                              ({eq.factory})
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono font-bold text-[#002b5c] dark:text-slate-200">
+                          {eq.flowNm3h !== null ? formatIdNum(eq.flowNm3h, 1) : <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-300">
+                          {eq.todayNm3 !== null ? formatIdNum(eq.todayNm3, 1) : <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="py-1.5 pl-2 text-right font-mono font-bold text-[#47729f] dark:text-slate-300">
+                          {eq.sharePct !== null ? `${formatIdNum(eq.sharePct, 1)} %` : <span className="text-slate-400">—</span>}
+                        </td>
+                      </tr>
+                    ))}
+
+                    <tr className="bg-slate-50 dark:bg-slate-800/60 font-extrabold">
+                      <td className="py-1.5 pr-2 text-[#002b5c] dark:text-white">
+                        {isEn ? "Total Measured Usage" : "Total Pemakaian Terukur"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-[#002b5c] dark:text-white">
+                        {totalUseFlowNm3h !== null ? formatIdNum(totalUseFlowNm3h, 1) : "—"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-[#002b5c] dark:text-white">
+                        {totalUseTodayNm3 !== null ? formatIdNum(totalUseTodayNm3, 1) : "—"}
+                      </td>
+                      <td className="py-1.5 pl-2 text-right font-mono text-[#002b5c] dark:text-white">
+                        {gasBalancePct !== null ? `${formatIdNum(gasBalancePct, 1)} %` : "—"}
+                      </td>
+                    </tr>
+
+                    <tr className="bg-emerald-500/12 dark:bg-emerald-500/15 font-extrabold text-emerald-800 dark:text-emerald-300">
+                      <td className="py-1.5 pr-2 rounded-bl-lg">
+                        {isEn ? "Difference (Source − Use)" : "Selisih (Source − Use)"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono">—</td>
+                      <td className="py-1.5 px-2 text-right font-mono">
+                        {balanceDiffTodayNm3 !== null ? formatIdNum(balanceDiffTodayNm3, 1) : "—"}
+                      </td>
+                      <td className="py-1.5 pl-2 text-right font-mono rounded-br-lg">
+                        {balanceDiffPct !== null ? `${formatIdNum(balanceDiffPct, 1)} %` : "—"}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div className="h-[275px] w-full flex-1 flex flex-col justify-center">
-            {trendMixedData ? (
-              <Chart type="bar" data={trendMixedData} options={trendMixedOptions} />
-            ) : (
-              <GasNoApiEmptyState
-                title={isEn ? "No 24-Hour Trend Data" : "API Tidak Tersambung / Belum Ada Data 24 Jam"}
-                description={
-                  isEn
-                    ? "No Boiler 4 / Boiler 5 hourly trend data recorded in the last 24 hours."
-                    : "Belum ada data tren per jam Boiler 4 / Boiler 5 dalam 24 jam terakhir."
-                }
+          {/* Card 3B: Status Komunikasi Instrumen */}
+          <div className="flex-1 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden flex flex-col">
+            <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
+                {isEn ? "Instrument Communication Status" : "Status Komunikasi Instrumen"}
+              </h2>
+              <GasLiveBadge online={plcOnline} compact />
+            </div>
+
+            <div className="p-3 flex-1 flex flex-col justify-center">
+              <div className="overflow-x-auto scrollbar-thin">
+                <table className="w-full min-w-[340px] text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#acd3ff]/80 dark:border-slate-800 text-[10.5px] uppercase text-[#47729f] dark:text-slate-400">
+                      <th className="py-1.5 pr-2 font-extrabold">{isEn ? "Instrument" : "Instrumen"}</th>
+                      <th className="py-1.5 px-2 font-extrabold">Tag</th>
+                      <th className="py-1.5 pl-2 text-right font-extrabold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11px]">
+                    {instrumentRows.map((row) => (
+                      <tr key={row.tag} className="hover:bg-[#f8fbff] dark:hover:bg-slate-800/35">
+                        <td className="py-1.5 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">{row.name}</td>
+                        <td className="py-1.5 px-2 font-mono font-bold text-[#1f6fb5] dark:text-sky-400">{row.tag}</td>
+                        <td className="py-1.5 pl-2 text-right">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold border ${
+                              row.online
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                                : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35"
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                row.online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+                              }`}
+                            />
+                            {row.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT (7 cols): Gas Consumption Trend (Daily / Month) — Matches WaterDistribution Daily Trend! */}
+        <div className="xl:col-span-7 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100 truncate">
+                {isEn ? "Gas Consumption Trend (Daily / Month)" : "Tren Konsumsi Gas (Per Hari / Bulan)"}
+              </h3>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#e8f3ff] dark:bg-sky-950/60 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 whitespace-nowrap">
+                {isEn ? "Daily • 1 Month Range" : "Per Hari • Range 1 Bulan"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="inline-flex rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[10.5px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setTrendMode("summary")}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                    trendMode === "summary"
+                      ? "bg-[#1f6fb5] text-white"
+                      : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  Total & Factory
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrendMode("byAsset")}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                    trendMode === "byAsset"
+                      ? "bg-[#1f6fb5] text-white"
+                      : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {isEn ? "Per Asset" : "Per Aset"}
+                </button>
+              </div>
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (/^\d{4}-\d{2}$/.test(val)) {
+                    setSelectedMonth(val);
+                    setSelectedYear(val.slice(0, 4));
+                  }
+                }}
+                className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-mono font-bold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
               />
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* ── Row 4: Asset Consumption Donut + Instrument Communication Status ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-6 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
-              {isEn ? "Consumption Distribution by Asset (Today)" : "Distribusi Konsumsi per Aset (Hari Ini)"}
-            </h2>
-            {donutData && <GasZoomExpandButton onClick={() => setZoomView("donut")} />}
+              <GasLiveBadge online={hasMonthlyDailyDb} compact />
+              {dailyTrendData && <GasZoomExpandButton onClick={() => setZoomView("trend")} />}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center flex-1">
-            {donutData ? (
-              <div className="relative h-[210px] w-full flex items-center justify-center">
-                <Doughnut data={donutData} options={donutOptions} />
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-2">
-                  <span className="text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
-                    {formatIdNum(totalUseTodayNm3 ?? 0, 1)}
-                  </span>
-                  <span className="text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
-                    Nm³ ({isEn ? "Today" : "Hari Ini"})
-                  </span>
+          <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+            {/* 3 Monthly Summary KPI Pills */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
+                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                  {isEn ? `Total (${selectedMonth})` : `Total Bulan (${selectedMonth})`}
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white">
+                  {selectedMonthTotalNm3 !== null ? `${formatIdNum(selectedMonthTotalNm3, 1)} Nm³` : "—"}
                 </div>
               </div>
-            ) : (
-              <GasNoApiEmptyState
-                compact
-                title={isEn ? "No Asset Consumption Data" : "Belum Ada Data Konsumsi"}
-                description={
-                  isEn
-                    ? "Waiting for live PLC gas flow accumulation."
-                    : "Menunggu akumulasi konsumsi gas dari PLC."
-                }
-              />
-            )}
+              <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
+                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                  {isEn ? "Daily Average" : "Rata-Rata Harian"}
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-extrabold text-[#1f6fb5] dark:text-sky-400">
+                  {dailyAvgNm3 !== null ? `${formatIdNum(dailyAvgNm3, 1)} Nm³/hari` : "—"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
+                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+                  {isEn ? "Days Recorded (DB)" : "Hari Terekam (DB)"}
+                </div>
+                <div className="mt-0.5 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {activeDaysInMonth > 0
+                    ? `${activeDaysInMonth} / ${distSummary?.monthlyDaily?.daysInMonth ?? 30} ${isEn ? "Days" : "Hari"}`
+                    : isEn
+                      ? "No Data"
+                      : "Tidak Ada Data"}
+                </div>
+              </div>
+            </div>
 
-            <div className="space-y-2">
-              {equipmentCards.map((eq) => (
-                <div
-                  key={eq.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-800/40 px-2.5 py-1.5 text-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: eq.color }} />
-                    <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">{eq.shortName}</span>
-                    <span className="text-[9px] font-extrabold text-[#47729f] dark:text-slate-400">{eq.factory}</span>
+            {/* Chart Area stretching cleanly to balance left stacked cards */}
+            <div className="flex-1 min-h-[380px] w-full flex flex-col justify-center">
+              {dailyTrendData ? (
+                <div className="flex-1 min-h-[380px] w-full">
+                  <Line data={dailyTrendData} options={dailyTrendOptions} />
+                </div>
+              ) : (
+                <GasNoApiEmptyState
+                  title={isEn ? `No Data for ${selectedMonth}` : `Tidak Ada Data untuk Bulan ${selectedMonth}`}
+                  description={
+                    isEn
+                      ? "No daily gas telemetry from PLC Boiler 4 / Boiler 5 recorded in PostgreSQL for the selected month."
+                      : "Belum ada rekaman konsumsi gas harian PLC Boiler 4 / Boiler 5 di PostgreSQL untuk bulan yang dipilih."
+                  }
+                />
+              )}
+            </div>
+
+            <div className="text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <span>
+                {isEn
+                  ? "Live DB sources: Boiler 4 (Fact-1) & Boiler 5 (Fact-2)."
+                  : "Sumber data live DB: Boiler 4 (Fact-1) & Boiler 5 (Fact-2)."}
+              </span>
+              <span className="text-rose-600/90 dark:text-rose-400 font-bold">
+                Boiler 3 & Genset CAT: {isEn ? "API Disconnected" : "API Tidak Tersambung"}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Row 4: FULL-WIDTH TOTAL GAS CONSUMPTION (YTD — Monthly per 1 Year Range, Matching WaterDistribution!) ── */}
+      <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100 truncate">
+              {isEn ? `Total Gas Consumption (YTD ${selectedYear})` : `Total Konsumsi Gas (YTD ${selectedYear})`}
+            </h3>
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#e8f3ff] dark:bg-sky-950/60 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 whitespace-nowrap">
+              {isEn ? "Monthly • Yearly Range (YTD)" : "Per Bulan • Range 1 Tahun (YTD)"}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <div className="inline-flex rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[10.5px] font-bold">
+              <button
+                type="button"
+                onClick={() => setYtdChartMode("monthlyBar")}
+                className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
+                  ytdChartMode === "monthlyBar"
+                    ? "bg-[#1f6fb5] text-white"
+                    : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                }`}
+              >
+                {isEn ? "Monthly Bar (Jan–Dec)" : "Bar Bulanan (Jan–Des)"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setYtdChartMode("donut")}
+                className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
+                  ytdChartMode === "donut"
+                    ? "bg-[#1f6fb5] text-white"
+                    : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                }`}
+              >
+                {isEn ? "Asset Donut (YTD)" : "Donut Aset (YTD)"}
+              </button>
+            </div>
+            <select
+              value={selectedYear}
+              onChange={(e) => {
+                const yr = e.target.value;
+                setSelectedYear(yr);
+                if (!selectedMonth.startsWith(yr)) {
+                  setSelectedMonth(`${yr}-${selectedMonth.slice(5, 7)}`);
+                }
+              }}
+              className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-mono font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  YTD {yr}
+                </option>
+              ))}
+            </select>
+            <GasLiveBadge online={hasYtdMonthlyDb} compact />
+            {ytdMonthlyBarData && <GasZoomExpandButton onClick={() => setZoomView("ytd")} />}
+          </div>
+        </div>
+
+        <div className="p-4 space-y-4">
+          {/* 4 Symmetrical YTD Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5">
+              <div className="text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                {isEn ? `Selected Month (${selectedMonth})` : `Konsumsi Bulan (${selectedMonth})`}
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-white">
+                {selectedMonthTotalNm3 !== null ? `${formatIdNum(selectedMonthTotalNm3, 1)} Nm³` : "—"}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-indigo-300/70 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 px-3.5 py-2.5">
+              <div className="text-[10.5px] font-bold text-indigo-700 dark:text-indigo-400">
+                Total YTD ({selectedYear})
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-indigo-900 dark:text-indigo-200">
+                {ytdTotalNm3 !== null ? `${formatIdNum(ytdTotalNm3, 1)} Nm³` : "—"}
+              </div>
+              {ytdTotalNm3 !== null && (
+                <div className="text-[10px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                  {formatIdNum(ytdTotalNm3 * NM3_TO_MMBTU, 1)} MMBTU
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5">
+              <div className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400">
+                Factory 1 YTD (B3, B4, CAT)
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-emerald-800 dark:text-emerald-200">
+                {ytdFact1Nm3 !== null ? `${formatIdNum(ytdFact1Nm3, 1)} Nm³` : "—"}
+              </div>
+              <div className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-400/80">
+                Boiler 4 Live • B3/CAT No API
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-3.5 py-2.5">
+              <div className="text-[10.5px] font-bold text-amber-700 dark:text-amber-400">
+                Factory 2 YTD (Boiler 5)
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-amber-900 dark:text-amber-200">
+                {ytdFact2Nm3 !== null ? `${formatIdNum(ytdFact2Nm3, 1)} Nm³` : "—"}
+              </div>
+              <div className="text-[10px] font-semibold text-amber-700/80 dark:text-amber-400/80">
+                Boiler 5 (18 ton) • Live DB
+              </div>
+            </div>
+          </div>
+
+          {/* Balanced 6 / 6 Split: Left Chart (Monthly Bar or YTD Donut) + Right Factory 1 & Factory 2 YTD Breakdown */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center">
+              {ytdChartMode === "monthlyBar" ? (
+                ytdMonthlyBarData ? (
+                  <div className="h-[290px] w-full">
+                    <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
                   </div>
-                  <div className="text-right font-mono shrink-0">
-                    {eq.todayNm3 !== null ? (
-                      <>
-                        <span className="font-extrabold text-[#002b5c] dark:text-white">
-                          {formatIdNum(eq.todayNm3, 1)} Nm³
-                        </span>
-                        <span className="ml-1.5 text-[10.5px] font-bold text-[#1f6fb5] dark:text-sky-400">
-                          ({formatIdNum(eq.sharePct ?? 0, 1)}%)
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-[10px] font-sans font-extrabold text-rose-600 dark:text-rose-400">
+                ) : (
+                  <GasNoApiEmptyState
+                    title={isEn ? `No Monthly YTD Data (${selectedYear})` : `Tidak Ada Data Bulanan YTD (${selectedYear})`}
+                    description={
+                      isEn
+                        ? "No monthly Boiler 4 / Boiler 5 telemetry recorded in PostgreSQL for this year."
+                        : "Belum ada total gas bulanan Boiler 4 / Boiler 5 yang terekam di PostgreSQL untuk tahun ini."
+                    }
+                  />
+                )
+              ) : ytdDonutData ? (
+                <div className="relative h-[290px] max-w-[300px] mx-auto w-full flex items-center justify-center">
+                  <Doughnut data={ytdDonutData} options={ytdDonutOptions} />
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-3">
+                    <div className="text-lg font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
+                      {formatIdNum(ytdTotalNm3 ?? 0, 1)}
+                    </div>
+                    <div className="text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                      Nm³ (YTD {selectedYear})
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <GasNoApiEmptyState
+                  title={isEn ? `No YTD Asset Data (${selectedYear})` : `Tidak Ada Data Aset YTD (${selectedYear})`}
+                  description={
+                    isEn
+                      ? "Waiting for Boiler 4 / Boiler 5 gas volume accumulation for the selected year."
+                      : "Menunggu akumulasi konsumsi gas Boiler 4 / Boiler 5 untuk tahun yang dipilih."
+                  }
+                />
+              )}
+            </div>
+
+            {/* Right 6 Cols: Symmetrical Factory 1 & Factory 2 YTD Asset Breakdown */}
+            <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Factory 1 YTD Breakdown (Boiler 3, Boiler 4, Genset CAT) */}
+              <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-emerald-200/70 dark:border-emerald-900/60">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      Factory 1 — YTD (3 Unit)
+                    </span>
+                    <span className="text-[10px] font-mono font-extrabold text-emerald-700 dark:text-emerald-300">
+                      {sharePctYtd(ytdFact1Nm3) !== null ? `${formatIdNum(sharePctYtd(ytdFact1Nm3)!, 1)}%` : "—"}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-xs bg-sky-500 shrink-0" />
+                        <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">Boiler 3 (6 ton)</span>
+                      </div>
+                      <span className="text-[10px] font-extrabold text-rose-600 dark:text-rose-400 whitespace-nowrap">
                         — (No API)
                       </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                    </div>
 
-              <div className="pt-2 mt-1 border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-2 gap-2 text-[10.5px]">
-                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1.5">
-                  <div className="font-bold text-emerald-700 dark:text-emerald-300">Fact-1 (B3, B4, CAT)</div>
-                  <div className="font-mono font-extrabold text-[#002b5c] dark:text-white">
-                    {fact1TodayNm3 !== null ? `${formatIdNum(fact1TodayNm3, 1)} Nm³` : "—"}
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 dark:bg-slate-900/75 border border-emerald-300/70 dark:border-emerald-800/60 px-2.5 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500 shrink-0" />
+                        <span className="font-bold text-[#002b5c] dark:text-slate-100 truncate">Boiler 4 (6 ton)</span>
+                      </div>
+                      <div className="font-mono font-extrabold text-[#002b5c] dark:text-white whitespace-nowrap">
+                        {ytdBoiler4Nm3 !== null ? `${formatIdNum(ytdBoiler4Nm3, 1)} Nm³` : "—"}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-xs bg-teal-500 shrink-0" />
+                        <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">Genset CAT 1350</span>
+                      </div>
+                      <span className="text-[10px] font-extrabold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                        — (No API)
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <div className="rounded-lg bg-sky-500/10 border border-sky-500/25 px-2.5 py-1.5">
-                  <div className="font-bold text-[#1f6fb5] dark:text-sky-300">Fact-2 (Boiler 5)</div>
-                  <div className="font-mono font-extrabold text-[#002b5c] dark:text-white">
-                    {fact2TodayNm3 !== null ? `${formatIdNum(fact2TodayNm3, 1)} Nm³` : "—"}
+
+                <div className="mt-3 pt-2.5 border-t border-emerald-200/70 dark:border-emerald-900/60 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-emerald-800 dark:text-emerald-300">Total Fact-1 YTD</span>
+                  <span className="font-mono font-extrabold text-emerald-900 dark:text-emerald-200">
+                    {ytdFact1Nm3 !== null ? `${formatIdNum(ytdFact1Nm3, 1)} Nm³` : "—"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Factory 2 YTD Breakdown (Boiler 5 ONLY) */}
+              <div className="rounded-xl border border-amber-300/70 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 p-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-amber-200/70 dark:border-amber-900/60">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                      Factory 2 — YTD (1 Unit)
+                    </span>
+                    <span className="text-[10px] font-mono font-extrabold text-amber-700 dark:text-amber-300">
+                      {sharePctYtd(ytdFact2Nm3) !== null ? `${formatIdNum(sharePctYtd(ytdFact2Nm3)!, 1)}%` : "—"}
+                    </span>
                   </div>
+
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 dark:bg-slate-900/75 border border-amber-300/70 dark:border-amber-800/60 px-2.5 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 shrink-0" />
+                        <span className="font-bold text-[#002b5c] dark:text-slate-100 truncate">Boiler 5 (18 ton)</span>
+                      </div>
+                      <div className="font-mono font-extrabold text-[#002b5c] dark:text-white whitespace-nowrap">
+                        {ytdBoiler5Nm3 !== null ? `${formatIdNum(ytdBoiler5Nm3, 1)} Nm³` : "—"}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                        {isEn ? "Energy Equiv." : "Ekuivalen Energi"}
+                      </span>
+                      <span className="font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
+                        {ytdBoiler5Nm3 !== null ? `${formatIdNum(ytdBoiler5Nm3 * NM3_TO_MMBTU, 1)} MMBTU` : "—"}
+                      </span>
+                    </div>
+
+                    <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#47729f] dark:text-slate-400">
+                        {isEn ? "Telemetry Source" : "Sumber Data"}
+                      </span>
+                      <span className="text-[10.5px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                        PLC Boiler 5 (Live DB)
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3 pt-2.5 border-t border-amber-200/70 dark:border-amber-900/60 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-amber-800 dark:text-amber-300">Total Fact-2 YTD</span>
+                  <span className="font-mono font-extrabold text-amber-900 dark:text-amber-200">
+                    {ytdFact2Nm3 !== null ? `${formatIdNum(ytdFact2Nm3, 1)} Nm³` : "—"}
+                  </span>
                 </div>
               </div>
             </div>
           </div>
-        </section>
-
-        {/* Status Komunikasi Instrumen */}
-        <section className="lg:col-span-6 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-white">
-              {isEn ? "Instrument Communication Status" : "Status Komunikasi Instrumen"}
-            </h2>
-            <GasLiveBadge online={plcOnline} compact />
-          </div>
-
-          <div className="overflow-x-auto scrollbar-thin flex-1">
-            <table className="w-full min-w-[360px] text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-[#acd3ff]/80 dark:border-slate-800 text-[10.5px] uppercase text-[#47729f] dark:text-slate-400">
-                  <th className="py-2 pr-2 font-extrabold">{isEn ? "Instrument" : "Instrumen"}</th>
-                  <th className="py-2 px-2 font-extrabold">Tag</th>
-                  <th className="py-2 pl-2 text-right font-extrabold">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11.5px]">
-                {instrumentRows.map((row) => (
-                  <tr key={row.tag} className="hover:bg-[#f8fbff] dark:hover:bg-slate-800/35">
-                    <td className="py-2 pr-2 font-semibold text-[#002b5c] dark:text-slate-200">{row.name}</td>
-                    <td className="py-2 px-2 font-mono font-bold text-[#1f6fb5] dark:text-sky-400">{row.tag}</td>
-                    <td className="py-2 pl-2 text-right">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                          row.online
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
-                            : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/35"
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            row.online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
-                          }`}
-                        />
-                        {row.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
+        </div>
+      </section>
 
       {/* ── Row 5: Bottom Operational Status Strip ── */}
       <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3 text-[11.5px]">
@@ -1456,7 +1849,7 @@ export default function GasDistribution() {
         open={zoomView === "diagram"}
         onClose={() => setZoomView(null)}
         title={isEn ? "Industrial Gas Distribution P&ID (Realtime)" : "Diagram Distribusi Gas Industri (P&ID Realtime)"}
-        subtitle="PGN Meter → Filter & PT-101 Header → Valves XV-201~204 → Fact-1 & Fact-2 Units"
+        subtitle="PGN Supply → Filter & PT-101 Header → Valves XV-201~204 → Fact-1 & Fact-2 Units"
         isLive={plcOnline}
         headerExtra={
           <div className="flex items-center gap-1 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5">
@@ -1483,65 +1876,58 @@ export default function GasDistribution() {
       <GasZoomModal
         open={zoomView === "trend"}
         onClose={() => setZoomView(null)}
-        title={isEn ? "Gas Consumption Trend (Last 24 Hours)" : "Tren Konsumsi Gas (24 Jam Terakhir)"}
-        subtitle="Real hourly PLC flow (Boiler 4 & Boiler 5) & Cumulative Volume (Nm³)"
-        isLive={plcOnline}
+        title={
+          isEn
+            ? `Daily Gas Consumption Trend (${selectedMonth})`
+            : `Tren Konsumsi Gas Per Hari (${selectedMonth})`
+        }
+        subtitle={
+          isEn
+            ? "Real daily gas volume (Nm³/day) across all calendar days from PostgreSQL"
+            : "Volume gas harian real (Nm³/hari) per tanggal dalam 1 bulan dari PostgreSQL"
+        }
+        isLive={hasMonthlyDailyDb}
       >
-        {trendMixedData && (
-          <div className="h-[460px] w-full">
-            <Chart type="bar" data={trendMixedData} options={trendMixedOptions} />
+        {dailyTrendData && (
+          <div className="h-[62vh] min-h-[380px] w-full">
+            <Line data={dailyTrendData} options={dailyTrendOptions} />
           </div>
         )}
       </GasZoomModal>
 
       <GasZoomModal
-        open={zoomView === "donut"}
+        open={zoomView === "ytd"}
         onClose={() => setZoomView(null)}
-        title={isEn ? "Consumption Distribution by Asset (Today)" : "Distribusi Konsumsi per Aset (Hari Ini)"}
-        subtitle="Fact-1 (Boiler 3, Boiler 4, Genset CAT 1350 kVA) & Fact-2 (Boiler 5)"
-        isLive={plcOnline}
+        title={isEn ? `Total Gas Consumption (YTD ${selectedYear})` : `Total Konsumsi Gas (YTD ${selectedYear})`}
+        subtitle={
+          isEn
+            ? "Monthly accumulation (Jan–Dec) & YTD proportion by asset (Fact-1 & Fact-2)"
+            : "Akumulasi bulanan (Jan–Des) & proporsi YTD per aset (Fact-1 & Fact-2)"
+        }
+        isLive={hasYtdMonthlyDb}
       >
-        {donutData && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center py-2">
-            <div className="relative h-[360px] w-full flex items-center justify-center">
-              <Doughnut data={donutData} options={donutOptions} />
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center">
-                <span className="text-2xl font-extrabold font-mono text-[#002b5c] dark:text-white">
-                  {formatIdNum(totalUseTodayNm3 ?? 0, 1)}
-                </span>
-                <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
-                  Nm³ ({isEn ? "Today" : "Hari Ini"})
-                </span>
-              </div>
-            </div>
-            <div className="space-y-3">
-              {equipmentCards.map((eq) => (
-                <div
-                  key={eq.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-[#acd3ff]/70 dark:border-slate-700 bg-[#f8fbff] dark:bg-slate-800/50 px-4 py-3"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-3.5 h-3.5 rounded-sm" style={{ backgroundColor: eq.color }} />
-                    <div>
-                      <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">{eq.name}</div>
-                      <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
-                        {eq.factory} · {eq.isLive ? "LIVE PLC" : "API Tidak Tersambung"}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-right font-mono">
-                    <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">
-                      {eq.todayNm3 !== null ? `${formatIdNum(eq.todayNm3, 1)} Nm³` : "—"}
-                    </div>
-                    <div className="text-xs font-bold text-[#1f6fb5] dark:text-sky-400">
-                      {eq.sharePct !== null ? `${formatIdNum(eq.sharePct, 1)} %` : "No API"}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center py-2">
+          <div className="lg:col-span-7 h-[380px]">
+            {ytdMonthlyBarData && <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />}
           </div>
-        )}
+          <div className="lg:col-span-5 relative h-[320px] flex items-center justify-center">
+            {ytdDonutData ? (
+              <>
+                <Doughnut data={ytdDonutData} options={ytdDonutOptions} />
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center">
+                  <span className="text-2xl font-extrabold font-mono text-[#002b5c] dark:text-white">
+                    {formatIdNum(ytdTotalNm3 ?? 0, 1)}
+                  </span>
+                  <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">
+                    Nm³ (YTD {selectedYear})
+                  </span>
+                </div>
+              </>
+            ) : (
+              <GasNoApiEmptyState compact />
+            )}
+          </div>
+        </div>
       </GasZoomModal>
     </div>
   );

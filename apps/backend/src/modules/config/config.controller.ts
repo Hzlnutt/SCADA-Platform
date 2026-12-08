@@ -1965,6 +1965,288 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * GET /api/v1/config/boiler/distribution-summary?month=YYYY-MM&year=YYYY
+ * Computes real daily-per-month and monthly-YTD gas consumption (Nm³) for
+ * Factory 1 (Boiler 4 live; Boiler 3 & Genset CAT not wired yet) and
+ * Factory 2 (Boiler 5 live) from PostgreSQL boiler5_telemetry + boiler5_telemetry_minute.
+ */
+export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: Response) => {
+  try {
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const todayIso = `${nowWib.getUTCFullYear()}-${pad(nowWib.getUTCMonth() + 1)}-${pad(nowWib.getUTCDate())}`;
+    const currentMonthIso = todayIso.slice(0, 7);
+    const currentYearStr = todayIso.slice(0, 4);
+
+    const rawMonth = typeof req.query.month === "string" ? req.query.month.trim() : "";
+    const rawYear = typeof req.query.year === "string" ? req.query.year.trim() : "";
+    const targetMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : currentMonthIso;
+    const targetYear = /^\d{4}$/.test(rawYear) ? rawYear : targetMonth.slice(0, 4) || currentYearStr;
+
+    const [tmY, tmM] = targetMonth.split("-").map(Number);
+    const daysInMonth = new Date(Date.UTC(tmY, tmM, 0)).getUTCDate();
+
+    // Determine query time window spanning targetYear, targetMonth, and today (+ 1-day lookback for first delta)
+    const minYearNum = Math.min(Number(targetYear), tmY, nowWib.getUTCFullYear());
+    const maxYearNum = Math.max(Number(targetYear), tmY, nowWib.getUTCFullYear());
+    const queryStartStr = `${minYearNum - 1}-12-30 00:00:00`;
+    const queryEndStr = `${maxYearNum}-12-31 23:59:59`;
+
+    const pool = getPostgresPool();
+    const dbRes = await pool.query(
+      `
+        SELECT
+          date_trunc('hour', t_stamp) AS bucket_ts,
+          MAX(flowmeter_gas) AS flowmeter_gas,
+          MAX(flowmeter_gas_4) AS flowmeter_gas_4,
+          AVG(pressure_gas_5) AS pressure_gas_5,
+          AVG(temp_gas_5) AS temp_gas_5,
+          AVG(gas_correction_factor) AS gas_correction_factor,
+          BOOL_AND(COALESCE(burner_trouble, false)) AS burner_trouble
+        FROM (
+          SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5, gas_correction_factor, burner_trouble
+          FROM boiler5_telemetry
+          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+          UNION ALL
+          SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5, gas_correction_factor, burner_trouble
+          FROM boiler5_telemetry_minute
+          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+        ) combined
+        GROUP BY 1
+        ORDER BY 1 ASC
+      `,
+      [queryStartStr, queryEndStr]
+    );
+
+    const toFiniteNum = (v: any): number | null =>
+      v !== null && v !== undefined && v !== "" && !isNaN(Number(v)) ? Number(v) : null;
+
+    interface HourRow {
+      ts: number;
+      wibDate: string;
+      wibMonth: string;
+      flow5: number | null;
+      flow4: number | null;
+      pGas: number | null;
+      tGas: number | null;
+      factor: number | null;
+      burnerTrouble: boolean;
+    }
+
+    const rows: HourRow[] = [];
+    for (const r of dbRes.rows) {
+      const ts = new Date(r.bucket_ts).getTime();
+      if (isNaN(ts)) continue;
+      const w = new Date(ts + 7 * 60 * 60 * 1000);
+      const wibDate = `${w.getUTCFullYear()}-${pad(w.getUTCMonth() + 1)}-${pad(w.getUTCDate())}`;
+      rows.push({
+        ts,
+        wibDate,
+        wibMonth: wibDate.slice(0, 7),
+        flow5: toFiniteNum(r.flowmeter_gas),
+        flow4: toFiniteNum(r.flowmeter_gas_4),
+        pGas: toFiniteNum(r.pressure_gas_5),
+        tGas: toFiniteNum(r.temp_gas_5),
+        factor: toFiniteNum(r.gas_correction_factor),
+        burnerTrouble: Boolean(r.burner_trouble)
+      });
+    }
+
+    const dailyAgg = new Map<string, { b4: number; b5: number; cnt: number }>();
+    const monthlyAgg = new Map<string, { b4: number; b5: number; cnt: number }>();
+
+    const touchAgg = (map: Map<string, { b4: number; b5: number; cnt: number }>, key: string) => {
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { b4: 0, b5: 0, cnt: 0 };
+        map.set(key, entry);
+      }
+      return entry;
+    };
+
+    for (let i = 0; i < rows.length; i++) {
+      const curr = rows[i];
+      const dEntry = touchAgg(dailyAgg, curr.wibDate);
+      const mEntry = touchAgg(monthlyAgg, curr.wibMonth);
+      dEntry.cnt += 1;
+      mEntry.cnt += 1;
+
+      if (i === 0) continue;
+      const prev = rows[i - 1];
+      const dtHours = (curr.ts - prev.ts) / 3600000;
+      if (dtHours <= 0 || dtHours > 6) continue;
+
+      const factor =
+        curr.factor !== null && curr.factor > 0
+          ? curr.factor
+          : computeGasCorrectionFactor(curr.pGas, curr.tGas);
+
+      let b5Vol = 0;
+      if (!curr.burnerTrouble && curr.flow5 !== null && prev.flow5 !== null && curr.flow5 > prev.flow5) {
+        const calc5 = (curr.flow5 - prev.flow5) * factor;
+        if (calc5 <= 5000 * dtHours) b5Vol = calc5;
+      }
+
+      let b4Vol = 0;
+      if (curr.flow4 !== null && prev.flow4 !== null && curr.flow4 > prev.flow4) {
+        const calc4 = (curr.flow4 - prev.flow4) * factor;
+        if (calc4 <= 5000 * dtHours) b4Vol = calc4;
+      }
+
+      dEntry.b4 += b4Vol;
+      dEntry.b5 += b5Vol;
+      mEntry.b4 += b4Vol;
+      mEntry.b5 += b5Vol;
+    }
+
+    const r1 = (v: number) => Number(Math.max(0, v).toFixed(1));
+
+    // 1. Today & Current Month real totals
+    const todayRec = dailyAgg.get(todayIso);
+    const todayB4 = r1(todayRec?.b4 ?? 0);
+    const todayB5 = r1(todayRec?.b5 ?? 0);
+    const todaySummary = {
+      date: todayIso,
+      boiler4Nm3: todayB4,
+      boiler5Nm3: todayB5,
+      fact1Nm3: todayB4,
+      fact2Nm3: todayB5,
+      totalNm3: r1(todayB4 + todayB5),
+      hasData: Boolean(todayRec && todayRec.cnt > 0)
+    };
+
+    const curMonthRec = monthlyAgg.get(currentMonthIso);
+    const curMonthB4 = r1(curMonthRec?.b4 ?? 0);
+    const curMonthB5 = r1(curMonthRec?.b5 ?? 0);
+    const thisMonthSummary = {
+      month: currentMonthIso,
+      boiler4Nm3: curMonthB4,
+      boiler5Nm3: curMonthB5,
+      fact1Nm3: curMonthB4,
+      fact2Nm3: curMonthB5,
+      totalNm3: r1(curMonthB4 + curMonthB5),
+      hasData: Boolean(curMonthRec && curMonthRec.cnt > 0)
+    };
+
+    // 2. Daily trend across targetMonth (01..daysInMonth)
+    const days: {
+      date: string;
+      dayLabel: string;
+      boiler4Nm3: number;
+      boiler5Nm3: number;
+      fact1Nm3: number;
+      fact2Nm3: number;
+      totalNm3: number;
+      hasData: boolean;
+    }[] = [];
+    let totalMonthNm3 = 0;
+    let fact1MonthNm3 = 0;
+    let fact2MonthNm3 = 0;
+    let activeDays = 0;
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dd = pad(d);
+      const dateStr = `${targetMonth}-${dd}`;
+      const rec = dailyAgg.get(dateStr);
+      const has = Boolean(rec && rec.cnt > 0);
+      const b4 = has ? r1(rec!.b4) : 0;
+      const b5 = has ? r1(rec!.b5) : 0;
+      const tot = r1(b4 + b5);
+      if (has) {
+        activeDays += 1;
+        fact1MonthNm3 += b4;
+        fact2MonthNm3 += b5;
+        totalMonthNm3 += tot;
+      }
+      days.push({
+        date: dateStr,
+        dayLabel: dd,
+        boiler4Nm3: b4,
+        boiler5Nm3: b5,
+        fact1Nm3: b4,
+        fact2Nm3: b5,
+        totalNm3: tot,
+        hasData: has
+      });
+    }
+
+    // 3. Monthly YTD totals across targetYear (01..12)
+    const months: {
+      month: string;
+      monthIndex: number;
+      boiler4Nm3: number;
+      boiler5Nm3: number;
+      fact1Nm3: number;
+      fact2Nm3: number;
+      totalNm3: number;
+      hasData: boolean;
+    }[] = [];
+    let totalYtdNm3 = 0;
+    let boiler4YtdNm3 = 0;
+    let boiler5YtdNm3 = 0;
+    let hasYtdData = false;
+
+    for (let m = 1; m <= 12; m++) {
+      const mKey = `${targetYear}-${pad(m)}`;
+      const rec = monthlyAgg.get(mKey);
+      const has = Boolean(rec && rec.cnt > 0);
+      const b4 = has ? r1(rec!.b4) : 0;
+      const b5 = has ? r1(rec!.b5) : 0;
+      const tot = r1(b4 + b5);
+      if (has) {
+        hasYtdData = true;
+        boiler4YtdNm3 += b4;
+        boiler5YtdNm3 += b5;
+        totalYtdNm3 += tot;
+      }
+      months.push({
+        month: mKey,
+        monthIndex: m - 1,
+        boiler4Nm3: b4,
+        boiler5Nm3: b5,
+        fact1Nm3: b4,
+        fact2Nm3: b5,
+        totalNm3: tot,
+        hasData: has
+      });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      success: true,
+      data: {
+        today: todaySummary,
+        thisMonth: thisMonthSummary,
+        monthlyDaily: {
+          month: targetMonth,
+          daysInMonth,
+          activeDays,
+          totalMonthNm3: r1(totalMonthNm3),
+          fact1MonthNm3: r1(fact1MonthNm3),
+          fact2MonthNm3: r1(fact2MonthNm3),
+          hasData: activeDays > 0,
+          days
+        },
+        ytdMonthly: {
+          year: targetYear,
+          totalYtdNm3: r1(totalYtdNm3),
+          fact1YtdNm3: r1(boiler4YtdNm3),
+          fact2YtdNm3: r1(boiler5YtdNm3),
+          boiler4YtdNm3: r1(boiler4YtdNm3),
+          boiler5YtdNm3: r1(boiler5YtdNm3),
+          selectedMonthTotalNm3: r1(totalMonthNm3),
+          hasData: hasYtdData,
+          months
+        }
+      }
+    });
+  } catch (err) {
+    console.error("[getBoilerGasDistributionSummaryHandler] Error:", err);
+    res.status(500).json({ success: false, message: "Failed to load gas distribution summary" });
+  }
+};
+
 
 // ═══════════════════════════════════════════════
 // ELECTRICITY CONFIG & POWER METERS MANAGEMENT

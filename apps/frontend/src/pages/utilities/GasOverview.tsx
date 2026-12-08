@@ -620,36 +620,29 @@ export default function GasOverview() {
                 : undefined
             }
           >
-            {/* 5-Column Grid: PGN Meter -> Arrow -> Gas Header -> 4-Branch Manifold -> 4 Units */}
+            {/* 5-Column Grid: PGN Supply -> Arrow -> Gas Header -> 4-Branch Manifold -> 4 Units */}
             <div className="grid grid-cols-[206px_40px_156px_48px_278px] items-center">
-              {/* NODE 1 (FIRST CARD): PGN Meter (Nm³/h, MMBTU/h, Totalizer) */}
+              {/* NODE 1 (FIRST CARD): PGN Supply (Previous PGN Supply yellow valve icon + 3 values: Nm³/h, MMBTU/h, Totalizer) */}
               <div className="flex flex-col items-center text-center">
-                <div className="w-28 h-20 flex items-center justify-center">
-                  <svg className="w-28 h-20 drop-shadow-xs" viewBox="0 0 112 80" fill="none">
-                    <rect x="4" y="40" width="16" height="10" rx="2" fill="#eab308" />
-                    <rect x="92" y="40" width="16" height="10" rx="2" fill="#eab308" />
-                    <rect x="18" y="14" width="76" height="54" rx="8" fill="#cbd5e1" stroke="#64748b" strokeWidth="1.4" />
-                    <rect x="24" y="20" width="64" height="42" rx="5" fill="#f1f5f9" stroke="#94a3b8" strokeWidth="1.2" />
-                    <rect x="31" y="26" width="50" height="16" rx="2.5" fill="#0f172a" stroke="#0ea5e9" strokeWidth="1.2" />
-                    <text
-                      x="56"
-                      y="37"
-                      textAnchor="middle"
-                      fill={liveTotalFlowNm3h !== null ? "#4ade80" : "#fb7185"}
-                      fontSize="8.5"
-                      fontWeight="800"
-                      fontFamily="ui-monospace, monospace"
-                    >
-                      {liveTotalFlowNm3h !== null ? formatIdNum(liveTotalFlowNm3h, 1) : "NO API"}
-                    </text>
-                    <circle cx="40" cy="51" r="4" fill="#334155" />
-                    <circle cx="56" cy="51" r="4" fill="#0ea5e9" />
-                    <circle cx="72" cy="51" r="4" fill="#334155" />
+                <div className="w-24 h-20 flex items-center justify-center">
+                  <svg className="w-24 h-20 drop-shadow-xs" viewBox="0 0 96 80" fill="none">
+                    <rect x="6" y="42" width="84" height="10" rx="3" fill="#eab308" stroke="#ca8a04" strokeWidth="1.2" />
+                    <rect x="10" y="36" width="6" height="22" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
+                    <rect x="80" y="36" width="6" height="22" rx="1.5" fill="#ca8a04" stroke="#a16207" strokeWidth="1" />
+                    <rect x="34" y="28" width="28" height="28" rx="6" fill="#facc15" stroke="#ca8a04" strokeWidth="1.4" />
+                    <rect x="44" y="14" width="8" height="16" rx="2" fill="#eab308" />
+                    <rect x="31" y="10" width="34" height="5" rx="2.5" fill="#fde047" stroke="#a16207" strokeWidth="1" />
+                    <circle cx="67" cy="24" r="7" fill="#0f172a" stroke="#eab308" strokeWidth="2" />
+                    <path d="M67 24l3.5-3" stroke="#38bdf8" strokeWidth="1.6" strokeLinecap="round" />
+                    <rect x="65.5" y="31" width="3" height="11" fill="#eab308" />
+                    <rect x="24" y="52" width="5" height="14" rx="1" fill="#a16207" />
+                    <rect x="67" y="52" width="5" height="14" rx="1" fill="#a16207" />
+                    <rect x="18" y="64" width="60" height="4" rx="2" fill="#92400e" />
                   </svg>
                 </div>
                 <div className="mt-1.5 w-full rounded-xl border border-amber-400/70 dark:border-amber-600/60 bg-white/95 dark:bg-slate-900/95 px-3 py-2.5 shadow-sm space-y-1">
                   <div className="flex items-center justify-center gap-1.5">
-                    <span className="text-xs font-extrabold text-[#002b5c] dark:text-white">PGN Meter</span>
+                    <span className="text-xs font-extrabold text-[#002b5c] dark:text-white">PGN Supply</span>
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
                         plcOnline ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
@@ -1489,7 +1482,7 @@ export default function GasOverview() {
         }
         subtitle={
           zoomView === "diagram"
-            ? "PGN Meter (Nm³/h, MMBTU/h, Totalizer) → Gas Header → Boiler 3, Boiler 4, Genset CAT (Fact-1) & Boiler 5 (Fact-2)"
+            ? "PGN Supply (Nm³/h, MMBTU/h, Totalizer) → Gas Header → Boiler 3, Boiler 4, Genset CAT (Fact-1) & Boiler 5 (Fact-2)"
             : isEn
               ? "Real hourly PLC data (Boiler 4 & Boiler 5)"
               : "Data historis per jam real dari PLC (Boiler 4 & Boiler 5)"
