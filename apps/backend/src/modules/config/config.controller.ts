@@ -12,7 +12,22 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { getSocketServer } from "../../services/socket.manager";
 import { recordAudit, getClientIp } from "../../services/audit.service";
-import { refreshDynamicCustomPmSources, getWorkingBaseUrl, latestRawApiData, computeGasCorrectionFactor, getLatestBoiler5Live } from "../../core/scheduler";
+import {
+  refreshDynamicCustomPmSources,
+  getWorkingBaseUrl,
+  latestRawApiData,
+  getLatestBoiler5Live
+} from "../../core/scheduler";
+import {
+  computeGasCorrectionFactor,
+  computeGasKFactor,
+  computeGasMmbtuPerVb,
+  GAS_PB_BAR,
+  GAS_TB_C,
+  GAS_K_COEFF,
+  GAS_M3_TO_SCF,
+  DEFAULT_GAS_GHV
+} from "../../utils/gasFormula";
 
 // Zod schemas for validation
 const machinePayloadSchema = z.object({
@@ -279,9 +294,23 @@ const waterTierSchema = z.object({
   rate: z.number()
 });
 
+const ghvHistoryItemSchema = z.object({
+  month: z.string(),
+  ghvBtuScf: z.number().positive(),
+  updatedAt: z.string(),
+  updatedBy: z.string().optional(),
+  note: z.string().optional()
+});
+
 const gasConfigSchema = z.object({
   pricePerSm3: z.number().nonnegative(),
-  usdPerMmbtu: z.number().nonnegative()
+  usdPerMmbtu: z.number().nonnegative(),
+  ghvBtuScf: z.number().positive().optional(),
+  ghvMonth: z.string().optional(),
+  ghvUpdatedAt: z.string().optional(),
+  ghvUpdatedBy: z.string().optional(),
+  ghvNote: z.string().optional(),
+  ghvHistory: z.array(ghvHistoryItemSchema).optional()
 });
 
 const gasCategorySchema = z.object({
@@ -331,7 +360,19 @@ export const defaultElectricityTariffs = [
 
 export const defaultGasConfig = {
   pricePerSm3: 11000,
-  usdPerMmbtu: 9.5
+  usdPerMmbtu: 9.5,
+  ghvBtuScf: DEFAULT_GAS_GHV, // 1030.9822 BTU/SCF (PT. Pertagas Niaga)
+  ghvMonth: "",
+  ghvUpdatedAt: "",
+  ghvUpdatedBy: "System Default (PT. Pertagas Niaga)",
+  ghvNote: "Nilai default sertifikat PT. Pertagas Niaga / PT. Pertamina Gas",
+  ghvHistory: [] as {
+    month: string;
+    ghvBtuScf: number;
+    updatedAt: string;
+    updatedBy?: string;
+    note?: string;
+  }[]
 };
 
 export const defaultGasCategories = [
@@ -355,7 +396,7 @@ export const getUtilityConfigHandler = async (req: Request, res: Response, next:
           electricityTariffs: config.electricityTariffs || [
             { validFrom: "2026-01", wbpRate: config.wbpRate || 1553.67, lwbpRate: config.lwbpRate || 1035.78 }
           ],
-          gasConfig: config.gasConfig || defaultGasConfig,
+          gasConfig: { ...defaultGasConfig, ...(config.gasConfig || {}) },
           gasCategories: config.gasCategories || defaultGasCategories
         }
       });
@@ -391,7 +432,7 @@ export const updateUtilityConfigHandler = async (req: Request, res: Response, ne
     const oldElectricityTariffs = beforeDoc?.electricityTariffs || [
       { validFrom: "2026-01", wbpRate: oldWbpRate, lwbpRate: oldLwbpRate }
     ];
-    const oldGasConfig = beforeDoc?.gasConfig || defaultGasConfig;
+    const oldGasConfig = { ...defaultGasConfig, ...(beforeDoc?.gasConfig || {}) };
     const oldGasCategories = beforeDoc?.gasCategories || defaultGasCategories;
 
     // Determine latest rates for top-level backward compatibility
@@ -405,13 +446,24 @@ export const updateUtilityConfigHandler = async (req: Request, res: Response, ne
       lwbpRate = sorted[0].lwbpRate;
     }
 
+    const mergedGasConfig = parsed.gasConfig
+      ? {
+          ...oldGasConfig,
+          ...parsed.gasConfig,
+          ghvBtuScf:
+            typeof parsed.gasConfig.ghvBtuScf === "number" && parsed.gasConfig.ghvBtuScf > 0
+              ? parsed.gasConfig.ghvBtuScf
+              : oldGasConfig.ghvBtuScf
+        }
+      : oldGasConfig;
+
     const doc = {
       wbpRate,
       lwbpRate,
       pvRate,
       waterConfig: parsed.waterConfig || oldWaterConfig,
       electricityTariffs: tariffs.length > 0 ? tariffs : oldElectricityTariffs,
-      gasConfig: parsed.gasConfig || oldGasConfig,
+      gasConfig: mergedGasConfig,
       gasCategories: parsed.gasCategories || oldGasCategories
     };
 
@@ -443,6 +495,158 @@ export const updateUtilityConfigHandler = async (req: Request, res: Response, ne
     });
 
     res.json({ data: doc });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ── Dedicated Gas Formula & Monthly GHV Config Endpoints (ONLY GHV is editable; PB/TB/K/35.3147 are FIXED) ──
+const updateGasGhvSchema = z.object({
+  ghvBtuScf: z
+    .number()
+    .min(500, "GHV minimal 500 BTU/SCF")
+    .max(2000, "GHV maksimal 2000 BTU/SCF"),
+  ghvMonth: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, "Format bulan harus YYYY-MM")
+    .optional(),
+  note: z.string().max(240).optional()
+});
+
+const getWibCurrentMonth = () => {
+  const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const y = nowWib.getUTCFullYear();
+  const m = String(nowWib.getUTCMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
+};
+
+const buildGasFormulaPayload = (storedGasConfig: any) => {
+  const merged = { ...defaultGasConfig, ...(storedGasConfig || {}) };
+  const ghvBtuScf =
+    typeof merged.ghvBtuScf === "number" && Number.isFinite(merged.ghvBtuScf) && merged.ghvBtuScf > 0
+      ? Number(merged.ghvBtuScf.toFixed(4))
+      : DEFAULT_GAS_GHV;
+  const live = getLatestBoiler5Live();
+  const liveP = live && live.online ? live.pressureGas : null;
+  const liveT = live && live.online ? live.tempGas : null;
+  const liveK = liveP !== null ? computeGasKFactor(liveP) : null;
+  const liveFactor = liveP !== null ? computeGasCorrectionFactor(liveP, liveT) : null;
+
+  return {
+    ghvBtuScf,
+    ghvMonth: merged.ghvMonth || getWibCurrentMonth(),
+    ghvUpdatedAt: merged.ghvUpdatedAt || "",
+    ghvUpdatedBy: merged.ghvUpdatedBy || defaultGasConfig.ghvUpdatedBy,
+    ghvNote: merged.ghvNote || defaultGasConfig.ghvNote,
+    ghvHistory: Array.isArray(merged.ghvHistory) ? merged.ghvHistory : [],
+    mmbtuPerVb: Number(computeGasMmbtuPerVb(ghvBtuScf).toFixed(8)),
+    fixedConstants: {
+      pbBar: GAS_PB_BAR,
+      tbC: GAS_TB_C,
+      kCoeff: GAS_K_COEFF,
+      kFormula: "1 + (0.002 × P)",
+      m3ToScf: GAS_M3_TO_SCF,
+      defaultGhvBtuScf: DEFAULT_GAS_GHV
+    },
+    livePlc: {
+      online: Boolean(live?.online),
+      pressureGasBar: liveP,
+      tempGasC: liveT,
+      kFactor: liveK,
+      correctionFactor: liveFactor,
+      boiler4FlowNm3h: live?.online ? live.boiler4GasRateNm3h : null,
+      boiler5FlowNm3h: live?.online ? live.gasFlowRateNm3h : null
+    }
+  };
+};
+
+export const getGasFormulaConfigHandler = async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pool = getPostgresPool();
+    const pgRes = await pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
+    const config = pgRes.rows.length > 0 ? pgRes.rows[0].value : null;
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ data: buildGasFormulaPayload(config?.gasConfig) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateGasFormulaConfigHandler = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pool = getPostgresPool();
+    const parsed = updateGasGhvSchema.parse(req.body);
+    const nextGhv = Number(parsed.ghvBtuScf.toFixed(4));
+    const nextMonth = parsed.ghvMonth || getWibCurrentMonth();
+    const nextNote = (parsed.note ?? "").trim();
+    const actor = req.user?.name || req.user?.id || "User";
+    const updatedAt = new Date().toISOString();
+
+    const beforeRes = await pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
+    const beforeDoc = beforeRes.rows.length > 0 ? beforeRes.rows[0].value : {};
+    const oldGasConfig = { ...defaultGasConfig, ...(beforeDoc?.gasConfig || {}) };
+    const prevHistory = Array.isArray(oldGasConfig.ghvHistory) ? oldGasConfig.ghvHistory : [];
+
+    const newEntry = {
+      month: nextMonth,
+      ghvBtuScf: nextGhv,
+      updatedAt,
+      updatedBy: actor,
+      note: nextNote || `Update GHV periode ${nextMonth}`
+    };
+    const nextHistory = [newEntry, ...prevHistory].slice(0, 36);
+
+    const updatedGasConfig = {
+      ...oldGasConfig,
+      ghvBtuScf: nextGhv,
+      ghvMonth: nextMonth,
+      ghvUpdatedAt: updatedAt,
+      ghvUpdatedBy: actor,
+      ghvNote: newEntry.note,
+      ghvHistory: nextHistory
+    };
+
+    const nextDoc = {
+      wbpRate: beforeDoc?.wbpRate ?? 1553.67,
+      lwbpRate: beforeDoc?.lwbpRate ?? 1035.78,
+      pvRate: beforeDoc?.pvRate ?? 549,
+      waterConfig: beforeDoc?.waterConfig || defaultWaterConfig,
+      electricityTariffs: beforeDoc?.electricityTariffs || defaultElectricityTariffs,
+      gasConfig: updatedGasConfig,
+      gasCategories: beforeDoc?.gasCategories || defaultGasCategories
+    };
+
+    await pool.query(
+      `
+        INSERT INTO global_configs (key, value, updated_at)
+        VALUES ('utility', $1, NOW())
+        ON CONFLICT (key) DO UPDATE SET
+          value = EXCLUDED.value,
+          updated_at = NOW()
+      `,
+      [JSON.stringify(nextDoc)]
+    );
+
+    const payload = buildGasFormulaPayload(updatedGasConfig);
+    const io = getSocketServer();
+    if (io) {
+      io.emit("config:update", { key: "utility", ...nextDoc });
+      io.emit("gas:config_update", payload);
+    }
+
+    await recordAudit({
+      actorId: actor,
+      action: "update_gas_ghv",
+      resourceType: "gas_formula_config",
+      resourceId: "gas_ghv",
+      ip: getClientIp(req),
+      meta: {
+        before: { ghvBtuScf: oldGasConfig.ghvBtuScf, ghvMonth: oldGasConfig.ghvMonth },
+        after: { ghvBtuScf: nextGhv, ghvMonth: nextMonth, note: newEntry.note }
+      }
+    });
+
+    res.json({ success: true, data: payload });
   } catch (err) {
     next(err);
   }
@@ -1892,9 +2096,11 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
       if (curr.ts < displayCutoffMs) continue;
 
       const factor =
-        curr.factor !== null && curr.factor > 0
-          ? curr.factor
-          : computeGasCorrectionFactor(curr.pGas, curr.tGas);
+        curr.pGas !== null
+          ? computeGasCorrectionFactor(curr.pGas, curr.tGas)
+          : curr.factor !== null && curr.factor > 0
+            ? curr.factor
+            : computeGasCorrectionFactor(curr.pGas, curr.tGas);
 
       let rate5 = 0;
       let rate4 = 0;
@@ -2078,9 +2284,11 @@ export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: 
       if (dtHours <= 0 || dtHours > 6) continue;
 
       const factor =
-        curr.factor !== null && curr.factor > 0
-          ? curr.factor
-          : computeGasCorrectionFactor(curr.pGas, curr.tGas);
+        curr.pGas !== null
+          ? computeGasCorrectionFactor(curr.pGas, curr.tGas)
+          : curr.factor !== null && curr.factor > 0
+            ? curr.factor
+            : computeGasCorrectionFactor(curr.pGas, curr.tGas);
 
       let b5Vol = 0;
       if (!curr.burnerTrouble && curr.flow5 !== null && prev.flow5 !== null && curr.flow5 > prev.flow5) {

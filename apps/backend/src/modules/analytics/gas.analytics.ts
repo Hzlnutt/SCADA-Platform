@@ -2,6 +2,7 @@ import { getPostgresPool } from "../../database/postgres";
 import { getMongoDb } from "../../database/mongo";
 import { GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
 import { defaultGasConfig } from "../config/config.controller";
+import { computeGasMmbtu } from "../../utils/gasFormula";
 import {
   getLatestUsdIdrRate,
   getOrLockUsdCostSnapshot,
@@ -91,18 +92,25 @@ export const getGasAnalytics = async (
   // Load configuration from PostgreSQL global_configs first (fallback Mongo -> defaults)
   let gasTariff = defaultGasConfig.pricePerSm3;
   let gasUsdMmbtu = defaultGasConfig.usdPerMmbtu;
+  let gasGhvBtuScf = defaultGasConfig.ghvBtuScf;
   try {
     const pgCfg = await pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
     const pgGasCfg = pgCfg.rows[0]?.value?.gasConfig;
     if (pgGasCfg) {
       gasTariff = pgGasCfg.pricePerSm3 ?? defaultGasConfig.pricePerSm3;
       gasUsdMmbtu = pgGasCfg.usdPerMmbtu ?? defaultGasConfig.usdPerMmbtu;
+      if (typeof pgGasCfg.ghvBtuScf === "number" && Number.isFinite(pgGasCfg.ghvBtuScf) && pgGasCfg.ghvBtuScf > 0) {
+        gasGhvBtuScf = pgGasCfg.ghvBtuScf;
+      }
     } else {
       const db = getMongoDb();
       const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
       if (config?.gasConfig) {
         gasTariff = config.gasConfig.pricePerSm3 ?? defaultGasConfig.pricePerSm3;
         gasUsdMmbtu = config.gasConfig.usdPerMmbtu ?? defaultGasConfig.usdPerMmbtu;
+        if (typeof config.gasConfig.ghvBtuScf === "number" && Number.isFinite(config.gasConfig.ghvBtuScf) && config.gasConfig.ghvBtuScf > 0) {
+          gasGhvBtuScf = config.gasConfig.ghvBtuScf;
+        }
       }
     }
   } catch (e) {
@@ -240,7 +248,7 @@ export const getGasAnalytics = async (
   let yearlyCostUsd = 0;
   let yearlyCostIdr = 0;
 
-  const sm3ToMmbtu = (sm3: number) => sm3 * 0.03531;
+  const sm3ToMmbtu = (vb: number) => computeGasMmbtu(vb, gasGhvBtuScf);
 
   // Process consumption diffs with IMMUTABLE historical USD tariff & USD/IDR FX locking
   for (const [devId, devRecords] of recordsByDevice) {

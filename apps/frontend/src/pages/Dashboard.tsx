@@ -27,6 +27,7 @@ import {
   getElapsedIndex
 } from "../utils/series";
 import { useMachineConfig } from "../hooks/useMachineConfig";
+import { computeGasMmbtu, DEFAULT_GAS_GHV } from "../data/gasOverviewData";
 
 const staticDailyEnergyTotal = 0;
 
@@ -109,6 +110,7 @@ export default function Dashboard() {
   const [consumptionRange, setConsumptionRange] = useState<(typeof consumptionRanges)[number]["id"]>("hour");
   const usdToIdr = useCurrencyStore((state) => state.rate);
   const fetchUsdIdr = useCurrencyStore((state) => state.fetchUsdIdr);
+  const activeGasGhv = useConfigStore((state) => state.gasConfig?.ghvBtuScf ?? DEFAULT_GAS_GHV);
   const [thresholds, setThresholds] = useState<ThresholdItem[]>([]);
   const [ytdChecks, setYtdChecks] = useState({ electricity: true, gas: true, water: true, solar: false, solarFuel: false });
   const [electricityData, setElectricityData] = useState<any>(null);
@@ -1100,7 +1102,7 @@ export default function Dashboard() {
                   {formatCurrency(gasCostUsd, "USD")}
                 </div>
                 <div className="mt-0.5 text-xs text-[#47729f] dark:text-slate-400">
-                  {formatCurrency(gasCostIdr, "IDR")} &middot; {(gasSeries.reduce((sum: number, v: number) => sum + v, 0) * 0.03531).toFixed(2)} MMBtu
+                  {formatCurrency(gasCostIdr, "IDR")} &middot; {computeGasMmbtu(gasSeries.reduce((sum: number, v: number) => sum + v, 0), activeGasGhv).toFixed(2)} MMBtu
                 </div>
               </div>
               <div className="h-2 w-2 rounded-full bg-[#f4c542]" />
@@ -1108,7 +1110,7 @@ export default function Dashboard() {
             <div className="mt-3">
               <UtilityBarChart
                 labels={consumptionLabels}
-                values={gasSeries.map((v: number) => v * 0.03531)}
+                values={gasSeries.map((v: number) => computeGasMmbtu(v, activeGasGhv))}
                 unit="MMBtu"
                 color="#f4c542"
                 height={150}
@@ -1312,7 +1314,7 @@ export default function Dashboard() {
               {formatCurrency(ytdGasTotal * utilityRates.gasUsd, "USD")}
             </div>
             <div className="mt-0.5 text-xs text-[#47729f] dark:text-slate-400">
-              {(ytdGasTotal * 0.03531).toFixed(1)} MMBtu
+              {computeGasMmbtu(ytdGasTotal, activeGasGhv).toFixed(1)} MMBtu
             </div>
             <div className="mt-3">
               <UtilityBarChart

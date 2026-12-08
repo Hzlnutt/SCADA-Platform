@@ -47,6 +47,7 @@ import WaterEnergy from "../pages/utilities/WaterEnergy";
 import WaterReport from "../pages/utilities/WaterReport";
 import GasOverview from "../pages/utilities/GasOverview";
 import GasDistribution from "../pages/utilities/GasDistribution";
+import GasConfig from "../pages/utilities/GasConfig";
 import Hvac from "../pages/utilities/Hvac";
 import Wwtp from "../pages/utilities/Wwtp";
 import UtilityConfig from "../pages/utilities/UtilityConfig";
@@ -145,6 +146,7 @@ export const AppRouter = () => {
             <Route path="gas">
               <Route index element={<GasOverview />} />
               <Route path="distribusi" element={<GasDistribution />} />
+              <Route path="config" element={<GasConfig />} />
             </Route>
             <Route path="hvac" element={<Hvac />} />
 

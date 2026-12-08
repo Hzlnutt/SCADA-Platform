@@ -12,6 +12,29 @@ import {
 } from "../modules/analytics/electricity.analytics";
 import { setLatestSolarLiveState, getLatestSolarLiveState, SolarLiveState } from "../modules/analytics/solar.analytics";
 import { clearElectricityAnalyticsCache, clearSolarAnalyticsCache } from "../modules/analytics/analytics.controller";
+import {
+  GAS_PB_BAR,
+  GAS_TB_C,
+  GAS_K_COEFF,
+  GAS_M3_TO_SCF,
+  DEFAULT_GAS_GHV,
+  computeGasKFactor,
+  computeGasCorrectionFactor,
+  computeGasMmbtuPerVb,
+  computeGasMmbtu
+} from "../utils/gasFormula";
+
+export {
+  GAS_PB_BAR,
+  GAS_TB_C,
+  GAS_K_COEFF,
+  GAS_M3_TO_SCF,
+  DEFAULT_GAS_GHV,
+  computeGasKFactor,
+  computeGasCorrectionFactor,
+  computeGasMmbtuPerVb,
+  computeGasMmbtu
+};
 
 
 import { updateRunningHours } from "../modules/telemetry/running-hours.service";
@@ -4199,6 +4222,7 @@ export const runHvacRollupAndCleanup = async () => {
 export interface Boiler5LivePayload {
   online: boolean;
   ts: number;
+  gasKFactor: number;
   gasCorrectionFactor: number;
   pressureGas: number | null;
   tempGas: number | null;
@@ -4209,21 +4233,9 @@ export interface Boiler5LivePayload {
   data: any | null;
 }
 
-const GAS_TB_C = 27; // Base temperature (PGN Indonesia standard: 27 °C)
-const GAS_K_FACTOR = 1.005;
-
-export const computeGasCorrectionFactor = (
-  pressureGas: number | null,
-  tempGas: number | null
-): number => {
-  const P = pressureGas !== null && !isNaN(pressureGas) ? pressureGas : 0;
-  const TAVG = tempGas !== null && !isNaN(tempGas) ? tempGas : GAS_TB_C;
-  const factor =
-    ((1.01325 + P) / 1.01325) *
-    ((273 + GAS_TB_C) / (273 + TAVG)) *
-    GAS_K_FACTOR;
-  return Number(factor.toFixed(6));
-};
+// Gas formula constants & helpers (GAS_PB_BAR, GAS_TB_C, GAS_K_COEFF, GAS_M3_TO_SCF, DEFAULT_GAS_GHV,
+// computeGasKFactor, computeGasCorrectionFactor, computeGasMmbtuPerVb, computeGasMmbtu) are imported
+// and re-exported from ../utils/gasFormula to avoid circular dependencies.
 
 const boiler5GasSamples: { ts: number; val: number }[] = [];
 const boiler4GasSamples: { ts: number; val: number }[] = [];
@@ -4231,6 +4243,7 @@ let boiler5SamplesSeeded = false;
 let latestBoiler5LivePayload: Boiler5LivePayload = {
   online: false,
   ts: Date.now(),
+  gasKFactor: 1,
   gasCorrectionFactor: 1,
   pressureGas: null,
   tempGas: null,
@@ -4318,6 +4331,7 @@ const updateAndBroadcastBoiler5Live = (data: any | null, nowMs: number) => {
     data && typeof data.TempGas_5 === "number" && !isNaN(data.TempGas_5)
       ? data.TempGas_5
       : null;
+  const kFactor = computeGasKFactor(pGas);
   const factor = computeGasCorrectionFactor(pGas, tGas);
 
   const rawFlow5 =
@@ -4353,6 +4367,7 @@ const updateAndBroadcastBoiler5Live = (data: any | null, nowMs: number) => {
   latestBoiler5LivePayload = {
     online: data !== null,
     ts: nowMs,
+    gasKFactor: kFactor,
     gasCorrectionFactor: factor,
     pressureGas: pGas,
     tempGas: tGas,

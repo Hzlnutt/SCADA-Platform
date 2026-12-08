@@ -18,9 +18,23 @@ export type ElectricityTariff = {
   lwbpRate: number;
 };
 
+export type GasGhvHistoryItem = {
+  month: string;
+  ghvBtuScf: number;
+  updatedAt: string;
+  updatedBy?: string;
+  note?: string;
+};
+
 export type GasConfig = {
   pricePerSm3: number;
   usdPerMmbtu: number;
+  ghvBtuScf?: number;
+  ghvMonth?: string;
+  ghvUpdatedAt?: string;
+  ghvUpdatedBy?: string;
+  ghvNote?: string;
+  ghvHistory?: GasGhvHistoryItem[];
 };
 
 export type GasCategory = {

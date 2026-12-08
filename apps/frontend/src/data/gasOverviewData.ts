@@ -8,8 +8,74 @@
 // Units without APIs (Boiler 3, Genset CAT, standalone PGN meter): shown strictly as "—" / No API.
 // =============================================================================
 
-// PGN standard billing calorific conversion factor (MMBTU per Nm³)
-export const NM3_TO_MMBTU = 0.03531;
+// =============================================================================
+// Official PT Widatra Bhakti Gas Supply Contract & Excel Formula Constants
+//   VB    = V_Total × ((1.01325 + P) / 1.01325) × ((273 + TB) / (273 + Tavg)) × K
+//   K     = 1 + (0.002 × P)                                  (FIXED formula)
+//   MMBTU = (35.3147 / 1) × (GHV / 1,000,000) × VB           (GHV editable monthly)
+// =============================================================================
+export const GAS_PB_BAR = 1.01325;         // Base atmospheric pressure (bar) — FIXED
+export const GAS_TB_C = 27;                // Base temperature (°C, 273 + 27 = 300 K) — FIXED
+export const GAS_K_COEFF = 0.002;          // K = 1 + (0.002 × P) — FIXED formula
+export const GAS_M3_TO_SCF = 35.3147;      // Cubic meter to SCF conversion factor — FIXED
+export const DEFAULT_GAS_GHV = 1030.9822;  // Gross Heating Value (BTU/SCF) from PT. Pertagas Niaga
+
+export function computeGasKFactor(pressureBar: number | null): number | null {
+  if (pressureBar === null || !Number.isFinite(pressureBar)) return null;
+  return Number((1 + GAS_K_COEFF * pressureBar).toFixed(6));
+}
+
+export function computeGasCorrectionFactor(
+  pressureBar: number | null,
+  tempC: number | null
+): number | null {
+  if (pressureBar === null || !Number.isFinite(pressureBar)) return null;
+  const tAvg = tempC !== null && Number.isFinite(tempC) ? tempC : GAS_TB_C;
+  const k = 1 + GAS_K_COEFF * pressureBar;
+  const factor =
+    ((GAS_PB_BAR + pressureBar) / GAS_PB_BAR) *
+    ((273 + GAS_TB_C) / (273 + tAvg)) *
+    k;
+  return Number(factor.toFixed(6));
+}
+
+export function computeMmbtuPerVb(ghvBtuScf: number = DEFAULT_GAS_GHV): number {
+  const safeGhv = Number.isFinite(ghvBtuScf) && ghvBtuScf > 0 ? ghvBtuScf : DEFAULT_GAS_GHV;
+  return (GAS_M3_TO_SCF * safeGhv) / 1_000_000;
+}
+
+export function computeGasMmbtu(vb: number, ghvBtuScf: number = DEFAULT_GAS_GHV): number {
+  if (!Number.isFinite(vb)) return 0;
+  return vb * computeMmbtuPerVb(ghvBtuScf);
+}
+
+// Default conversion factor at DEFAULT_GAS_GHV (1030.9822 BTU/SCF -> ~0.03640883 MMBTU/Nm³)
+export const NM3_TO_MMBTU = computeMmbtuPerVb(DEFAULT_GAS_GHV);
+
+// Reference Gas Composition & Physical Properties (PT. Pertagas Niaga / PT. Pertamina Gas Printout)
+export const PERTAGAS_GAS_COMPOSITION = [
+  { component: "Methane (CH₄)", tag: "GAS.METHAN", molPct: 98.4481 },
+  { component: "Carbon Dioxide (CO₂)", tag: "GAS.CO2", molPct: 0.5434 },
+  { component: "Nitrogen (N₂)", tag: "GAS.N2", molPct: 0.5298 },
+  { component: "Ethane (C₂H₆)", tag: "GAS.ETHANE", molPct: 0.1106 },
+  { component: "Propane (C₃H₈)", tag: "GAS.PROPAN", molPct: 0.1086 },
+  { component: "n-Butane (n-C₄H₁₀)", tag: "GAS.BUTANE.N", molPct: 0.0954 },
+  { component: "i-Butane (i-C₄H₁₀)", tag: "GAS.BUTANE.I", molPct: 0.0941 },
+  { component: "i-Pentane (i-C₅H₁₂)", tag: "GAS.PENTAN.I", molPct: 0.0421 },
+  { component: "n-Pentane (n-C₅H₁₂)", tag: "GAS.PENTAN.N", molPct: 0.0245 },
+  { component: "n-Hexane (n-C₆H₁₄)", tag: "GAS.HEXANE.N", molPct: 0.0034 },
+  { component: "Water Vapor (H₂O)", tag: "H2O", molPct: 0.0 }
+] as const;
+
+export const PERTAGAS_PHYSICAL_PROPERTIES = [
+  { label: "Specific Gravity (GRAV.SPEC)", value: "0,5749", unit: "—" },
+  { label: "Gross Heating Value (GAS.HEAT.VAL)", value: "1.030,9822", unit: "BTU/SCF" },
+  { label: "Compressibility at Flow (Zf)", value: "0,9330", unit: "—" },
+  { label: "Compressibility at Base (Zb)", value: "0,9979", unit: "—" },
+  { label: "Supercompressibility (Fpv)", value: "1,0342", unit: "—" },
+  { label: "Pipe Inside Diameter (DIAM_PIPE)", value: "3,8260", unit: "in" },
+  { label: "Orifice Diameter (DIAM_ORIF)", value: "2,6501", unit: "in" }
+] as const;
 
 export interface GasEquipmentMeta {
   id: "boiler3" | "boiler4" | "genset" | "boiler5";

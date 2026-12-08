@@ -16,6 +16,7 @@ import {
 import { calculateWaterCost } from "../../utils/water";
 import { getElectricityExportData, generateElectricityExcelWorkbook } from "./electricity.export";
 import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive } from "../../core/scheduler";
+import { computeGasMmbtu } from "../../utils/gasFormula";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
 
 export const getAnalyticsSummaryHandler = async (
@@ -322,6 +323,7 @@ export const getBillingAnalyticsHandler = async (req: Request, res: Response, ne
 
     let waterConfig = defaultWaterConfig;
     let gasUsdMmbtu = defaultGasConfig.usdPerMmbtu;
+    let gasGhvBtuScf = defaultGasConfig.ghvBtuScf;
     try {
       const poolCfg = getPostgresPool();
       const pgRes = await poolCfg.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
@@ -331,13 +333,20 @@ export const getBillingAnalyticsHandler = async (req: Request, res: Response, ne
       }
       if (typeof pgCfg?.gasConfig?.usdPerMmbtu === "number") {
         gasUsdMmbtu = pgCfg.gasConfig.usdPerMmbtu;
-      } else {
+      }
+      if (typeof pgCfg?.gasConfig?.ghvBtuScf === "number" && pgCfg.gasConfig.ghvBtuScf > 0) {
+        gasGhvBtuScf = pgCfg.gasConfig.ghvBtuScf;
+      }
+      if (typeof pgCfg?.gasConfig?.usdPerMmbtu !== "number") {
         const db = getMongoDb();
         if (db && typeof db.collection === "function") {
           const config = await db.collection(GLOBAL_CONFIG_COLLECTION).findOne({ key: "utility" });
           if (config?.waterConfig) waterConfig = config.waterConfig;
           if (typeof config?.gasConfig?.usdPerMmbtu === "number") {
             gasUsdMmbtu = config.gasConfig.usdPerMmbtu;
+          }
+          if (typeof config?.gasConfig?.ghvBtuScf === "number" && config.gasConfig.ghvBtuScf > 0) {
+            gasGhvBtuScf = config.gasConfig.ghvBtuScf;
           }
         }
       }
@@ -415,7 +424,7 @@ export const getBillingAnalyticsHandler = async (req: Request, res: Response, ne
       // Gas (USD -> IDR locked permanently per historical month using that month's real historical USD/IDR rate!)
       const gasSm3 = elecKwh / 7;
       const { rate: monthUsdIdrRate, isPastMonth } = await getUsdIdrRateForMonth(monthKey);
-      const rawGasCostUsd = gasSm3 * 0.03531 * gasUsdMmbtu;
+      const rawGasCostUsd = computeGasMmbtu(gasSm3, gasGhvBtuScf) * gasUsdMmbtu;
       const rawGasCostIdr = rawGasCostUsd * monthUsdIdrRate;
 
       const gasSnap = await getOrLockUsdCostSnapshot({

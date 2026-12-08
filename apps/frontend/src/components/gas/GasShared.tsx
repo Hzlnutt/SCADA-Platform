@@ -135,10 +135,10 @@ export function GasLiveBadge({
 }
 
 /**
- * Clean 2-tab sub-navigation strip for Utility Consumption -> Gas:
- * Overview (/gas) | Distribusi Gas (/gas/distribusi)
+ * Clean 3-tab sub-navigation strip for Utility Consumption -> Gas:
+ * Overview (/gas) | Distribusi Gas (/gas/distribusi) | Config (/gas/config)
  */
-export function GasSubNav({ active }: { active: "overview" | "distribution" }) {
+export function GasSubNav({ active }: { active: "overview" | "distribution" | "config" }) {
   const { language } = useTranslation();
   const isEn = language === "en";
 
@@ -157,6 +157,9 @@ export function GasSubNav({ active }: { active: "overview" | "distribution" }) {
         </Link>
         <Link to="/gas/distribusi" className={tabCls(active === "distribution")}>
           {isEn ? "Gas Distribution" : "Distribusi Gas"}
+        </Link>
+        <Link to="/gas/config" className={tabCls(active === "config")}>
+          Config
         </Link>
       </nav>
     </div>

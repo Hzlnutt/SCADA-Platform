@@ -5,6 +5,7 @@ import type { TelemetryPointInput } from "./telemetry.validation";
 import { updateRunningHours } from "./running-hours.service";
 import { getUsdIdrRateForDate } from "../../services/exchange-rate.service";
 import { defaultGasConfig } from "../config/config.controller";
+import { computeGasMmbtu } from "../../utils/gasFormula";
 
 type RangeQuery = {
   tagId: string;
@@ -97,16 +98,21 @@ export const ingestTelemetry = async (points: TelemetryPointInput[]) => {
   if (gasPoints.length > 0) {
     try {
       const pool = getPostgresPool();
-      // Load active USD/MMBTU gas tariff from PostgreSQL global_configs so historical cost locks exact tariff at ingest time
+      // Load active USD/MMBTU gas tariff & monthly GHV from PostgreSQL global_configs
       let activeUsdPerMmbtu = defaultGasConfig.usdPerMmbtu;
+      let activeGhvBtuScf = defaultGasConfig.ghvBtuScf;
       try {
         const cfgRes = await pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1");
         const cfgUsd = cfgRes.rows[0]?.value?.gasConfig?.usdPerMmbtu;
+        const cfgGhv = cfgRes.rows[0]?.value?.gasConfig?.ghvBtuScf;
         if (typeof cfgUsd === "number" && Number.isFinite(cfgUsd) && cfgUsd >= 0) {
           activeUsdPerMmbtu = cfgUsd;
         }
+        if (typeof cfgGhv === "number" && Number.isFinite(cfgGhv) && cfgGhv > 0) {
+          activeGhvBtuScf = cfgGhv;
+        }
       } catch {
-        // fallback to defaultGasConfig.usdPerMmbtu
+        // fallback to defaultGasConfig
       }
 
       for (const p of gasPoints) {
@@ -133,7 +139,7 @@ export const ingestTelemetry = async (points: TelemetryPointInput[]) => {
             typeof prevSm3 === "number" && Number.isFinite(prevSm3) && gas_sm3 >= prevSm3
               ? gas_sm3 - prevSm3
               : 0;
-          const costUsd = Number((diffSm3 * 0.03531 * activeUsdPerMmbtu).toFixed(4));
+          const costUsd = Number((computeGasMmbtu(diffSm3, activeGhvBtuScf) * activeUsdPerMmbtu).toFixed(4));
           const costIdr = Number((costUsd * usdIdrRate).toFixed(2));
 
           await pool.query(

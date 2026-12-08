@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
@@ -15,17 +16,22 @@ import {
   GasZoomModal
 } from "../../components/gas/GasShared";
 import {
+  computeGasKFactor,
+  computeGasMmbtu,
+  computeMmbtuPerVb,
+  DEFAULT_GAS_GHV,
   formatIdInt,
   formatIdNum,
   formatIdRp,
   formatUsd,
   GAS_24H_LABELS,
-  NM3_TO_MMBTU
+  GAS_TB_C
 } from "../../data/gasOverviewData";
 
 interface BoilerLivePayload {
   online: boolean;
   ts: number;
+  gasKFactor?: number;
   gasCorrectionFactor?: number;
   pressureGas?: number | null;
   tempGas?: number | null;
@@ -79,11 +85,15 @@ export default function GasOverview() {
   const [zoomView, setZoomView] = useState<"diagram" | "trend" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
 
-  // Real utility tariff config & PostgreSQL gas analytics
-  const [gasConfig, setGasConfig] = useState<{ pricePerSm3: number; usdPerMmbtu: number } | null>(null);
+  // Real utility tariff config & PostgreSQL gas analytics (including monthly configurable GHV)
+  const [gasConfig, setGasConfig] = useState<{
+    pricePerSm3: number;
+    usdPerMmbtu: number;
+    ghvBtuScf: number;
+  } | null>(null);
   const [analyticsData, setAnalyticsData] = useState<any>(null);
 
-  // Live PLC state for Boiler 4, Boiler 5, Pressure Gas, Temp Gas & Correction Factor (STRICTLY real — null when offline)
+  // Live PLC state for Boiler 4, Boiler 5, Pressure Gas, Temp Gas, K & Correction Factor (STRICTLY real — null when offline)
   const [plcOnline, setPlcOnline] = useState<boolean>(false);
   const [liveBoiler5Flow, setLiveBoiler5Flow] = useState<number | null>(null);
   const [liveBoiler4Flow, setLiveBoiler4Flow] = useState<number | null>(null);
@@ -93,6 +103,7 @@ export default function GasOverview() {
   const [liveBoiler5RunHours, setLiveBoiler5RunHours] = useState<number | null>(null);
   const [livePressureBar, setLivePressureBar] = useState<number | null>(null);
   const [liveTempC, setLiveTempC] = useState<number | null>(null);
+  const [liveKFactor, setLiveKFactor] = useState<number | null>(null);
   const [liveCorrectionFactor, setLiveCorrectionFactor] = useState<number | null>(null);
   const [boiler24hPoints, setBoiler24hPoints] = useState<BoilerTrendPoint[]>([]);
 
@@ -106,7 +117,11 @@ export default function GasOverview() {
         if (res?.data?.gasConfig) {
           setGasConfig({
             pricePerSm3: Number(res.data.gasConfig.pricePerSm3 ?? 11000),
-            usdPerMmbtu: Number(res.data.gasConfig.usdPerMmbtu ?? 9.5)
+            usdPerMmbtu: Number(res.data.gasConfig.usdPerMmbtu ?? 9.5),
+            ghvBtuScf:
+              typeof res.data.gasConfig.ghvBtuScf === "number" && res.data.gasConfig.ghvBtuScf > 0
+                ? Number(res.data.gasConfig.ghvBtuScf)
+                : DEFAULT_GAS_GHV
           });
         }
       })
@@ -160,6 +175,11 @@ export default function GasOverview() {
       const pGasRaw = payload.pressureGas ?? d.PressureGas_5;
       if (typeof pGasRaw === "number" && Number.isFinite(pGasRaw) && pGasRaw > 0) {
         setLivePressureBar(Number(pGasRaw.toFixed(2)));
+        const kVal =
+          typeof payload.gasKFactor === "number" && Number.isFinite(payload.gasKFactor)
+            ? payload.gasKFactor
+            : computeGasKFactor(pGasRaw);
+        if (kVal !== null) setLiveKFactor(kVal);
       }
 
       const tGasRaw = payload.tempGas ?? d.TempGas_5;
@@ -206,8 +226,21 @@ export default function GasOverview() {
       setPlcOnline(false);
     };
 
+    const handleGasConfigUpdate = (payload: any) => {
+      const nextGhv = Number(payload?.ghvBtuScf ?? payload?.gasConfig?.ghvBtuScf);
+      if (Number.isFinite(nextGhv) && nextGhv > 0) {
+        setGasConfig((prev) => ({
+          pricePerSm3: prev?.pricePerSm3 ?? 11000,
+          usdPerMmbtu: prev?.usdPerMmbtu ?? 9.5,
+          ghvBtuScf: nextGhv
+        }));
+      }
+    };
+
     socket.on("boiler5:live", handleBoiler5Live);
     socket.on("gas:update", fetchGasAnalytics);
+    socket.on("gas:config_update", handleGasConfigUpdate);
+    socket.on("config:update", handleGasConfigUpdate);
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
     socket.emit("boiler5:subscribe");
@@ -215,6 +248,8 @@ export default function GasOverview() {
     return () => {
       socket.off("boiler5:live", handleBoiler5Live);
       socket.off("gas:update", fetchGasAnalytics);
+      socket.off("gas:config_update", handleGasConfigUpdate);
+      socket.off("config:update", handleGasConfigUpdate);
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
     };
@@ -247,19 +282,23 @@ export default function GasOverview() {
         : "NO API";
   const boiler5RunHours: number | null = plcOnline ? liveBoiler5RunHours : null;
 
+  // Active Monthly GHV (BTU/SCF) -> MMBTU = (35.3147 / 1) × (GHV / 1,000,000) × VB
+  const activeGhvBtuScf = gasConfig?.ghvBtuScf ?? DEFAULT_GAS_GHV;
+  const calorificValue = computeMmbtuPerVb(activeGhvBtuScf);
+
   // Live total flow across connected PLC units (null when PLC is offline)
   const liveTotalFlowNm3h: number | null =
     plcOnline && (boiler4Flow !== null || boiler5Flow !== null)
       ? Number(((boiler4Flow ?? 0) + (boiler5Flow ?? 0)).toFixed(1))
       : null;
   const liveTotalFlowMmbtuh: number | null =
-    liveTotalFlowNm3h !== null ? Number((liveTotalFlowNm3h * NM3_TO_MMBTU).toFixed(2)) : null;
+    liveTotalFlowNm3h !== null ? Number(computeGasMmbtu(liveTotalFlowNm3h, activeGhvBtuScf).toFixed(2)) : null;
 
   // Gas Condition parameters (LIVE from PLC only — null when offline)
   const pressureBar: number | null = plcOnline ? livePressureBar : null;
   const tempGasC: number | null = plcOnline ? liveTempC : null;
+  const kFactor: number | null = plcOnline ? (liveKFactor ?? computeGasKFactor(pressureBar)) : null;
   const correctionFactor: number | null = plcOnline ? liveCorrectionFactor : null;
-  const calorificValue = NM3_TO_MMBTU;
 
   // ── 24-Hour Hourly Series (REAL PostgreSQL /config/boiler/trend ONLY) ───────
   const hourlySeries = useMemo(() => {
@@ -324,9 +363,9 @@ export default function GasOverview() {
   const usdPerMmbtu = gasConfig?.usdPerMmbtu ?? null;
 
   const todayMmbtu: number | null =
-    totalTodayNm3 !== null ? Number((totalTodayNm3 * NM3_TO_MMBTU).toFixed(1)) : null;
+    totalTodayNm3 !== null ? Number(computeGasMmbtu(totalTodayNm3, activeGhvBtuScf).toFixed(1)) : null;
   const monthMmbtu: number | null =
-    totalMonthNm3 !== null ? Number((totalMonthNm3 * NM3_TO_MMBTU).toFixed(1)) : null;
+    totalMonthNm3 !== null ? Number(computeGasMmbtu(totalMonthNm3, activeGhvBtuScf).toFixed(1)) : null;
 
   const todayCostUsd: number | null =
     typeof analyticsData?.summary?.todayCostUsd === "number" && analyticsData.summary.todayCostUsd > 0
@@ -397,51 +436,78 @@ export default function GasOverview() {
     [boiler4Status, boiler4Flow, boiler5Status, boiler5Flow, boiler5RunHours, plcOnline]
   );
 
-  // ── Gas Condition & Quality Rows (Strictly LIVE PLC or No API) ──────────────
+  // ── Gas Condition & Quality Rows (Strictly LIVE PLC + Contract Fixed + Monthly GHV) ──
   const gasConditionRows = useMemo(
     () => [
       {
         key: "pressure",
-        parameter: "Pressure Gas",
+        parameter: "Pressure Gas (P)",
         valueText: pressureBar !== null ? `${formatIdNum(pressureBar, 2)} bar` : "—",
-        standardText: "4,0 – 5,5 bar",
+        standardText: "2,0 – 5,5 bar",
         hasData: pressureBar !== null,
-        ok: pressureBar !== null && pressureBar >= 3.5 && pressureBar <= 6.0,
+        ok: pressureBar !== null && pressureBar >= 1.5 && pressureBar <= 6.0,
         isLive: pressureBar !== null
       },
       {
         key: "temp",
-        parameter: "Temp Gas",
+        parameter: "Temp Gas (Tavg)",
         valueText: tempGasC !== null ? `${formatIdNum(tempGasC, 1)} °C` : "—",
-        standardText: "15 – 40 °C",
+        standardText: "15 – 45 °C",
         hasData: tempGasC !== null,
-        ok: tempGasC !== null && tempGasC >= 10 && tempGasC <= 45,
+        ok: tempGasC !== null && tempGasC >= 10 && tempGasC <= 50,
         isLive: tempGasC !== null
       },
       {
+        key: "tb",
+        parameter: "Base Temp (TB)",
+        valueText: `${GAS_TB_C} °C`,
+        standardText: "Fixed Kontrak",
+        hasData: true,
+        ok: true,
+        isLive: false
+      },
+      {
+        key: "kfactor",
+        parameter: "Factor K (1+0,002×P)",
+        valueText: kFactor !== null ? formatIdNum(kFactor, 4) : "—",
+        standardText: "1 + 0,002×P",
+        hasData: kFactor !== null,
+        ok: kFactor !== null && kFactor >= 1.0 && kFactor <= 1.05,
+        isLive: kFactor !== null
+      },
+      {
         key: "correction",
-        parameter: "Correction Factor",
+        parameter: "Correction Factor (VB)",
         valueText: correctionFactor !== null ? formatIdNum(correctionFactor, 4) : "—",
-        standardText: "0,95 – 1,15",
+        standardText: "PTZ × K",
         hasData: correctionFactor !== null,
-        ok: correctionFactor !== null && correctionFactor >= 0.9 && correctionFactor <= 1.2,
+        ok: correctionFactor !== null && correctionFactor >= 1.0 && correctionFactor <= 8.0,
         isLive: correctionFactor !== null
       },
       {
+        key: "ghv",
+        parameter: "GHV (Monthly)",
+        valueText: `${formatIdNum(activeGhvBtuScf, 4)} BTU/SCF`,
+        standardText: "Config Bulanan",
+        hasData: true,
+        ok: true,
+        isLive: false
+      },
+      {
         key: "hhv",
-        parameter: "Calorific Value",
+        parameter: "Calorific Factor",
         valueText: `${formatIdNum(calorificValue, 5)} MMBTU/Nm³`,
-        standardText: "Standar PGN",
+        standardText: "35,3147×GHV/10⁶",
         hasData: true,
         ok: true,
         isLive: false
       }
     ],
-    [pressureBar, tempGasC, correctionFactor, calorificValue]
+    [pressureBar, tempGasC, kFactor, correctionFactor, activeGhvBtuScf, calorificValue]
   );
 
   const compliancePct: number | null = useMemo(() => {
-    const liveRows = gasConditionRows.filter((r) => r.key !== "hhv" && r.hasData);
+    const liveRows = gasConditionRows.filter((r) => r.isLive && r.hasData);
     if (liveRows.length === 0) return null;
     const passCount = liveRows.filter((r) => r.ok).length;
     return Number(((passCount / liveRows.length) * 100).toFixed(2));
@@ -955,7 +1021,7 @@ export default function GasOverview() {
                 )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-emerald-600 dark:text-emerald-400 leading-tight">
-                {fact1TodayNm3 !== null ? `${formatIdNum(fact1TodayNm3 * NM3_TO_MMBTU, 1)} MMBTU` : "—"}
+                {fact1TodayNm3 !== null ? `${formatIdNum(computeGasMmbtu(fact1TodayNm3, activeGhvBtuScf), 1)} MMBTU` : "—"}
               </div>
             </div>
           </div>
@@ -989,7 +1055,7 @@ export default function GasOverview() {
                 )}
               </div>
               <div className="mt-0.5 text-[10.5px] font-mono font-bold text-cyan-600 dark:text-cyan-400 leading-tight">
-                {fact2TodayNm3 !== null ? `${formatIdNum(fact2TodayNm3 * NM3_TO_MMBTU, 1)} MMBTU` : "—"}
+                {fact2TodayNm3 !== null ? `${formatIdNum(computeGasMmbtu(fact2TodayNm3, activeGhvBtuScf), 1)} MMBTU` : "—"}
               </div>
             </div>
           </div>
@@ -1170,7 +1236,15 @@ export default function GasOverview() {
               <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
                 {isEn ? "Gas Parameters & Condition" : "Parameter & Kondisi Gas"}
               </h3>
-              <GasLiveBadge online={plcOnline} compact />
+              <div className="flex items-center gap-1.5">
+                <Link
+                  to="/gas/config"
+                  className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/20 transition whitespace-nowrap"
+                >
+                  {isEn ? "Edit GHV" : "Ubah GHV"}
+                </Link>
+                <GasLiveBadge online={plcOnline} compact />
+              </div>
             </div>
 
             <div className="p-3 flex-1 flex flex-col">

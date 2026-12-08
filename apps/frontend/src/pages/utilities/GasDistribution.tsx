@@ -14,7 +14,13 @@ import {
   GasZoomExpandButton,
   GasZoomModal
 } from "../../components/gas/GasShared";
-import { formatIdNum, NM3_TO_MMBTU } from "../../data/gasOverviewData";
+import {
+  computeGasKFactor,
+  computeGasMmbtu,
+  DEFAULT_GAS_GHV,
+  formatIdNum,
+  GAS_TB_C
+} from "../../data/gasOverviewData";
 
 const MONTH_LABELS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const MONTH_LABELS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -22,6 +28,7 @@ const MONTH_LABELS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
 interface BoilerLivePayload {
   online: boolean;
   ts: number;
+  gasKFactor?: number;
   gasCorrectionFactor?: number;
   pressureGas?: number | null;
   tempGas?: number | null;
@@ -133,11 +140,12 @@ export default function GasDistribution() {
   const [zoomView, setZoomView] = useState<"diagram" | "trend" | "ytd" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
 
-  // Real PostgreSQL summaries & gas analytics (ZERO dummy fallbacks)
+  // Real PostgreSQL summaries, monthly GHV config & gas analytics (ZERO dummy fallbacks)
   const [analyticsData, setAnalyticsData] = useState<any>(null);
   const [distSummary, setDistSummary] = useState<BoilerGasDistributionSummary | null>(null);
+  const [activeGhvBtuScf, setActiveGhvBtuScf] = useState<number>(DEFAULT_GAS_GHV);
 
-  // Live PLC state for Boiler 4, Boiler 5, Pressure Gas & Temp Gas
+  // Live PLC state for Boiler 4, Boiler 5, Pressure Gas, Temp Gas & K Factor
   const [plcOnline, setPlcOnline] = useState<boolean>(false);
   const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
   const [liveBoiler5Flow, setLiveBoiler5Flow] = useState<number | null>(null);
@@ -149,6 +157,17 @@ export default function GasDistribution() {
   const [liveBoiler4VbTotal, setLiveBoiler4VbTotal] = useState<number | null>(null);
   const [livePressureBar, setLivePressureBar] = useState<number | null>(null);
   const [liveTempC, setLiveTempC] = useState<number | null>(null);
+  const [liveKFactor, setLiveKFactor] = useState<number | null>(null);
+  const [liveCorrectionFactor, setLiveCorrectionFactor] = useState<number | null>(null);
+
+  useEffect(() => {
+    getJson<{ data?: { ghvBtuScf?: number } }>("/config/gas-formula")
+      .then((res) => {
+        const ghv = Number(res?.data?.ghvBtuScf);
+        if (Number.isFinite(ghv) && ghv > 0) setActiveGhvBtuScf(ghv);
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchGasAnalytics = useCallback(() => {
     getJson<{ data: any }>(`/analytics/gas?year=${encodeURIComponent(selectedYear)}`)
@@ -191,6 +210,15 @@ export default function GasDistribution() {
       const pGasRaw = payload.pressureGas ?? d.PressureGas_5;
       if (typeof pGasRaw === "number" && Number.isFinite(pGasRaw) && pGasRaw > 0) {
         setLivePressureBar(Number(pGasRaw.toFixed(2)));
+        const kVal =
+          typeof payload.gasKFactor === "number" && Number.isFinite(payload.gasKFactor)
+            ? payload.gasKFactor
+            : computeGasKFactor(pGasRaw);
+        if (kVal !== null) setLiveKFactor(kVal);
+      }
+
+      if (typeof payload.gasCorrectionFactor === "number" && Number.isFinite(payload.gasCorrectionFactor) && payload.gasCorrectionFactor > 0) {
+        setLiveCorrectionFactor(payload.gasCorrectionFactor);
       }
 
       const tGasRaw = payload.tempGas ?? d.TempGas_5;
@@ -239,8 +267,15 @@ export default function GasDistribution() {
       setPlcOnline(false);
     };
 
+    const handleGasConfigUpdate = (payload: any) => {
+      const nextGhv = Number(payload?.ghvBtuScf ?? payload?.gasConfig?.ghvBtuScf);
+      if (Number.isFinite(nextGhv) && nextGhv > 0) setActiveGhvBtuScf(nextGhv);
+    };
+
     socket.on("boiler5:live", handleBoiler5Live);
     socket.on("gas:update", fetchGasAnalytics);
+    socket.on("gas:config_update", handleGasConfigUpdate);
+    socket.on("config:update", handleGasConfigUpdate);
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
     socket.emit("boiler5:subscribe");
@@ -248,6 +283,8 @@ export default function GasDistribution() {
     return () => {
       socket.off("boiler5:live", handleBoiler5Live);
       socket.off("gas:update", fetchGasAnalytics);
+      socket.off("gas:config_update", handleGasConfigUpdate);
+      socket.off("config:update", handleGasConfigUpdate);
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
     };
@@ -286,13 +323,13 @@ export default function GasDistribution() {
       ? Number(((boiler4Flow ?? 0) + (boiler5Flow ?? 0)).toFixed(1))
       : null;
   const sourceFlowMmbtuh: number | null =
-    totalUseFlowNm3h !== null ? Number((totalUseFlowNm3h * NM3_TO_MMBTU).toFixed(2)) : null;
+    totalUseFlowNm3h !== null ? Number(computeGasMmbtu(totalUseFlowNm3h, activeGhvBtuScf).toFixed(2)) : null;
 
   const totalUseTodayNm3: number | null = hasTodayDb ? distSummary!.today.totalNm3 : null;
   const dbTodaySm3 = Number(analyticsData?.summary?.todaySm3 ?? 0);
   const sourceTodayNm3: number | null = dbTodaySm3 > 0 ? Number(dbTodaySm3.toFixed(1)) : totalUseTodayNm3;
   const sourceTodayMmbtu: number | null =
-    sourceTodayNm3 !== null ? Number((sourceTodayNm3 * NM3_TO_MMBTU).toFixed(1)) : null;
+    sourceTodayNm3 !== null ? Number(computeGasMmbtu(sourceTodayNm3, activeGhvBtuScf).toFixed(1)) : null;
 
   const dbMonthlySm3 = Number(analyticsData?.summary?.monthlySm3 ?? 0);
   const totalMonthNm3: number | null =
@@ -1734,7 +1771,7 @@ export default function GasDistribution() {
               </div>
               {ytdTotalNm3 !== null && (
                 <div className="text-[10px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                  {formatIdNum(ytdTotalNm3 * NM3_TO_MMBTU, 1)} MMBTU
+                  {formatIdNum(computeGasMmbtu(ytdTotalNm3, activeGhvBtuScf), 1)} MMBTU
                 </div>
               )}
             </div>
@@ -1889,7 +1926,7 @@ export default function GasDistribution() {
                         {isEn ? "Energy Equiv." : "Ekuivalen Energi"}
                       </span>
                       <span className="font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
-                        {ytdBoiler5Nm3 !== null ? `${formatIdNum(ytdBoiler5Nm3 * NM3_TO_MMBTU, 1)} MMBTU` : "—"}
+                        {ytdBoiler5Nm3 !== null ? `${formatIdNum(computeGasMmbtu(ytdBoiler5Nm3, activeGhvBtuScf), 1)} MMBTU` : "—"}
                       </span>
                     </div>
 
@@ -1943,6 +1980,30 @@ export default function GasDistribution() {
             {isEn ? "Gas Temp:" : "Temperatur Gas:"}{" "}
             <span className="font-mono font-extrabold text-[#002b5c] dark:text-white">
               {tempGasC !== null ? `${formatIdNum(tempGasC, 1)} °C` : "—"}
+            </span>
+          </div>
+          <div>
+            TB:{" "}
+            <span className="font-mono font-extrabold text-[#002b5c] dark:text-white">{GAS_TB_C} °C</span>
+          </div>
+          <div>
+            K:{" "}
+            <span className="font-mono font-extrabold text-[#002b5c] dark:text-white">
+              {plcOnline && (liveKFactor ?? computeGasKFactor(headerPressureBar)) !== null
+                ? formatIdNum((liveKFactor ?? computeGasKFactor(headerPressureBar))!, 4)
+                : "—"}
+            </span>
+          </div>
+          <div>
+            CF:{" "}
+            <span className="font-mono font-extrabold text-[#1f6fb5] dark:text-sky-400">
+              {plcOnline && liveCorrectionFactor !== null ? formatIdNum(liveCorrectionFactor, 4) : "—"}
+            </span>
+          </div>
+          <div>
+            GHV:{" "}
+            <span className="font-mono font-extrabold text-amber-600 dark:text-amber-400">
+              {formatIdNum(activeGhvBtuScf, 4)} BTU/SCF
             </span>
           </div>
           <div>
