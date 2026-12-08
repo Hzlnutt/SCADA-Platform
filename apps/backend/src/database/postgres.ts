@@ -1665,6 +1665,12 @@ export const ensurePostgresTables = async () => {
     } catch (err: any) {
       logger.warn({ err: err.message }, "Hourly gap filler check finished with notice");
     }
+    try {
+      const { ensureBigDataTables } = await import("../modules/big-data/big-data.service");
+      await ensureBigDataTables();
+    } catch (err: any) {
+      logger.warn({ err: err.message }, "Big Data tables startup check deferred");
+    }
     logger.info("postgres tables ensured and migrated to NUMERIC successfully");
   } catch (err: any) {
     logger.error({ err }, "failed to ensure postgres tables");

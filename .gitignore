@@ -35,6 +35,7 @@ __pycache__/
 import-data/
 .last_sync_success.txt
 apps/backend/data/pm-health/
+apps/backend/data/big-data-backups/
 
 # Server-local CI/CD configuration & logs
 deploy/deploy.env

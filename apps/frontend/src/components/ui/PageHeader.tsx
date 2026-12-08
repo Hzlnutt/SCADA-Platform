@@ -229,6 +229,14 @@ const PAGE_TRANSLATIONS: Record<
       desc: "Historical electricity parameter report per transformer",
     },
   },
+  "Big Data Konsumsi Utilitas": {
+    id: {
+      title: "Big Data Konsumsi Utilitas",
+    },
+    en: {
+      title: "Utility Consumption Big Data",
+    },
+  },
 };
 
 export const PageHeader = ({ title, description }: PageHeaderProps) => {

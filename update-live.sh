@@ -3,6 +3,14 @@ set -e
 
 echo "=== Updating SCADA Platform (Fast Live Update) ==="
 
+# Ensure permanent backup directories on dedicated /data partition & script executable bit
+if [ -d "/data" ]; then
+  sudo mkdir -p /data/scada-backups/big-data /data/scada-backups/postgres
+fi
+if [ -f "deploy/backup-postgres.sh" ]; then
+  chmod +x deploy/backup-postgres.sh || true
+fi
+
 BACKEND_CID=$(sudo docker compose ps -q backend)
 FRONTEND_CID=$(sudo docker compose ps -q frontend)
 
@@ -12,6 +20,11 @@ if [ -z "$BACKEND_CID" ] || [ -z "$FRONTEND_CID" ]; then
   sleep 2
   BACKEND_CID=$(sudo docker compose ps -q backend)
   FRONTEND_CID=$(sudo docker compose ps -q frontend)
+elif [ -d "/data" ] && ! sudo docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$BACKEND_CID" | grep -q '/data/scada-backups'; then
+  echo "Attaching /data/scada-backups bind mount to backend container (one-time recreate)..."
+  sudo docker compose up -d backend
+  sleep 2
+  BACKEND_CID=$(sudo docker compose ps -q backend)
 fi
 
 echo "[1/3] Copying updated backend source and compiling TypeScript inside container..."

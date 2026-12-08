@@ -52,6 +52,10 @@ import Wwtp from "../pages/utilities/Wwtp";
 import UtilityConfig from "../pages/utilities/UtilityConfig";
 import UtilityOverview from "../pages/utilities/UtilityOverview";
 import Billing from "../pages/utilities/Billing";
+import UtilityBigData from "../pages/utilities/UtilityBigData";
+import UtilityBigData2 from "../pages/utilities/UtilityBigData2";
+import UtilityBigDataCep from "../pages/utilities/UtilityBigDataCep";
+import UtilityBigDataInput from "../pages/utilities/UtilityBigDataInput";
 import Tasks from "../pages/Tasks";
 
 // ✅ IMPORT KOMPONEN CUSTOM TAB
@@ -147,6 +151,11 @@ export const AppRouter = () => {
             <Route path="wwtp" element={<Wwtp />} />
             <Route path="utility-config" element={<UtilityConfig />} />
             <Route path="utility-billing" element={<Billing />} />
+            <Route path="big-data" element={<UtilityBigData />} />
+            <Route path="big-data/dashboard-2" element={<UtilityBigData2 />} />
+            <Route path="big-data/program-cep" element={<UtilityBigDataCep />} />
+            <Route path="big-data/input-data" element={<UtilityBigDataInput />} />
+            <Route path="utility-consumption/big-data" element={<Navigate to="/big-data" replace />} />
             <Route path="settings" element={<Settings />} />
             <Route path="settings/machines" element={<MachinesConfigPage />} />
             <Route path="approvals" element={<Approvals />} />

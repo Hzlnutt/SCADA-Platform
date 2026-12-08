@@ -144,6 +144,18 @@ CHANGED_FILES="$(git diff --name-only "${OLD_SHA}" "${REMOTE_SHA}" 2>/dev/null |
 git checkout -q -f "${GIT_BRANCH}"
 git reset --hard "${GIT_REMOTE}/${GIT_BRANCH}"
 
+# Ensure permanent backup directories exist on dedicated /data partition (if present)
+if [[ -d "/data" ]]; then
+  if [[ "$(id -u)" -eq 0 ]]; then
+    mkdir -p /data/scada-backups/big-data /data/scada-backups/postgres || true
+  else
+    mkdir -p /data/scada-backups/big-data /data/scada-backups/postgres 2>/dev/null || sudo mkdir -p /data/scada-backups/big-data /data/scada-backups/postgres 2>/dev/null || true
+  fi
+fi
+if [[ -f "${REPO_DIR}/deploy/backup-postgres.sh" ]]; then
+  chmod +x "${REPO_DIR}/deploy/backup-postgres.sh" 2>/dev/null || true
+fi
+
 # Auto-detect runtime mode if DEPLOY_MODE=auto
 detect_runtime_mode() {
   if [[ "${DEPLOY_MODE}" != "auto" ]]; then

@@ -287,6 +287,29 @@ export const Sidebar = () => {
 
       {openSections.penggunaanUtility && (
         <nav className="flex flex-col gap-0.5 mb-5 pl-2">
+          {/* Collapsible Big Data Item */}
+          <div className="mb-1">
+            <button
+              type="button"
+              onClick={() => toggleSection("bigData")}
+              className="flex w-full items-center justify-between py-1 text-left text-[11px] font-semibold text-[#47729f] dark:text-[#8bbce9] hover:text-[#002b5c] dark:hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <IconAnalytics />
+                <span>{t("sidebar.bigData")}</span>
+              </span>
+              <IconChevron open={Boolean(openSections.bigData)} />
+            </button>
+            {openSections.bigData && (
+              <div className="flex flex-col gap-0.5 mt-1 border-l border-[#acd3ff] dark:border-slate-800 ml-2.5 pl-1.5">
+                <NavItem to="/big-data" label="Dashboard 1" tone="scada" end />
+                <NavItem to="/big-data/dashboard-2" label="Dashboard 2" tone="scada" />
+                <NavItem to="/big-data/program-cep" label="Program CEP" tone="scada" />
+                {canAccessPmHealth && <NavItem to="/big-data/input-data" label="Input Data" tone="scada" />}
+              </div>
+            )}
+          </div>
+
           {/* Collapsible Electricity Item */}
           <div className="mb-1">
             <button

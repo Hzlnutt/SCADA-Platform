@@ -34,6 +34,52 @@ const LOCAL_CONFIG = {
 
 const BATCH_SIZE = 500;
 
+// Tabel kecil yang datanya bisa di-edit / di-import ulang di server.
+// Disinkronkan dengan UPSERT (ON CONFLICT ... DO UPDATE) TANPA pernah DELETE/TRUNCATE,
+// sehingga perubahan/re-import terbaru di server ikut ter-update ke laptop,
+// sedangkan baris yang sempat dihapus di server TETAP aman tersimpan di laptop.
+const UPSERT_TABLES: Record<string, string[]> = {
+  big_data_utility_yearly: ["year"],
+  big_data_utility_monthly: ["year", "month"],
+  big_data_program_cep: ["id"],
+};
+
+function mapPostgresColumnType(col: any): string {
+  let type: string = col.data_type;
+  if (type === "character varying") {
+    type = col.character_maximum_length ? `VARCHAR(${col.character_maximum_length})` : "VARCHAR";
+  } else if (type === "character") {
+    type = col.character_maximum_length ? `CHAR(${col.character_maximum_length})` : "CHAR";
+  } else if (type === "numeric") {
+    if (col.numeric_precision != null && col.numeric_scale != null) {
+      type = `NUMERIC(${col.numeric_precision},${col.numeric_scale})`;
+    } else {
+      type = "NUMERIC";
+    }
+  } else if (type === "timestamp without time zone") {
+    type = "TIMESTAMP WITHOUT TIME ZONE";
+  } else if (type === "timestamp with time zone") {
+    type = "TIMESTAMP WITH TIME ZONE";
+  } else if (type === "jsonb") {
+    type = "JSONB";
+  } else if (type === "json") {
+    type = "JSON";
+  } else if (type === "ARRAY" && typeof col.udt_name === "string" && col.udt_name.startsWith("_")) {
+    type = `${col.udt_name.slice(1).toUpperCase()}[]`;
+  } else if (type === "USER-DEFINED") {
+    type = "TEXT";
+  }
+  return type;
+}
+
+function formatParamValue(val: any, dataType?: string): any {
+  if (val === undefined || val === null) return null;
+  if (dataType === "jsonb" || dataType === "json") {
+    return typeof val === "string" ? val : JSON.stringify(val);
+  }
+  return val;
+}
+
 async function runSync() {
   const isForce = process.argv.includes("--force");
   const now = new Date();
@@ -127,15 +173,17 @@ async function runSync() {
       `, [table]);
       const tableExists = checkTableRes.rows[0].exists;
 
+      // Ambil definisi kolom terbaru dari server untuk replikasi / auto-tambah kolom baru
+      const ddlRes = await serverClient.query(`
+        SELECT column_name, data_type, udt_name, character_maximum_length, numeric_precision, numeric_scale, is_nullable, column_default
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = $1
+        ORDER BY ordinal_position
+      `, [table]);
+      const serverColNames = new Set<string>(ddlRes.rows.map((c: any) => c.column_name));
+
       // Jika belum ada di laptop, replikasi skema tabel dari server
       if (!tableExists) {
-        const ddlRes = await serverClient.query(`
-          SELECT column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable, column_default
-          FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = $1
-          ORDER BY ordinal_position
-        `, [table]);
-
         // Buat sequence terkait jika ada di default value
         for (const col of ddlRes.rows) {
           if (col.column_default && col.column_default.includes("nextval")) {
@@ -150,22 +198,7 @@ async function runSync() {
         }
 
         const colsDef = ddlRes.rows.map((col: any) => {
-          let type = col.data_type;
-          if (type === "character varying") {
-            type = col.character_maximum_length ? `VARCHAR(${col.character_maximum_length})` : "VARCHAR";
-          } else if (type === "numeric") {
-            if (col.numeric_precision && col.numeric_scale) {
-              type = `NUMERIC(${col.numeric_precision},${col.numeric_scale})`;
-            } else {
-              type = "NUMERIC";
-            }
-          } else if (type === "timestamp without time zone") {
-            type = "TIMESTAMP WITHOUT TIME ZONE";
-          } else if (type === "timestamp with time zone") {
-            type = "TIMESTAMP WITH TIME ZONE";
-          } else if (type === "USER-DEFINED") {
-            type = "TEXT";
-          }
+          const type = mapPostgresColumnType(col);
           const nullable = col.is_nullable === "NO" ? "NOT NULL" : "";
           const def = col.column_default ? `DEFAULT ${col.column_default}` : "";
           return `"${col.column_name}" ${type} ${nullable} ${def}`.trim();
@@ -186,7 +219,7 @@ async function runSync() {
             await localClient.query(`ALTER TABLE "${table}" ADD CONSTRAINT "${pk.conname}" ${pk.condef}`).catch(() => {});
           }
         } catch {}
-        
+
         // Salin index jika ada
         try {
           const indexRes = await serverClient.query(`
@@ -196,37 +229,110 @@ async function runSync() {
             await localClient.query(idx.indexdef).catch(() => {});
           }
         } catch {}
+      } else {
+        // Tabel sudah ada di laptop: cek apakah ada kolom baru di server dan tambahkan otomatis (non-destruktif)
+        const existingLocalColsRes = await localClient.query(`
+          SELECT column_name
+          FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = $1
+        `, [table]);
+        const existingLocalCols = new Set<string>(existingLocalColsRes.rows.map((c: any) => c.column_name));
+        const addedCols: string[] = [];
+
+        for (const col of ddlRes.rows) {
+          if (!existingLocalCols.has(col.column_name)) {
+            if (col.column_default && col.column_default.includes("nextval")) {
+              const match = col.column_default.match(/nextval\('([^']+)'/);
+              if (match) {
+                const seqName = match[1].split(".").pop()?.replace(/"/g, "") || "";
+                if (seqName) {
+                  await localClient.query(`CREATE SEQUENCE IF NOT EXISTS "${seqName}"`).catch(() => {});
+                }
+              }
+            }
+            const type = mapPostgresColumnType(col);
+            const def = col.column_default ? `DEFAULT ${col.column_default}` : "";
+            // Hanya pasang NOT NULL jika ada DEFAULT agar aman untuk tabel lama yang sudah berisi data
+            const nullable = col.is_nullable === "NO" && def ? "NOT NULL" : "";
+            await localClient.query(
+              `ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "${col.column_name}" ${type} ${nullable} ${def}`.trim()
+            );
+            addedCols.push(col.column_name);
+          }
+        }
+        if (addedCols.length > 0) {
+          process.stdout.write(`[+kolom: ${addedCols.join(", ")}] `);
+        }
+
+        // Pastikan constraint PK/UNIQUE juga tersedia pada tabel UPSERT agar ON CONFLICT selalu valid
+        if (UPSERT_TABLES[table]) {
+          try {
+            const pkRes = await serverClient.query(`
+              SELECT c.conname, pg_get_constraintdef(c.oid) as condef
+              FROM pg_constraint c
+              JOIN pg_namespace n ON n.oid = c.connamespace
+              JOIN pg_class cl ON cl.oid = c.conrelid
+              WHERE n.nspname = 'public' AND cl.relname = $1 AND c.contype IN ('p', 'u')
+            `, [table]);
+            for (const pk of pkRes.rows) {
+              await localClient.query(`ALTER TABLE "${table}" ADD CONSTRAINT "${pk.conname}" ${pk.condef}`).catch(() => {});
+            }
+          } catch {}
+        }
       }
 
-      // Periksa kolom tabel (apakah memiliki id atau t_stamp)
+      // Periksa kolom tabel lokal yang juga ada di server
       const colCheckRes = await localClient.query(`
-        SELECT column_name, data_type 
+        SELECT column_name, data_type, column_default
         FROM information_schema.columns 
         WHERE table_schema = 'public' AND table_name = $1
+        ORDER BY ordinal_position
       `, [table]);
-      const colNames = colCheckRes.rows.map((c: any) => c.column_name);
-      const hasTstamp = colNames.includes("t_stamp");
-      const hasId = colNames.includes("id");
+      const colMetaByName = new Map<string, { data_type: string; column_default: string | null }>();
+      for (const c of colCheckRes.rows) {
+        colMetaByName.set(c.column_name, { data_type: c.data_type, column_default: c.column_default });
+      }
+      const allColNames = colCheckRes.rows
+        .map((c: any) => c.column_name as string)
+        .filter((name: string) => serverColNames.has(name));
+      const hasTstamp = allColNames.includes("t_stamp");
+      const hasId = allColNames.includes("id");
 
-      // Cek data terakhir yang ada di database laptop
+      const upsertConflictCols = UPSERT_TABLES[table];
+      const isUpsertTable = Boolean(
+        upsertConflictCols && upsertConflictCols.every((k) => allColNames.includes(k))
+      );
+
+      // Untuk tabel UPSERT dengan kunci natural (mis. year+month), lewati kolom serial `id`
+      // agar tidak bentrok PK jika server sempat reset baseline / hapus+import ulang bulan.
+      const idHasSerialDefault = Boolean(colMetaByName.get("id")?.column_default?.includes("nextval"));
+      const colNames = isUpsertTable && upsertConflictCols && !upsertConflictCols.includes("id") && idHasSerialDefault
+        ? allColNames.filter((c) => c !== "id")
+        : allColNames;
+
+      // Cek data terakhir yang ada di database laptop (dilewati untuk tabel UPSERT agar editan lama ikut ter-sync)
       let maxVal: any = null;
       let orderCol = "";
-      if (hasTstamp) {
-        orderCol = "t_stamp";
-        const maxRes = await localClient.query(`SELECT MAX("t_stamp") as max_val FROM "${table}"`);
-        maxVal = maxRes.rows[0]?.max_val;
-      } else if (hasId) {
-        orderCol = "id";
-        const maxRes = await localClient.query(`SELECT MAX("id") as max_val FROM "${table}"`);
-        maxVal = maxRes.rows[0]?.max_val;
+      if (!isUpsertTable) {
+        if (hasTstamp) {
+          orderCol = "t_stamp";
+          const maxRes = await localClient.query(`SELECT MAX("t_stamp") as max_val FROM "${table}"`);
+          maxVal = maxRes.rows[0]?.max_val;
+        } else if (hasId) {
+          orderCol = "id";
+          const maxRes = await localClient.query(`SELECT MAX("id") as max_val FROM "${table}"`);
+          maxVal = maxRes.rows[0]?.max_val;
+        }
       }
 
-      // Buat Query untuk mengambil data dari server
+      // Buat Query untuk mengambil data dari server (TANPA pernah menghapus data lokal)
       let query = `SELECT * FROM "${table}"`;
       const queryParams: any[] = [];
       let isFirstTime = false;
 
-      if (maxVal === null || maxVal === undefined) {
+      if (isUpsertTable && upsertConflictCols) {
+        query += ` ORDER BY ${upsertConflictCols.map((c) => `"${c}" ASC`).join(", ")}`;
+      } else if (maxVal === null || maxVal === undefined) {
         // PERTAMA KALI: Masukkan semua data
         isFirstTime = true;
         if (orderCol) {
@@ -246,29 +352,42 @@ async function runSync() {
         continue;
       }
 
-      // Masukkan baris baru ke database laptop (secara batch)
+      // Masukkan baris baru (atau perbarui via UPSERT untuk tabel mutable) ke database laptop secara batch
       const quotedCols = colNames.map(c => `"${c}"`).join(", ");
-      
-      // Deteksi conflict target berdasarkan primary key atau unique constraint yang valid
+
+      // Deteksi conflict clause: UPSERT (DO UPDATE) untuk UPSERT_TABLES, atau append-only (DO NOTHING)
       let onConflictClause = "";
-      try {
-        const constraintRes = await localClient.query(`
-          SELECT pg_get_constraintdef(c.oid) as condef
-          FROM pg_constraint c
-          JOIN pg_namespace n ON n.oid = c.connamespace
-          JOIN pg_class cl ON cl.oid = c.conrelid
-          WHERE n.nspname = 'public' AND cl.relname = $1 AND c.contype IN ('p', 'u')
-          ORDER BY c.contype ASC
-          LIMIT 1
-        `, [table]);
-        if (constraintRes.rows.length > 0) {
-          const condef = constraintRes.rows[0].condef;
-          const match = condef.match(/\(([^)]+)\)/);
-          if (match) {
-            onConflictClause = `ON CONFLICT (${match[1]}) DO NOTHING`;
-          }
+      if (isUpsertTable && upsertConflictCols) {
+        const conflictTarget = upsertConflictCols.map((c) => `"${c}"`).join(", ");
+        const updatableCols = colNames.filter(
+          (c) => !upsertConflictCols.includes(c) && c !== "id"
+        );
+        if (updatableCols.length > 0) {
+          const setClause = updatableCols.map((c) => `"${c}" = EXCLUDED."${c}"`).join(", ");
+          onConflictClause = `ON CONFLICT (${conflictTarget}) DO UPDATE SET ${setClause}`;
+        } else {
+          onConflictClause = `ON CONFLICT (${conflictTarget}) DO NOTHING`;
         }
-      } catch {}
+      } else {
+        try {
+          const constraintRes = await localClient.query(`
+            SELECT pg_get_constraintdef(c.oid) as condef
+            FROM pg_constraint c
+            JOIN pg_namespace n ON n.oid = c.connamespace
+            JOIN pg_class cl ON cl.oid = c.conrelid
+            WHERE n.nspname = 'public' AND cl.relname = $1 AND c.contype IN ('p', 'u')
+            ORDER BY c.contype ASC
+            LIMIT 1
+          `, [table]);
+          if (constraintRes.rows.length > 0) {
+            const condef = constraintRes.rows[0].condef;
+            const match = condef.match(/\(([^)]+)\)/);
+            if (match) {
+              onConflictClause = `ON CONFLICT (${match[1]}) DO NOTHING`;
+            }
+          }
+        } catch {}
+      }
 
       let insertedCount = 0;
       for (let i = 0; i < rows.length; i += BATCH_SIZE) {
@@ -280,7 +399,7 @@ async function runSync() {
         for (const row of batch) {
           const rowPlaceholders: string[] = [];
           for (const col of colNames) {
-            valuesArr.push(row[col] !== undefined ? row[col] : null);
+            valuesArr.push(formatParamValue(row[col], colMetaByName.get(col)?.data_type));
             rowPlaceholders.push(`$${paramIdx++}`);
           }
           valuePlaceholders.push(`(${rowPlaceholders.join(", ")})`);
@@ -298,7 +417,7 @@ async function runSync() {
         } catch (err: any) {
           // Fallback baris demi baris jika ada batch error
           for (const row of batch) {
-            const rowVals = colNames.map(c => row[c] !== undefined ? row[c] : null);
+            const rowVals = colNames.map(c => formatParamValue(row[c], colMetaByName.get(c)?.data_type));
             const rowHolders = colNames.map((_, idx) => `$${idx + 1}`).join(", ");
             await localClient.query(
               `INSERT INTO "${table}" (${quotedCols}) VALUES (${rowHolders}) ${onConflictClause}`,
@@ -315,8 +434,12 @@ async function runSync() {
         `).catch(() => {});
       }
 
-      const statusTag = isFirstTime ? "🎉 INITIAL FULL SYNC" : "⚡ INCREMENTAL SYNC";
-      console.log(`${statusTag}: +${insertedCount} baris baru dimasukkan.`);
+      if (isUpsertTable) {
+        console.log(`🔄 UPSERT SYNC (tanpa hapus): ${insertedCount} baris disinkronkan/diperbarui.`);
+      } else {
+        const statusTag = isFirstTime ? "🎉 INITIAL FULL SYNC" : "⚡ INCREMENTAL SYNC";
+        console.log(`${statusTag}: +${insertedCount} baris baru dimasukkan.`);
+      }
       totalSyncedRows += insertedCount;
     }
 
