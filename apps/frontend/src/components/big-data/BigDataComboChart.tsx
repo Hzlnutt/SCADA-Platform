@@ -173,25 +173,49 @@ export function BigDataComboChart({
       labels,
       datasets: series.map((s) => {
         if (s.type === "bar") {
-          const bgColors =
-            s.highlightIndex !== undefined && s.highlightIndex >= 0
-              ? s.data.map((_, idx) =>
-                  idx === s.highlightIndex
-                    ? s.highlightColor ?? s.color
-                    : s.fillColor ?? s.color
-                )
-              : s.fillColor ?? s.color;
+          const makeBarColor = (
+            ctx: { chart: ChartJSInstance; dataIndex: number },
+            base: string,
+            isHighlight: boolean
+          ) => {
+            const { chart } = ctx;
+            const area = chart.chartArea;
+            if (!area) return base;
+            const grad = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+            if (isHighlight) {
+              grad.addColorStop(0, base);
+              grad.addColorStop(1, isDark ? "rgba(56, 189, 248, 0.14)" : "rgba(37, 99, 235, 0.12)");
+            } else {
+              grad.addColorStop(0, base);
+              grad.addColorStop(1, isDark ? "rgba(148, 163, 184, 0.05)" : "rgba(147, 197, 253, 0.10)");
+            }
+            return grad;
+          };
 
           return {
             type: "bar" as const,
             label: s.label,
             data: s.data,
-            backgroundColor: bgColors,
-            borderColor: s.color,
-            borderWidth: 1,
-            borderRadius: 6,
-            barPercentage: 0.76,
-            categoryPercentage: 0.84,
+            backgroundColor: (ctx: any) => {
+              const isHi =
+                s.highlightIndex !== undefined &&
+                s.highlightIndex >= 0 &&
+                ctx.dataIndex === s.highlightIndex;
+              const base = isHi ? (s.highlightColor ?? s.color) : (s.fillColor ?? s.color);
+              return makeBarColor(ctx, base, isHi);
+            },
+            borderColor: (ctx: any) => {
+              const isHi =
+                s.highlightIndex !== undefined &&
+                s.highlightIndex >= 0 &&
+                ctx.dataIndex === s.highlightIndex;
+              return isHi ? (s.highlightColor ?? s.color) : s.color;
+            },
+            borderWidth: 0.75,
+            borderRadius: { topLeft: 7, topRight: 7, bottomLeft: 0, bottomRight: 0 },
+            borderSkipped: "bottom" as const,
+            barPercentage: 0.72,
+            categoryPercentage: 0.82,
             yAxisID: s.yAxisID ?? "y",
             order: s.order ?? 10
           };
@@ -203,14 +227,17 @@ export function BigDataComboChart({
           data: s.data,
           borderColor: s.color,
           backgroundColor: s.fillColor ?? s.color,
-          borderWidth: s.borderWidth ?? 2.5,
+          borderWidth: s.borderWidth ?? 2.6,
           borderDash: s.dashed ? [6, 4] : undefined,
-          pointRadius: s.pointRadius ?? (s.dashed ? 0 : 4),
-          pointHoverRadius: 7,
+          borderCapStyle: "round" as const,
+          borderJoinStyle: "round" as const,
+          pointRadius: s.pointRadius ?? (s.dashed ? 0 : compact ? 3.2 : 4),
+          pointHoverRadius: s.dashed ? 0 : 7,
+          pointHoverBorderWidth: 3,
           pointBackgroundColor: isDark ? "#0f172a" : "#ffffff",
           pointBorderColor: s.color,
-          pointBorderWidth: 2.2,
-          tension: 0.22,
+          pointBorderWidth: 2.3,
+          tension: s.dashed ? 0 : 0.34,
           spanGaps: s.spanGaps ?? false,
           yAxisID: s.yAxisID ?? "y",
           order: s.order ?? 1
@@ -220,14 +247,16 @@ export function BigDataComboChart({
   }, [labels, series, isDark]);
 
   const options = useMemo<ChartOptions<"bar">>(() => {
-    const gridColor = isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(148, 163, 184, 0.22)";
+    const gridColor = isDark ? "rgba(148, 163, 184, 0.11)" : "rgba(100, 116, 139, 0.13)";
     const tickColor = isDark ? "#cbd5e1" : "#475569";
 
     const scales: Record<string, any> = {
       x: {
+        border: { display: false },
         grid: { display: false },
         ticks: {
           color: tickColor,
+          padding: 6,
           autoSkip: false,
           maxRotation: 0,
           minRotation: 0,
@@ -243,7 +272,8 @@ export function BigDataComboChart({
         position: "left",
         min: leftMin,
         max: leftMax,
-        grid: { color: gridColor },
+        border: { display: false, dash: [4, 4] },
+        grid: { color: gridColor, tickLength: 0 },
         title: leftAxisLabel
           ? {
               display: true,
@@ -283,6 +313,7 @@ export function BigDataComboChart({
         position: "right",
         min: rightMin,
         max: rightMax,
+        border: { display: false },
         grid: { drawOnChartArea: false },
         title: rightAxisLabel
           ? {
@@ -333,15 +364,16 @@ export function BigDataComboChart({
         },
         tooltip: {
           enabled: true,
-          backgroundColor: isDark ? "rgba(15, 23, 42, 0.96)" : "rgba(255, 255, 255, 0.98)",
-          titleColor: isDark ? "#f8fafc" : "#002b5c",
-          bodyColor: isDark ? "#e2e8f0" : "#1e293b",
-          borderColor: isDark ? "#475569" : "#94a3b8",
-          borderWidth: 1.2,
-          cornerRadius: 12,
+          usePointStyle: true,
+          backgroundColor: isDark ? "rgba(15, 23, 42, 0.96)" : "rgba(15, 23, 42, 0.93)",
+          titleColor: "#f8fafc",
+          bodyColor: "#e2e8f0",
+          borderColor: isDark ? "rgba(148, 163, 184, 0.28)" : "rgba(56, 189, 248, 0.28)",
+          borderWidth: 1,
+          cornerRadius: 14,
           padding: 14,
-          boxWidth: 12,
-          boxHeight: 12,
+          boxWidth: 10,
+          boxHeight: 10,
           boxPadding: 8,
           titleMarginBottom: 8,
           bodySpacing: 7,

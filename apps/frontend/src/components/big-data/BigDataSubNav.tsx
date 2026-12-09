@@ -15,23 +15,22 @@ const BASE_TABS: Array<{ id: BigDataActiveTab; to: string; label: string; restri
 ];
 
 /**
- * Uniform navigation tab strip shared across all Big Data pages:
+ * Uniform segmented navigation rail shared across all Big Data pages:
  * Dashboard 1 | Dashboard 2 | Program CEP | Input Data (uniform styling, no lock icon).
  */
 export function BigDataSubNav({ active, canEditBigData }: BigDataSubNavProps) {
   const visibleTabs = BASE_TABS.filter((tab) => !tab.restricted || canEditBigData);
 
   return (
-    <div className="flex items-center gap-2 overflow-x-auto scrollbar-thin whitespace-nowrap py-0.5">
+    <div className="inline-flex max-w-full items-center gap-1 overflow-x-auto scrollbar-thin whitespace-nowrap rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/90 dark:bg-slate-800/80 p-1">
       {visibleTabs.map((tab) => {
         const isActive = tab.id === active;
         if (isActive) {
           return (
             <span
               key={tab.id}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 text-white text-[13px] font-extrabold shadow-sm"
+              className="inline-flex items-center px-4 py-1.5 rounded-lg bg-sky-600 text-white text-[13px] sm:text-sm font-bold shadow-[0_2px_10px_rgba(2,132,199,0.28)]"
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-300" />
               {tab.label}
             </span>
           );
@@ -40,7 +39,7 @@ export function BigDataSubNav({ active, canEditBigData }: BigDataSubNavProps) {
           <Link
             key={tab.id}
             to={tab.to}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-800 dark:hover:bg-slate-700 dark:hover:text-white text-slate-700 dark:text-slate-200 text-[13px] font-bold transition"
+            className="inline-flex items-center px-4 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700/80 hover:text-sky-700 dark:hover:text-white hover:shadow-xs text-[13px] sm:text-sm font-semibold transition"
           >
             {tab.label}
           </Link>

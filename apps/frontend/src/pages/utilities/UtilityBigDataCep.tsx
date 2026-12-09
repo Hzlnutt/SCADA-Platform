@@ -3,15 +3,28 @@ import { PageHeader } from "../../components/ui/PageHeader";
 import { BigDataSubNav } from "../../components/big-data/BigDataSubNav";
 import { BigDataUnlockModal } from "../../components/big-data/BigDataModals";
 import {
+  readStoredFontSize,
+  saveStoredFontSize,
+  SpreadsheetContextMenu,
+  SpreadsheetFormatBar
+} from "../../components/big-data/SpreadsheetFormatBar";
+import {
   downloadStyledBigDataExcelApi,
   fetchProgramCepApi,
+  flushProgramCepBatchKeepalive,
   importProgramCepApi,
   parseProgramCepExcelFile,
   saveProgramCepBatchApi,
+  type BigDataCellStyle,
+  type BigDataCellStylesMap,
   type BigDataCepItem
 } from "../../data/bigDataDashboard1";
 import { useAuthStore } from "../../store/auth.store";
-import { useBigDataEditStore } from "../../store/bigDataEdit.store";
+import {
+  trackBigDataSave,
+  useBigDataEditStore,
+  waitForPendingBigDataSaves
+} from "../../store/bigDataEdit.store";
 import { isSeniorUnitHeadOrAdmin } from "../../utils/roles";
 import {
   copyTextSafe,
@@ -33,6 +46,7 @@ interface CepGridRow {
   beforeText: string;
   afterText: string;
   resultText: string;
+  styles: BigDataCellStylesMap;
 }
 
 interface CellCoord {
@@ -50,16 +64,58 @@ interface CellRange {
 const CEP_COLS: Array<{
   field: CepField;
   label: string;
-  widthClass: string;
+  baseWidth: number;
+  isFlex?: boolean;
   multiline?: boolean;
   align?: "left" | "center";
 }> = [
-  { field: "year", label: "Tahun", widthClass: "w-[90px]", align: "center" },
-  { field: "machine", label: "Mesin", widthClass: "w-[220px]", multiline: true, align: "left" },
-  { field: "beforeText", label: "Before", widthClass: "min-w-[240px]", multiline: true, align: "left" },
-  { field: "afterText", label: "After", widthClass: "min-w-[260px]", multiline: true, align: "left" },
-  { field: "resultText", label: "Hasil", widthClass: "w-[230px]", multiline: true, align: "center" }
+  { field: "year", label: "Tahun", baseWidth: 96, align: "center" },
+  { field: "machine", label: "Mesin", baseWidth: 220, multiline: true, align: "left" },
+  { field: "beforeText", label: "Before", baseWidth: 260, isFlex: true, multiline: true, align: "left" },
+  { field: "afterText", label: "After", baseWidth: 280, isFlex: true, multiline: true, align: "left" },
+  { field: "resultText", label: "Hasil", baseWidth: 230, multiline: true, align: "center" }
 ];
+
+function cloneStylesMap(styles: BigDataCellStylesMap | undefined): BigDataCellStylesMap {
+  const out: BigDataCellStylesMap = {};
+  if (!styles) return out;
+  for (const [k, v] of Object.entries(styles)) {
+    if (v && (v.bg || v.fg || v.bold)) out[k] = { ...v };
+  }
+  return out;
+}
+
+function mergeCellStyle(
+  existing: BigDataCellStylesMap,
+  field: string,
+  patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null
+): BigDataCellStylesMap {
+  const next = cloneStylesMap(existing);
+  if (patch === null) {
+    delete next[field];
+    return next;
+  }
+  const cur: BigDataCellStyle = { ...(next[field] ?? {}) };
+  if (patch.bg !== undefined) {
+    if (patch.bg) cur.bg = patch.bg;
+    else delete cur.bg;
+  }
+  if (patch.fg !== undefined) {
+    if (patch.fg) cur.fg = patch.fg;
+    else delete cur.fg;
+  }
+  if (patch.bold !== undefined) {
+    if (patch.bold) cur.bold = true;
+    else delete cur.bold;
+  }
+  if (cur.bg || cur.fg || cur.bold) next[field] = cur;
+  else delete next[field];
+  return next;
+}
+
+function cepRowHasStyle(r: CepGridRow): boolean {
+  return Boolean(r.styles && Object.keys(r.styles).length > 0);
+}
 
 function toCepGridRow(item: BigDataCepItem): CepGridRow {
   return {
@@ -70,7 +126,8 @@ function toCepGridRow(item: BigDataCepItem): CepGridRow {
     machine: item.machine ?? "",
     beforeText: item.beforeText ?? "",
     afterText: item.afterText ?? "",
-    resultText: item.resultText ?? ""
+    resultText: item.resultText ?? "",
+    styles: cloneStylesMap(item.cellStyles)
   };
 }
 
@@ -84,7 +141,8 @@ function createAutoCepRow(index: number, defaultYear: number | null): CepGridRow
     machine: "",
     beforeText: "",
     afterText: "",
-    resultText: ""
+    resultText: "",
+    styles: {}
   };
 }
 
@@ -125,11 +183,29 @@ function applyCepField(row: CepGridRow, field: CepField, raw: string): CepGridRo
   return { ...row, [field]: raw, dirty: true, isAuto: false };
 }
 
+interface CepBatchOp {
+  template: CepGridRow;
+  ops: Array<{ field: CepField; val: string }>;
+  styleOps?: Array<{ field: CepField; patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null }>;
+}
+
 function applyCepOps(
   prev: CepGridRow[],
-  opsByUid: Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>,
+  opsByUid: Map<string, CepBatchOp>,
   seqRef: React.MutableRefObject<number>
 ): CepGridRow[] {
+  const applyEntry = (base: CepGridRow, entry: CepBatchOp): CepGridRow => {
+    let next = entry.ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), base);
+    if (entry.styleOps && entry.styleOps.length > 0) {
+      let styles = cloneStylesMap(next.styles);
+      for (const sop of entry.styleOps) {
+        styles = mergeCellStyle(styles, sop.field, sop.patch);
+      }
+      next = { ...next, styles, dirty: true, isAuto: false };
+    }
+    return next;
+  };
+
   const updated: CepGridRow[] = [];
   const handled = new Set<string>();
 
@@ -140,8 +216,8 @@ function applyCepOps(
       continue;
     }
     handled.add(row.uid);
-    const next = entry.ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), row);
-    if (next.id === null && !cepRowHasData(next)) {
+    const next = applyEntry(row, entry);
+    if (next.id === null && !cepRowHasData(next) && !cepRowHasStyle(next)) {
       continue;
     }
     updated.push(next);
@@ -154,16 +230,19 @@ function applyCepOps(
       uid: `new_${seqRef.current++}`,
       id: null,
       dirty: true,
-      isAuto: false
+      isAuto: false,
+      styles: cloneStylesMap(entry.template.styles)
     };
-    const next = entry.ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), materialized);
-    if (cepRowHasData(next)) {
+    const next = applyEntry(materialized, entry);
+    if (cepRowHasData(next) || cepRowHasStyle(next)) {
       updated.push(next);
     }
   }
 
   return updated;
 }
+
+const CEP_FONT_SIZE_KEY = "widatra_bigdata_cep_font_px";
 
 export default function UtilityBigDataCep() {
   const role = useAuthStore((s) => s.user?.role ?? "user");
@@ -180,19 +259,56 @@ export default function UtilityBigDataCep() {
   const skipBlurRef = useRef<boolean>(false);
   const seqRef = useRef(1);
 
-  const [serverItems, setServerItems] = useState<BigDataCepItem[]>([]);
+  const [, setServerItems] = useState<BigDataCepItem[]>([]);
   const [rows, setRows] = useState<CepGridRow[]>([]);
   const [deletedIds, setDeletedIds] = useState<number[]>([]);
   const [undoStack, setUndoStack] = useState<CepGridRow[][]>([]);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   const [importing, setImporting] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
   const [unlockModalOpen, setUnlockModalOpen] = useState<boolean>(false);
   const [filterYear, setFilterYear] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [fontSize, setFontSize] = useState<number>(() => readStoredFontSize(CEP_FONT_SIZE_KEY, 15));
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    canDeleteRows: boolean;
+    rowCount: number;
+  } | null>(null);
+
+  // Autosave sequencing refs (prevents duplicate INSERTs across rapid typing & unmount flushes)
+  const isMountedRef = useRef<boolean>(true);
+  const editRevRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const inFlightRevRef = useRef<number>(-1);
+  const lastFlushedRevRef = useRef<number>(-1);
+  const activeSavePromiseRef = useRef<Promise<Record<string, number>> | null>(null);
+  const assignedIdsRef = useRef<Record<string, number>>({});
+  const rerunAfterFlightRef = useRef<boolean>(false);
+  const lockAfterFlightRef = useRef<boolean>(false);
+
+  const handleChangeFontSize = useCallback((next: number) => {
+    const clamped = Math.max(11, Math.min(24, Math.round(next)));
+    setFontSize(clamped);
+    saveStoredFontSize(CEP_FONT_SIZE_KEY, clamped);
+  }, []);
+
+  const sizing = useMemo(() => {
+    const scale = fontSize / 15;
+    return {
+      scale,
+      cellPadY: Math.max(6, Math.round(fontSize * 0.6)),
+      cellPadX: Math.max(8, Math.round(fontSize * 0.85)),
+      headerFontSize: Math.max(12, Math.round(fontSize * 0.96)),
+      handleSize: Math.max(9, Math.round(fontSize * 0.65)),
+      tableMinW: Math.round(960 * scale)
+    };
+  }, [fontSize]);
 
   const [anchor, setAnchor] = useState<CellCoord | null>(null);
   const [focusCell, setFocusCell] = useState<CellCoord | null>(null);
@@ -214,9 +330,9 @@ export default function UtilityBigDataCep() {
       setServerItems(items);
       const savedDraft = preserveActiveDraft ? useBigDataEditStore.getState().cepDraft : null;
       if (preserveActiveDraft && useBigDataEditStore.getState().editingEnabled && savedDraft) {
-        const cleaned = (savedDraft.rows as CepGridRow[]).filter(
-          (r) => !r.isAuto && (r.id !== null || cepRowHasData(r))
-        );
+        const cleaned = (savedDraft.rows as CepGridRow[])
+          .map((r) => ({ ...r, styles: cloneStylesMap(r.styles) }))
+          .filter((r) => !r.isAuto && (r.id !== null || cepRowHasData(r) || cepRowHasStyle(r)));
         setRows(cleaned);
         setDeletedIds(savedDraft.deletedIds);
       } else {
@@ -231,9 +347,17 @@ export default function UtilityBigDataCep() {
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchProgramCepApi()
+    waitForPendingBigDataSaves()
+      .then(() => fetchProgramCepApi())
       .then((data) => {
         if (active) hydrate(data, true);
       })
@@ -273,6 +397,8 @@ export default function UtilityBigDataCep() {
       setFocusCell(null);
       setFillSourceRange(null);
       setFillTarget(null);
+      setContextMenu(null);
+      setSaveStatus("idle");
     }
   }, [isUnlocked]);
 
@@ -360,13 +486,58 @@ export default function UtilityBigDataCep() {
   }, [fillSourceRange, fillTarget]);
 
   const pushUndo = useCallback((snap: CepGridRow[]) => {
-    setUndoStack((prev) => [...prev.slice(-39), snap.map((r) => ({ ...r }))]);
+    editRevRef.current += 1;
+    setUndoStack((prev) => [...prev.slice(-39), snap.map((r) => ({ ...r, styles: cloneStylesMap(r.styles) }))]);
   }, []);
 
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
-      setRows(prev[prev.length - 1]);
+      const targetSnap = prev[prev.length - 1];
+      editRevRef.current += 1;
+      setRows((current) => {
+        const curByUid = new Map(current.map((r) => [r.uid, r]));
+        const snapUids = new Set(targetSnap.map((r) => r.uid));
+
+        // Any already-persisted row absent from snapshot must be deleted in DB
+        const toDelete: number[] = [];
+        for (const cr of current) {
+          const resolvedId = cr.id ?? assignedIdsRef.current[cr.uid] ?? null;
+          if (resolvedId !== null && !snapUids.has(cr.uid)) {
+            toDelete.push(resolvedId);
+          }
+        }
+        if (toDelete.length > 0) {
+          setDeletedIds((prevDel) => {
+            const next = [...prevDel];
+            for (const id of toDelete) {
+              if (!next.includes(id)) next.push(id);
+            }
+            return next;
+          });
+        }
+
+        const rowSig = (r: CepGridRow) =>
+          JSON.stringify([r.year, r.machine, r.beforeText, r.afterText, r.resultText, r.styles]);
+
+        const restoredIds = new Set<number>();
+        const restored = targetSnap.map((sr) => {
+          const existing = curByUid.get(sr.uid);
+          const resolvedId = existing?.id ?? sr.id ?? assignedIdsRef.current[sr.uid] ?? null;
+          if (resolvedId !== null) restoredIds.add(resolvedId);
+          const changed = !existing || rowSig(existing) !== rowSig(sr);
+          return {
+            ...sr,
+            id: resolvedId,
+            styles: cloneStylesMap(sr.styles),
+            dirty: sr.dirty || changed
+          };
+        });
+        if (restoredIds.size > 0) {
+          setDeletedIds((prevDel) => prevDel.filter((id) => !restoredIds.has(id)));
+        }
+        return restored;
+      });
       return prev.slice(0, -1);
     });
   }, []);
@@ -379,7 +550,7 @@ export default function UtilityBigDataCep() {
       if (!target || !col) return;
       if (val === getCepCellStr(target, col.field)) return;
       pushUndo(rows);
-      const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+      const opsByUid = new Map<string, CepBatchOp>();
       opsByUid.set(target.uid, { template: target, ops: [{ field: col.field, val }] });
       setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
     },
@@ -429,7 +600,7 @@ export default function UtilityBigDataCep() {
       const defaultYr =
         filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : null;
 
-      const working = rows.map((r) => ({ ...r }));
+      const working = rows.map((r) => ({ ...r, styles: cloneStylesMap(r.styles) }));
       const byUid = new Map<string, CepGridRow>();
       for (const r of working) byUid.set(r.uid, r);
 
@@ -453,7 +624,8 @@ export default function UtilityBigDataCep() {
             machine: "",
             beforeText: "",
             afterText: "",
-            resultText: ""
+            resultText: "",
+            styles: {}
           };
           isNew = true;
         }
@@ -488,7 +660,7 @@ export default function UtilityBigDataCep() {
 
       if (!touchedAny) return;
       pushUndo(rows);
-      setRows(working.filter((r) => r.id !== null || cepRowHasData(r)));
+      setRows(working.filter((r) => r.id !== null || cepRowHasData(r) || cepRowHasStyle(r)));
       if (touchedOtherYear) setFilterYear("all");
       if (search.trim()) setSearch("");
       setAnchor({ r: startR, c: startC });
@@ -500,13 +672,93 @@ export default function UtilityBigDataCep() {
     [isUnlocked, selectionRange, filterYear, rows, visibleRows, search, pushUndo]
   );
 
+  const applyStyleToSelection = useCallback(
+    (patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null) => {
+      if (!isUnlocked || !selectionRange) return;
+      const opsByUid = new Map<string, CepBatchOp>();
+      for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+        const row = visibleRows[r];
+        if (!row) continue;
+        for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+          const col = CEP_COLS[c];
+          if (!col) continue;
+          const entry = opsByUid.get(row.uid) ?? { template: row, ops: [], styleOps: [] };
+          entry.styleOps!.push({ field: col.field, patch });
+          opsByUid.set(row.uid, entry);
+        }
+      }
+      if (opsByUid.size > 0) {
+        pushUndo(rows);
+        setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
+      }
+      focusProxy();
+    },
+    [isUnlocked, selectionRange, visibleRows, rows, pushUndo, focusProxy]
+  );
+
+  const isActiveBold = useMemo(() => {
+    if (!anchor) return false;
+    const row = visibleRows[anchor.r];
+    const col = CEP_COLS[anchor.c];
+    if (!row || !col) return false;
+    return Boolean(row.styles?.[col.field]?.bold);
+  }, [anchor, visibleRows]);
+
+  const handleToggleBold = useCallback(() => {
+    applyStyleToSelection({ bold: !isActiveBold });
+  }, [applyStyleToSelection, isActiveBold]);
+
+  const clearSelectedValues = useCallback(() => {
+    if (!isUnlocked || !selectionRange) return;
+    const opsByUid = new Map<string, CepBatchOp>();
+    for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+      const target = visibleRows[r];
+      if (!target || target.isAuto) continue;
+      for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+        const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
+        entry.ops.push({ field: CEP_COLS[c].field, val: "" });
+        opsByUid.set(target.uid, entry);
+      }
+    }
+    if (opsByUid.size > 0) {
+      pushUndo(rows);
+      setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
+    }
+    focusProxy();
+  }, [isUnlocked, selectionRange, visibleRows, rows, pushUndo, focusProxy]);
+
+  const deleteSelectedRows = useCallback(() => {
+    if (!isUnlocked || !selectionRange) return;
+    const targets: CepGridRow[] = [];
+    for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+      const row = visibleRows[r];
+      if (row && !row.isAuto) targets.push(row);
+    }
+    if (targets.length === 0) return;
+    const targetUids = new Set(targets.map((t) => t.uid));
+    pushUndo(rows);
+    setRows((prev) => prev.filter((r) => !targetUids.has(r.uid)));
+    const dbIds = targets.map((t) => t.id).filter((id): id is number => id !== null);
+    if (dbIds.length > 0) {
+      setDeletedIds((prev) => {
+        const next = [...prev];
+        for (const id of dbIds) {
+          if (!next.includes(id)) next.push(id);
+        }
+        return next;
+      });
+    }
+    setEditingCell(null);
+    focusProxy();
+  }, [isUnlocked, selectionRange, visibleRows, rows, pushUndo, focusProxy]);
+
   // Finalize drag selection or multi-cell fill-handle copy-down
   useEffect(() => {
     if (!isSelectingRange && !fillSourceRange) return;
     const onUp = () => {
       if (fillSourceRange && fillPreviewRange) {
         const srcHeight = fillSourceRange.r2 - fillSourceRange.r1 + 1;
-        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+        const opsByUid = new Map<string, CepBatchOp>();
 
         for (let r = fillPreviewRange.r1; r <= fillPreviewRange.r2; r++) {
           if (r >= fillSourceRange.r1 && r <= fillSourceRange.r2) continue;
@@ -518,8 +770,15 @@ export default function UtilityBigDataCep() {
           for (let c = fillPreviewRange.c1; c <= fillPreviewRange.c2; c++) {
             const col = CEP_COLS[c];
             if (!col) continue;
-            const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [] };
+            const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [], styleOps: [] };
             entry.ops.push({ field: col.field, val: getCepCellStr(srcRow, col.field) });
+            const srcStyle = srcRow.styles?.[col.field];
+            if (srcStyle) {
+              entry.styleOps!.push({
+                field: col.field,
+                patch: { bg: srcStyle.bg ?? null, fg: srcStyle.fg ?? null, bold: srcStyle.bold ?? null }
+              });
+            }
             opsByUid.set(targetRow.uid, entry);
           }
         }
@@ -553,7 +812,7 @@ export default function UtilityBigDataCep() {
       if (range.r2 >= endRow) return;
 
       const srcHeight = range.r2 - range.r1 + 1;
-      const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+      const opsByUid = new Map<string, CepBatchOp>();
 
       for (let r = range.r2 + 1; r <= endRow; r++) {
         const target = visibleRows[r];
@@ -564,8 +823,15 @@ export default function UtilityBigDataCep() {
         for (let c = range.c1; c <= range.c2; c++) {
           const col = CEP_COLS[c];
           if (!col) continue;
-          const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
+          const entry = opsByUid.get(target.uid) ?? { template: target, ops: [], styleOps: [] };
           entry.ops.push({ field: col.field, val: getCepCellStr(srcRow, col.field) });
+          const srcStyle = srcRow.styles?.[col.field];
+          if (srcStyle) {
+            entry.styleOps!.push({
+              field: col.field,
+              patch: { bg: srcStyle.bg ?? null, fg: srcStyle.fg ?? null, bold: srcStyle.bold ?? null }
+            });
+          }
           opsByUid.set(target.uid, entry);
         }
       }
@@ -631,6 +897,12 @@ export default function UtilityBigDataCep() {
       if (isCtrl && lowerKey === "z") {
         e.preventDefault();
         handleUndo();
+        return;
+      }
+
+      if (isCtrl && lowerKey === "b") {
+        e.preventDefault();
+        handleToggleBold();
         return;
       }
 
@@ -702,21 +974,7 @@ export default function UtilityBigDataCep() {
 
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        if (!selectionRange) return;
-        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
-        for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-          const target = visibleRows[r];
-          if (!target || target.isAuto) continue;
-          for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-            const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
-            entry.ops.push({ field: CEP_COLS[c].field, val: "" });
-            opsByUid.set(target.uid, entry);
-          }
-        }
-        if (opsByUid.size > 0) {
-          pushUndo(rows);
-          setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
-        }
+        clearSelectedValues();
         return;
       }
 
@@ -747,83 +1005,252 @@ export default function UtilityBigDataCep() {
     rows,
     pushUndo,
     handleUndo,
+    handleToggleBold,
+    clearSelectedValues,
     startEditing,
     applyPastedMatrix,
     buildSelectedTsv
   ]);
 
-  const handleDeleteRow = (row: CepGridRow) => {
-    if (row.isAuto) return;
-    pushUndo(rows);
-    setRows((prev) => prev.filter((r) => r.uid !== row.uid));
-    if (row.id !== null) {
-      setDeletedIds((prev) => (prev.includes(row.id!) ? prev : [...prev, row.id!]));
-    }
-    setEditingCell(null);
+  const latestStateRef = useRef({
+    isUnlocked,
+    loading,
+    rows,
+    deletedIds,
+    editingCell,
+    draftVal,
+    visibleRows
+  });
+  latestStateRef.current = {
+    isUnlocked,
+    loading,
+    rows,
+    deletedIds,
+    editingCell,
+    draftVal,
+    visibleRows
   };
 
-  const persistChanges = async (lockAfterSave: boolean) => {
-    let working = rows;
-    if (editingCell) {
-      const target = visibleRows[editingCell.r];
-      const col = CEP_COLS[editingCell.c];
-      if (target && col && draftVal !== getCepCellStr(target, col.field)) {
-        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
-        opsByUid.set(target.uid, { template: target, ops: [{ field: col.field, val: draftVal }] });
-        working = applyCepOps(working, opsByUid, seqRef);
-        setRows(working);
+  const buildCepBatchPayload = useCallback(
+    (includeActiveEditor: boolean, extraAssigned?: Record<string, number>) => {
+      const snap = latestStateRef.current;
+      let working = snap.rows;
+      let committedInline = false;
+
+      if (includeActiveEditor && snap.editingCell) {
+        const target = snap.visibleRows[snap.editingCell.r];
+        const col = CEP_COLS[snap.editingCell.c];
+        if (target && col && snap.draftVal !== getCepCellStr(target, col.field)) {
+          const opsByUid = new Map<string, CepBatchOp>();
+          opsByUid.set(target.uid, { template: target, ops: [{ field: col.field, val: snap.draftVal }] });
+          working = applyCepOps(working, opsByUid, seqRef);
+          committedInline = true;
+        }
       }
-      skipBlurRef.current = true;
-      setEditingCell(null);
-    }
 
-    const dirtyItems = working
-      .map((r, idx) => ({ row: r, sortOrder: idx + 1 }))
-      .filter(({ row }) => !row.isAuto && row.dirty && cepRowHasText(row));
+      const idLookup = { ...assignedIdsRef.current, ...(extraAssigned ?? {}) };
+      const dirtyItems = working
+        .map((r, idx) => ({ row: r, sortOrder: idx + 1 }))
+        .filter(({ row }) => !row.isAuto && row.dirty && (row.id !== null || idLookup[row.uid] !== undefined || cepRowHasText(row)));
 
-    if (dirtyItems.length === 0 && deletedIds.length === 0) {
-      if (lockAfterSave) {
-        hydrate(serverItems);
-        lockEditing();
+      const apiItems = dirtyItems.map(({ row, sortOrder }) => ({
+        id: row.id ?? idLookup[row.uid] ?? null,
+        clientUid: row.uid,
+        year: row.year,
+        machine: row.machine.trim() || "-",
+        beforeText: row.beforeText.trim(),
+        afterText: row.afterText.trim(),
+        resultText: row.resultText.trim(),
+        sortOrder,
+        cellStyles: row.styles
+      }));
+
+      return {
+        working,
+        committedInline,
+        apiItems,
+        sentUids: new Set(dirtyItems.map(({ row }) => row.uid)),
+        sentDeletedIds: [...snap.deletedIds]
+      };
+    },
+    []
+  );
+
+  const persistChanges = useCallback(
+    async (lockAfterSave: boolean, isAutoSave = false) => {
+      if (lockAfterSave) lockAfterFlightRef.current = true;
+
+      if (inFlightRef.current) {
+        rerunAfterFlightRef.current = true;
+        return;
       }
-      return;
-    }
 
-    try {
-      setSaving(true);
-      setFeedback(null);
-      const res = await saveProgramCepBatchApi({
-        items: dirtyItems.map(({ row, sortOrder }) => ({
-          id: row.id,
-          year: row.year,
-          machine: row.machine.trim() || "-",
-          beforeText: row.beforeText.trim(),
-          afterText: row.afterText.trim(),
-          resultText: row.resultText.trim(),
-          sortOrder
-        })),
-        deletedIds
-      });
-      hydrate(res.items);
-      if (lockAfterSave) lockEditing();
-      const parts: string[] = [];
-      if (res.savedCount > 0) parts.push(`${res.savedCount} disimpan`);
-      if (res.deletedCount > 0) parts.push(`${res.deletedCount} dihapus`);
-      setFeedback({ type: "success", text: `Tersimpan (${parts.join(", ")}).` });
-    } catch (err: any) {
-      setFeedback({ type: "error", text: err?.message || "Gagal menyimpan." });
-    } finally {
-      setSaving(false);
-    }
-  };
+      const includeInline = !isAutoSave || lockAfterSave;
+      const built = buildCepBatchPayload(includeInline);
 
-  const handleCancelAndLock = () => {
-    if (dirtyCount > 0 && !window.confirm(`Buang ${dirtyCount} perubahan belum disimpan?`)) {
-      return;
-    }
-    hydrate(serverItems);
-    lockEditing();
-  };
+      if (includeInline && latestStateRef.current.editingCell && isMountedRef.current) {
+        if (built.committedInline) {
+          editRevRef.current += 1;
+          setRows(built.working);
+        }
+        skipBlurRef.current = true;
+        setEditingCell(null);
+      }
+
+      if (built.apiItems.length === 0 && built.sentDeletedIds.length === 0) {
+        if (lockAfterFlightRef.current) {
+          lockAfterFlightRef.current = false;
+          lockEditing();
+        }
+        return;
+      }
+
+      const revAtStart = editRevRef.current;
+      inFlightRef.current = true;
+      inFlightRevRef.current = revAtStart;
+
+      if (isMountedRef.current) {
+        setSaveStatus("saving");
+        if (!isAutoSave) setSaving(true);
+      }
+
+      const runPromise = (async (): Promise<Record<string, number>> => {
+        try {
+          const res = await saveProgramCepBatchApi({
+            items: built.apiItems,
+            deletedIds: built.sentDeletedIds,
+            isAutoSave
+          });
+
+          const newAssigned = res.assignedIds ?? {};
+          assignedIdsRef.current = { ...assignedIdsRef.current, ...newAssigned };
+
+          if (!isMountedRef.current) {
+            setCepDraft(null);
+            return assignedIdsRef.current;
+          }
+
+          setServerItems(res.items);
+
+          if (built.sentDeletedIds.length > 0) {
+            const delSet = new Set(built.sentDeletedIds);
+            setDeletedIds((prev) => prev.filter((id) => !delSet.has(id)));
+          }
+
+          if (editRevRef.current === revAtStart) {
+            setRows((prev) =>
+              prev.map((row) => {
+                const assignedId = newAssigned[row.uid];
+                const nextId = row.id ?? assignedId ?? null;
+                return built.sentUids.has(row.uid) ? { ...row, id: nextId, dirty: false } : row;
+              })
+            );
+            setCepDraft(null);
+            setSaveStatus("saved");
+            setFeedback((prev) => (prev?.type === "error" ? null : prev));
+          } else {
+            // Attach newly assigned DB IDs immediately so follow-up save UPDATEs instead of duplicating
+            if (Object.keys(newAssigned).length > 0) {
+              setRows((prev) =>
+                prev.map((row) =>
+                  row.id === null && newAssigned[row.uid] !== undefined
+                    ? { ...row, id: newAssigned[row.uid] }
+                    : row
+                )
+              );
+            }
+            rerunAfterFlightRef.current = true;
+          }
+          return assignedIdsRef.current;
+        } catch (err: any) {
+          lockAfterFlightRef.current = false;
+          if (isMountedRef.current) {
+            setSaveStatus("error");
+            setFeedback({ type: "error", text: err?.message || "Gagal menyimpan." });
+          }
+          return assignedIdsRef.current;
+        } finally {
+          inFlightRef.current = false;
+          inFlightRevRef.current = -1;
+          activeSavePromiseRef.current = null;
+          if (isMountedRef.current) setSaving(false);
+
+          if (rerunAfterFlightRef.current && isMountedRef.current && latestStateRef.current.isUnlocked) {
+            rerunAfterFlightRef.current = false;
+            const shouldLock = lockAfterFlightRef.current;
+            void persistChanges(shouldLock, true);
+          } else if (lockAfterFlightRef.current) {
+            lockAfterFlightRef.current = false;
+            if (isMountedRef.current) lockEditing();
+          }
+        }
+      })();
+
+      activeSavePromiseRef.current = trackBigDataSave(runPromise);
+      await activeSavePromiseRef.current;
+    },
+    [buildCepBatchPayload, lockEditing, setCepDraft]
+  );
+
+  // Automatic debounced save (1s after any edit, paste, color change, delete, or undo)
+  useEffect(() => {
+    if (!isUnlocked || loading || dirtyCount === 0) return;
+    setSaveStatus((prev) => (prev === "saving" ? "saving" : "pending"));
+    const timer = window.setTimeout(() => {
+      void persistChanges(false, true);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [isUnlocked, loading, dirtyCount, rows, deletedIds, persistChanges]);
+
+  // Auto-save on tab hide, close, or route unmount (chained after any in-flight INSERT so IDs match!)
+  useEffect(() => {
+    const flushOnLeave = () => {
+      const snap = latestStateRef.current;
+      if (!snap.isUnlocked || snap.loading) return;
+      const built = buildCepBatchPayload(true);
+      if (built.apiItems.length === 0 && built.sentDeletedIds.length === 0) return;
+      if (
+        (inFlightRef.current && inFlightRevRef.current === editRevRef.current && !built.committedInline) ||
+        (lastFlushedRevRef.current === editRevRef.current && !built.committedInline)
+      ) {
+        return;
+      }
+      lastFlushedRevRef.current = editRevRef.current;
+      const prevFlight = activeSavePromiseRef.current;
+      const p = prevFlight
+        ? prevFlight.then((resolvedIds) => {
+            const patched = built.apiItems.map((it) => ({
+              ...it,
+              id: it.id ?? resolvedIds[it.clientUid] ?? null
+            }));
+            return flushProgramCepBatchKeepalive({ items: patched, deletedIds: built.sentDeletedIds });
+          })
+        : flushProgramCepBatchKeepalive({ items: built.apiItems, deletedIds: built.sentDeletedIds });
+      trackBigDataSave(p);
+      setCepDraft(null);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        const snap = latestStateRef.current;
+        if (snap.isUnlocked && !snap.loading) {
+          void persistChanges(false, true);
+        }
+      }
+    };
+
+    const onPageHide = () => {
+      flushOnLeave();
+    };
+
+    window.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      flushOnLeave();
+    };
+  }, [buildCepBatchPayload, persistChanges, setCepDraft]);
 
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -939,36 +1366,16 @@ export default function UtilityBigDataCep() {
                     <span>{importing ? "Mengimpor..." : "Import Excel"}</span>
                   </button>
 
-                  {dirtyCount > 0 && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void persistChanges(false)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-[13px] font-bold disabled:opacity-50 transition cursor-pointer"
-                    >
-                      <span>{saving ? "Menyimpan..." : `Simpan (${dirtyCount})`}</span>
-                    </button>
-                  )}
-
                   <button
                     type="button"
                     disabled={saving}
-                    onClick={() => void persistChanges(true)}
+                    onClick={() => void persistChanges(true, false)}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[13px] font-extrabold shadow-sm disabled:opacity-50 transition cursor-pointer"
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                     </svg>
-                    <span>{saving ? "Menyimpan..." : "Done / Konfirmasi"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={handleCancelAndLock}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 dark:text-slate-200 text-[13px] font-bold transition cursor-pointer"
-                  >
-                    <span>Batal</span>
+                    <span>{saving ? "Menyimpan..." : "Done"}</span>
                   </button>
                 </>
               )}
@@ -1044,43 +1451,74 @@ export default function UtilityBigDataCep() {
 
       {/* Main Inline Excel-like PROGRAM CEP Table */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+            <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
               PROGRAM CEP
             </h3>
             {realVisibleCount > 0 && (
-              <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">
                 ({realVisibleCount})
               </span>
             )}
             {isUnlocked && (
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                Editing{dirtyCount > 0 ? ` • ${dirtyCount}` : ""}
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold ${
+                  saveStatus === "error"
+                    ? "bg-rose-500/15 border-rose-500/35 text-rose-700 dark:text-rose-300"
+                    : saveStatus === "saving" || saveStatus === "pending"
+                      ? "bg-sky-500/15 border-sky-500/35 text-sky-700 dark:text-sky-300"
+                      : "bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    saveStatus === "error"
+                      ? "bg-rose-500"
+                      : saveStatus === "saving" || saveStatus === "pending"
+                        ? "bg-sky-500 animate-pulse"
+                        : "bg-emerald-500"
+                  }`}
+                />
+                {saveStatus === "error"
+                  ? "Gagal simpan"
+                  : saveStatus === "saving" || saveStatus === "pending"
+                    ? "Menyimpan..."
+                    : saveStatus === "saved"
+                      ? "Tersimpan"
+                      : "Auto-save"}
               </span>
             )}
           </div>
 
-          {isUnlocked && (
-            <div className="flex items-center gap-2">
-              {selectedCellCount > 1 && (
-                <span className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 px-2.5 py-1 rounded-lg">
-                  {selectedCellCount} sel
-                </span>
-              )}
-              {undoStack.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleUndo}
-                  title="Undo (Ctrl+Z)"
-                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  ↺ Undo
-                </button>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {isUnlocked && selectedCellCount > 1 && (
+              <span className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 px-2 py-1 rounded-lg">
+                {selectedCellCount} sel
+              </span>
+            )}
+            {isUnlocked && undoStack.length > 0 && (
+              <button
+                type="button"
+                onClick={handleUndo}
+                title="Undo (Ctrl+Z)"
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                ↺ Undo
+              </button>
+            )}
+            <SpreadsheetFormatBar
+              fontSize={fontSize}
+              onChangeFontSize={handleChangeFontSize}
+              editingEnabled={isUnlocked}
+              hasSelection={selectionRange !== null}
+              isActiveBold={isActiveBold}
+              onApplyFillColor={(hex) => applyStyleToSelection({ bg: hex })}
+              onApplyTextColor={(hex) => applyStyleToSelection({ fg: hex })}
+              onToggleBold={handleToggleBold}
+              onClearFormat={() => applyStyleToSelection(null)}
+            />
+          </div>
         </div>
 
         <div
@@ -1088,34 +1526,43 @@ export default function UtilityBigDataCep() {
             isUnlocked ? "select-none" : ""
           }`}
         >
-          <table className="w-full min-w-[880px] border-collapse text-left text-[13px] sm:text-sm">
+          <table
+            className="w-full border-collapse text-left"
+            style={{ minWidth: `${sizing.tableMinW}px`, fontSize: `${fontSize}px`, lineHeight: 1.45 }}
+          >
             <thead>
-              <tr className="bg-[#f4b084] dark:bg-amber-900/70 text-slate-950 dark:text-amber-50 font-extrabold text-center">
-                {CEP_COLS.map((col) => (
-                  <th
-                    key={col.field}
-                    className={`${col.widthClass} px-3.5 py-2.5 border border-slate-400/80 dark:border-slate-600`}
-                  >
-                    {col.label}
-                  </th>
-                ))}
-                {isUnlocked && (
-                  <th className="w-[82px] px-2.5 py-2.5 border border-slate-400/80 dark:border-slate-600">
-                    Hapus
-                  </th>
-                )}
+              <tr
+                className="bg-[#f4b084] dark:bg-amber-900/70 text-slate-950 dark:text-amber-50 font-extrabold text-center"
+                style={{ fontSize: `${sizing.headerFontSize}px` }}
+              >
+                {CEP_COLS.map((col) => {
+                  const w = Math.round(col.baseWidth * sizing.scale);
+                  return (
+                    <th
+                      key={col.field}
+                      style={{
+                        padding: `${sizing.cellPadY}px ${sizing.cellPadX}px`,
+                        minWidth: `${w}px`,
+                        ...(col.isFlex ? {} : { width: `${w}px` })
+                      }}
+                      className="border border-slate-400/80 dark:border-slate-600"
+                    >
+                      {col.label}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="text-slate-800 dark:text-slate-200">
               {loading ? (
                 <tr>
-                  <td colSpan={CEP_COLS.length + (isUnlocked ? 1 : 0)} className="p-10 text-center text-slate-400 font-semibold">
+                  <td colSpan={CEP_COLS.length} className="p-10 text-center text-slate-400 font-semibold">
                     Memuat...
                   </td>
                 </tr>
               ) : visibleRows.length === 0 ? (
                 <tr>
-                  <td colSpan={CEP_COLS.length + (isUnlocked ? 1 : 0)} className="p-10 text-center text-slate-400 font-semibold">
+                  <td colSpan={CEP_COLS.length} className="p-10 text-center text-slate-400 font-semibold">
                     Belum ada data
                   </td>
                 </tr>
@@ -1163,6 +1610,7 @@ export default function UtilityBigDataCep() {
                         selectionRange.c2 === cIdx;
 
                       const displayVal = getCepCellStr(row, col.field);
+                      const customStyle = row.styles?.[col.field];
                       const cellStyle =
                         col.field === "year"
                           ? "font-mono font-extrabold text-center text-slate-900 dark:text-white whitespace-nowrap"
@@ -1181,12 +1629,37 @@ export default function UtilityBigDataCep() {
                           ].join(" ")
                         : "";
 
+                      const overlayShadows: string[] = [];
+                      if (isInFill) {
+                        overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.28)");
+                      } else if (isAnchor) {
+                        overlayShadows.push("inset 0 0 0 2px #0284c7");
+                        overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.16)");
+                      } else if (isInRange) {
+                        overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.16)");
+                      }
+
+                      const w = Math.round(col.baseWidth * sizing.scale);
+                      const tdInlineStyle: React.CSSProperties = {
+                        padding: isEditing ? "4px" : `${sizing.cellPadY}px ${sizing.cellPadX}px`,
+                        minWidth: `${w}px`,
+                        ...(col.isFlex ? {} : { width: `${w}px` }),
+                        ...(customStyle?.bg ? { backgroundColor: customStyle.bg } : {}),
+                        ...(customStyle?.fg ? { color: customStyle.fg } : {}),
+                        ...(customStyle?.bold ? { fontWeight: 800 } : {}),
+                        ...(overlayShadows.length > 0 ? { boxShadow: overlayShadows.join(", ") } : {})
+                      };
+
+                      const useClassSelectionBg = !customStyle?.bg;
+
                       return (
                         <td
                           key={col.field}
+                          style={tdInlineStyle}
                           onMouseDown={(e) => {
                             if (!isUnlocked || isEditing || e.button !== 0) return;
                             e.preventDefault();
+                            setContextMenu(null);
                             if (editingCell) {
                               skipBlurRef.current = true;
                               commitEditor(editingCell, draftVal);
@@ -1199,6 +1672,32 @@ export default function UtilityBigDataCep() {
                             }
                             focusProxy();
                           }}
+                          onContextMenu={(e) => {
+                            if (!isUnlocked || isEditing) return;
+                            e.preventDefault();
+                            let activeRange = selectionRange;
+                            const inside =
+                              activeRange !== null &&
+                              rIdx >= activeRange.r1 &&
+                              rIdx <= activeRange.r2 &&
+                              cIdx >= activeRange.c1 &&
+                              cIdx <= activeRange.c2;
+                            if (!inside) {
+                              setAnchor({ r: rIdx, c: cIdx });
+                              setFocusCell({ r: rIdx, c: cIdx });
+                              activeRange = { r1: rIdx, r2: rIdx, c1: cIdx, c2: cIdx };
+                            }
+                            let deletable = 0;
+                            for (let rr = activeRange!.r1; rr <= activeRange!.r2; rr++) {
+                              if (visibleRows[rr] && !visibleRows[rr].isAuto) deletable++;
+                            }
+                            setContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              canDeleteRows: deletable > 0,
+                              rowCount: deletable
+                            });
+                          }}
                           onMouseEnter={() => {
                             if (!isUnlocked) return;
                             if (fillSourceRange) setFillTarget({ r: rIdx, c: cIdx });
@@ -1208,14 +1707,14 @@ export default function UtilityBigDataCep() {
                             if (!isUnlocked) return;
                             startEditing({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative border border-slate-300/85 dark:border-slate-700 ${
-                            isEditing ? "p-1" : "px-3 py-2.5"
-                          } ${cellStyle} ${isUnlocked ? "cursor-cell" : ""} ${rangeBorderCls} ${
+                          className={`relative border border-slate-300/85 dark:border-slate-700 ${cellStyle} ${
+                            isUnlocked ? "cursor-cell" : ""
+                          } ${rangeBorderCls} ${
                             isInFill
-                              ? "!bg-sky-200/70 dark:!bg-sky-800/50 outline-dashed outline-1 outline-sky-600 -outline-offset-1"
-                              : isAnchor
-                                ? "!bg-sky-100/80 dark:!bg-sky-900/40 ring-2 ring-inset ring-sky-600"
-                                : isInRange
+                              ? `${useClassSelectionBg ? "!bg-sky-200/70 dark:!bg-sky-800/50" : ""} outline-dashed outline-1 outline-sky-600 -outline-offset-1`
+                              : isAnchor && useClassSelectionBg
+                                ? "!bg-sky-100/80 dark:!bg-sky-900/40"
+                                : isInRange && useClassSelectionBg
                                   ? "!bg-sky-100/55 dark:!bg-sky-900/25"
                                   : ""
                           }`}
@@ -1269,7 +1768,8 @@ export default function UtilityBigDataCep() {
                                     focusProxy();
                                   }
                                 }}
-                                className="w-full rounded-lg border-2 border-sky-600 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm font-normal text-left text-slate-900 dark:text-white focus:outline-none select-text"
+                                style={{ fontSize: `${fontSize}px` }}
+                                className="w-full rounded-lg border-2 border-sky-600 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-normal text-left text-slate-900 dark:text-white focus:outline-none select-text"
                               />
                             ) : (
                               <input
@@ -1322,7 +1822,8 @@ export default function UtilityBigDataCep() {
                                     focusProxy();
                                   }
                                 }}
-                                className="w-full rounded-lg border-2 border-sky-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-mono text-sm font-bold text-center text-slate-900 dark:text-white focus:outline-none select-text"
+                                style={{ fontSize: `${fontSize}px` }}
+                                className="w-full rounded-lg border-2 border-sky-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-mono font-bold text-center text-slate-900 dark:text-white focus:outline-none select-text"
                               />
                             )
                           ) : (
@@ -1350,26 +1851,18 @@ export default function UtilityBigDataCep() {
                                 e.stopPropagation();
                                 handleAutoFillDownToEnd(selectionRange);
                               }}
-                              className="absolute -right-[4px] -bottom-[4px] z-30 w-[9px] h-[9px] bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
+                              style={{
+                                width: `${sizing.handleSize}px`,
+                                height: `${sizing.handleSize}px`,
+                                right: `${-Math.floor(sizing.handleSize / 2)}px`,
+                                bottom: `${-Math.floor(sizing.handleSize / 2)}px`
+                              }}
+                              className="absolute z-30 bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
                             />
                           )}
                         </td>
                       );
                     })}
-
-                    {isUnlocked && (
-                      <td className="border border-slate-300/85 dark:border-slate-700 px-2 py-2 text-center">
-                        {!row.isAuto && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRow(row)}
-                            className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-bold transition cursor-pointer"
-                          >
-                            Hapus
-                          </button>
-                        )}
-                      </td>
-                    )}
                   </tr>
                 ))
               )}
@@ -1377,6 +1870,14 @@ export default function UtilityBigDataCep() {
           </table>
         </div>
       </section>
+
+      <SpreadsheetContextMenu
+        menu={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onClearValues={clearSelectedValues}
+        onClearFormat={() => applyStyleToSelection(null)}
+        onDeleteRows={deleteSelectedRows}
+      />
 
       {canEdit && (
         <BigDataUnlockModal

@@ -4,19 +4,33 @@ import { PageHeader } from "../../components/ui/PageHeader";
 import { BigDataUnlockModal } from "../../components/big-data/BigDataModals";
 import { BigDataSubNav } from "../../components/big-data/BigDataSubNav";
 import {
+  readStoredFontSize,
+  saveStoredFontSize,
+  SpreadsheetContextMenu,
+  SpreadsheetFormatBar
+} from "../../components/big-data/SpreadsheetFormatBar";
+import {
   downloadStyledBigDataExcelApi,
   EMPTY_BIG_DATA_DATASET,
   fetchBigDataDashboardApi,
+  flushMonthlyBatchKeepalive,
   importBigDataToApi,
   MONTH_NAMES_EN,
   parseBigDataExcelFile,
   saveMonthlyBatchBigDataApi,
+  type BigDataCellStyle,
+  type BigDataCellStylesMap,
   type BigDataDataset,
   type BigDataExtraFields,
   type BigDataMonthlyRow
 } from "../../data/bigDataDashboard1";
 import { useAuthStore } from "../../store/auth.store";
-import { useBigDataEditStore } from "../../store/bigDataEdit.store";
+import {
+  trackBigDataSave,
+  useBigDataEditStore,
+  waitForPendingBigDataSaves
+} from "../../store/bigDataEdit.store";
+import { useSystemStore } from "../../store/system.store";
 import { isSeniorUnitHeadOrAdmin } from "../../utils/roles";
 import {
   copyTextSafe,
@@ -65,6 +79,7 @@ interface GridRow {
   estimatedSavingCostIdr: number | null;
   tonCo2: number | null;
   extra: BigDataExtraFields;
+  styles: BigDataCellStylesMap;
   notes: string | null;
 }
 
@@ -185,6 +200,47 @@ function fDec(v: number | null | undefined, d = 2, dashZero = false): string {
   return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+function cloneStylesMap(styles: BigDataCellStylesMap | undefined): BigDataCellStylesMap {
+  const out: BigDataCellStylesMap = {};
+  if (!styles) return out;
+  for (const [k, v] of Object.entries(styles)) {
+    if (v && (v.bg || v.fg || v.bold)) out[k] = { ...v };
+  }
+  return out;
+}
+
+function rowHasAnyStyle(r: GridRow): boolean {
+  return Boolean(r.styles && Object.keys(r.styles).length > 0);
+}
+
+function mergeCellStyle(
+  existing: BigDataCellStylesMap,
+  colId: string,
+  patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null
+): BigDataCellStylesMap {
+  const next = cloneStylesMap(existing);
+  if (patch === null) {
+    delete next[colId];
+    return next;
+  }
+  const cur: BigDataCellStyle = { ...(next[colId] ?? {}) };
+  if (patch.bg !== undefined) {
+    if (patch.bg) cur.bg = patch.bg;
+    else delete cur.bg;
+  }
+  if (patch.fg !== undefined) {
+    if (patch.fg) cur.fg = patch.fg;
+    else delete cur.fg;
+  }
+  if (patch.bold !== undefined) {
+    if (patch.bold) cur.bold = true;
+    else delete cur.bold;
+  }
+  if (cur.bg || cur.fg || cur.bold) next[colId] = cur;
+  else delete next[colId];
+  return next;
+}
+
 function monthlyRowToGridRow(m: BigDataMonthlyRow): GridRow {
   const key = `${m.year}-${m.monthIndex}`;
   return {
@@ -210,6 +266,7 @@ function monthlyRowToGridRow(m: BigDataMonthlyRow): GridRow {
     estimatedSavingCostIdr: m.estimatedSavingCostIdr ?? null,
     tonCo2: m.tonCo2 ?? null,
     extra: { ...(m.extraFields ?? {}) },
+    styles: cloneStylesMap(m.cellStyles),
     notes: m.notes ?? null
   };
 }
@@ -239,6 +296,7 @@ function createAutoBlankRow(year: number, monthIndex: number): GridRow {
     estimatedSavingCostIdr: null,
     tonCo2: null,
     extra: {},
+    styles: {},
     notes: null
   };
 }
@@ -276,7 +334,7 @@ function sortRows(rows: GridRow[]): GridRow[] {
 }
 
 function cloneGridRows(rows: GridRow[]): GridRow[] {
-  return rows.map((r) => ({ ...r, extra: { ...r.extra } }));
+  return rows.map((r) => ({ ...r, extra: { ...r.extra }, styles: cloneStylesMap(r.styles) }));
 }
 
 function advanceYearMonth(year: number, month: number, used: Set<string>): { year: number; month: number } {
@@ -597,31 +655,31 @@ function derivedMetrics(r: GridRow) {
 }
 
 const ALL_COLUMNS: ColDef[] = [
-  // Identitas & Produksi (4 sticky left cols)
+  // Identitas & Produksi (4 sticky left cols — exact widths & offsets computed dynamically from fontSize)
   {
     id: "year", label: "Year", group: "id", field: "year", editable: true, isInteger: true,
-    align: "center", minWidthClass: "min-w-[66px]", stickyLeftClass: "sticky left-0 z-10",
-    headerClass: "sticky left-0 z-30 min-w-[66px] bg-amber-300 text-slate-950 text-center",
-    cellClass: "bg-white dark:bg-slate-900 font-extrabold"
+    align: "center", stickyLeftClass: "sticky z-10",
+    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-center",
+    cellClass: "font-extrabold"
   },
   {
     id: "monthIndex", label: "No", group: "id", field: "monthIndex", editable: true, isInteger: true,
-    align: "center", minWidthClass: "min-w-[48px]", stickyLeftClass: "sticky left-[66px] z-10",
-    headerClass: "sticky left-[66px] z-30 min-w-[48px] bg-amber-300 text-slate-950 text-center",
-    cellClass: "bg-white dark:bg-slate-900 font-semibold"
+    align: "center", stickyLeftClass: "sticky z-10",
+    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-center",
+    cellClass: "font-semibold"
   },
   {
     id: "monthLabel", label: "Month", group: "id", editable: false,
-    align: "left", minWidthClass: "min-w-[92px]", stickyLeftClass: "sticky left-[114px] z-10",
-    headerClass: "sticky left-[114px] z-30 min-w-[92px] bg-amber-300 text-slate-950 text-left",
-    cellClass: "bg-slate-50/90 dark:bg-slate-900 font-sans font-semibold",
+    align: "left", stickyLeftClass: "sticky z-10",
+    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-left",
+    cellClass: "font-sans font-semibold",
     compute: (r) => MONTH_NAMES_EN[r.monthIndex - 1] ?? `Month ${r.monthIndex}`
   },
   {
     id: "productionBottle", label: "Production_Bottle", group: "id", field: "productionBottle", editable: true, isInteger: true,
-    align: "right", minWidthClass: "min-w-[122px]", stickyLeftClass: "sticky left-[206px] z-10 shadow-[2px_0_4px_rgba(0,0,0,0.08)]",
-    headerClass: "sticky left-[206px] z-30 min-w-[122px] bg-amber-300 text-slate-950 text-right shadow-[2px_0_4px_rgba(0,0,0,0.08)]",
-    cellClass: "bg-white dark:bg-slate-900 font-bold"
+    align: "right", stickyLeftClass: "sticky z-10 shadow-[2px_0_5px_rgba(0,0,0,0.10)]",
+    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-right shadow-[2px_0_5px_rgba(0,0,0,0.10)]",
+    cellClass: "font-bold"
   },
   // ELECTRICITY PLN (12)
   { id: "plnLwbpKwh", label: "LWBP_kWh", group: "pln", field: "plnLwbpKwh", editable: true, isInteger: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
@@ -732,15 +790,33 @@ function getRawCopyCell(row: GridRow, col: ColDef): string {
   return String(raw);
 }
 
+interface RowBatchOp {
+  template: GridRow;
+  ops: Array<{ field: CellField; val: number | null }>;
+  styleOps?: Array<{ colId: string; patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null }>;
+}
+
 /**
- * Merges cell updates across both persisted `gridRows` and virtual auto-blank rows (`isAuto: true`),
- * pruning newly created rows if all of their values are cleared back to null.
+ * Merges cell value & style updates across persisted `gridRows` and virtual auto-blank rows (`isAuto: true`),
+ * pruning brand-new rows if both values and custom styles are cleared back to empty.
  */
 function applyOpsToRows(
   prev: GridRow[],
-  opsByUid: Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>,
+  opsByUid: Map<string, RowBatchOp>,
   seqRef: React.MutableRefObject<number>
 ): GridRow[] {
+  const applyEntry = (base: GridRow, entry: RowBatchOp): GridRow => {
+    let next = entry.ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), base);
+    if (entry.styleOps && entry.styleOps.length > 0) {
+      let styles = cloneStylesMap(next.styles);
+      for (const sop of entry.styleOps) {
+        styles = mergeCellStyle(styles, sop.colId, sop.patch);
+      }
+      next = { ...next, styles, dirty: true, isAuto: false };
+    }
+    return next;
+  };
+
   const updated: GridRow[] = [];
   const handled = new Set<string>();
 
@@ -751,9 +827,8 @@ function applyOpsToRows(
       continue;
     }
     handled.add(row.uid);
-    const next = entry.ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), row);
-    if (next.origKey === null && !rowHasAnyData(next)) {
-      // Revert cleared brand-new row back to virtual auto-blank row
+    const next = applyEntry(row, entry);
+    if (next.origKey === null && !rowHasAnyData(next) && !rowHasAnyStyle(next)) {
       continue;
     }
     updated.push(next);
@@ -767,11 +842,12 @@ function applyOpsToRows(
       origKey: null,
       dirty: true,
       isAuto: false,
-      extra: { ...entry.template.extra }
+      extra: { ...entry.template.extra },
+      styles: cloneStylesMap(entry.template.styles)
     };
-    const next = entry.ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), materialized);
+    const next = applyEntry(materialized, entry);
     const touchedIdentity = entry.ops.some((op) => op.field === "year" || op.field === "monthIndex");
-    if (rowHasAnyData(next) || touchedIdentity) {
+    if (rowHasAnyData(next) || rowHasAnyStyle(next) || touchedIdentity) {
       updated.push(next);
     }
   }
@@ -779,7 +855,10 @@ function applyOpsToRows(
   return sortRows(updated);
 }
 
+const FONT_SIZE_STORAGE_KEY = "widatra_bigdata_input_font_px";
+
 export default function UtilityBigDataInput() {
+  const isDark = useSystemStore((s) => s.theme) === "dark";
   const role = useAuthStore((s) => s.user?.role ?? "user");
   const canAccess = isSeniorUnitHeadOrAdmin(role);
 
@@ -801,6 +880,7 @@ export default function UtilityBigDataInput() {
 
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   const [importing, setImporting] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
   const [unlockModalOpen, setUnlockModalOpen] = useState<boolean>(false);
@@ -808,6 +888,53 @@ export default function UtilityBigDataInput() {
   const [colGroup, setColGroup] = useState<ColumnGroupKey>("all");
   const [showLogs, setShowLogs] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [fontSize, setFontSize] = useState<number>(() => readStoredFontSize(FONT_SIZE_STORAGE_KEY, 14));
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    canDeleteRows: boolean;
+    rowCount: number;
+  } | null>(null);
+
+  // Autosave sequencing refs (single-flight save + unmount/navigation flush with zero race conditions)
+  const isMountedRef = useRef<boolean>(true);
+  const editRevRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const inFlightRevRef = useRef<number>(-1);
+  const lastFlushedRevRef = useRef<number>(-1);
+  const activeSavePromiseRef = useRef<Promise<void> | null>(null);
+  const rerunAfterFlightRef = useRef<boolean>(false);
+  const lockAfterFlightRef = useRef<boolean>(false);
+
+  const handleChangeFontSize = useCallback((next: number) => {
+    const clamped = Math.max(11, Math.min(24, Math.round(next)));
+    setFontSize(clamped);
+    saveStoredFontSize(FONT_SIZE_STORAGE_KEY, clamped);
+  }, []);
+
+  // Proportional sizing metrics derived from fontSize (auto-adjusts cells, headers & sticky widths)
+  const sizing = useMemo(() => {
+    const scale = fontSize / 14;
+    const wYear = Math.round(78 * scale);
+    const wNo = Math.round(54 * scale);
+    const wMonth = Math.round(118 * scale);
+    const wBottle = Math.round(164 * scale);
+    return {
+      scale,
+      cellPadY: Math.max(5, Math.round(fontSize * 0.54)),
+      cellPadX: Math.max(7, Math.round(fontSize * 0.78)),
+      headerFontSize: Math.max(11, Math.round(fontSize * 0.88)),
+      bannerFontSize: Math.max(11, Math.round(fontSize * 0.9)),
+      handleSize: Math.max(9, Math.round(fontSize * 0.65)),
+      defaultColMinW: Math.round(112 * scale),
+      stickyLayout: {
+        year: { width: wYear, left: 0 },
+        monthIndex: { width: wNo, left: wYear },
+        monthLabel: { width: wMonth, left: wYear + wNo },
+        productionBottle: { width: wBottle, left: wYear + wNo + wMonth }
+      } as Record<string, { width: number; left: number }>
+    };
+  }, [fontSize]);
 
   // Excel-like selection, range drag, multi-cell fill-handle drag, inline editor state
   const [anchor, setAnchor] = useState<CellCoord | null>(null);
@@ -830,9 +957,9 @@ export default function UtilityBigDataInput() {
       setDataset(serverData);
       const savedDraft = preserveActiveDraft ? useBigDataEditStore.getState().monthlyDraft : null;
       if (preserveActiveDraft && useBigDataEditStore.getState().editingEnabled && savedDraft) {
-        const cleaned = (savedDraft.rows as GridRow[]).filter(
-          (r) => !r.isAuto && (r.origKey !== null || rowHasAnyData(r))
-        );
+        const cleaned = (savedDraft.rows as GridRow[])
+          .map((r) => ({ ...r, styles: cloneStylesMap(r.styles) }))
+          .filter((r) => !r.isAuto && (r.origKey !== null || rowHasAnyData(r) || rowHasAnyStyle(r)));
         setGridRows(cleaned);
         setDeletedKeys(savedDraft.deletedKeys);
       } else {
@@ -850,10 +977,18 @@ export default function UtilityBigDataInput() {
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!canAccess) return;
     let active = true;
     setLoading(true);
-    fetchBigDataDashboardApi()
+    waitForPendingBigDataSaves()
+      .then(() => fetchBigDataDashboardApi())
       .then((serverData) => {
         if (active) hydrateFromServer(serverData, true);
       })
@@ -871,13 +1006,16 @@ export default function UtilityBigDataInput() {
   }, [canAccess, hydrateFromServer]);
 
   const dirtyRowsOnly = useMemo(
-    () => gridRows.filter((r) => !r.isAuto && r.dirty && (r.origKey !== null || rowHasAnyData(r))),
+    () =>
+      gridRows.filter(
+        (r) => !r.isAuto && r.dirty && (r.origKey !== null || rowHasAnyData(r) || rowHasAnyStyle(r))
+      ),
     [gridRows]
   );
 
   const dirtyCount = dirtyRowsOnly.length + deletedKeys.length;
 
-  // Keep unsaved inline edits alive when switching between /big-data* tabs while unlocked
+  // Keep fallback draft synced if a save fails (e.g. duplicate month or temporary offline)
   useEffect(() => {
     if (!editingEnabled || loading) return;
     if (dirtyCount > 0) {
@@ -887,17 +1025,6 @@ export default function UtilityBigDataInput() {
     }
   }, [editingEnabled, loading, dirtyCount, gridRows, deletedKeys, setMonthlyDraft]);
 
-  // Warn before closing/reloading browser tab with unsaved edits
-  useEffect(() => {
-    if (!editingEnabled || dirtyCount === 0) return;
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [editingEnabled, dirtyCount]);
-
   // Clear selection/editor when edit mode gets locked
   useEffect(() => {
     if (!editingEnabled) {
@@ -906,6 +1033,8 @@ export default function UtilityBigDataInput() {
       setFocusCell(null);
       setFillSourceRange(null);
       setFillTarget(null);
+      setContextMenu(null);
+      setSaveStatus("idle");
     }
   }, [editingEnabled]);
 
@@ -1068,14 +1197,62 @@ export default function UtilityBigDataInput() {
   }, [fillSourceRange, fillTarget]);
 
   const pushUndo = useCallback((snapshot: GridRow[]) => {
+    editRevRef.current += 1;
     setUndoStack((prev) => [...prev.slice(-39), cloneGridRows(snapshot)]);
   }, []);
 
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setGridRows(last);
+      const targetSnap = prev[prev.length - 1];
+      editRevRef.current += 1;
+      setGridRows((current) => {
+        const curByUid = new Map(current.map((r) => [r.uid, r]));
+        const curByYm = new Map(current.map((r) => [`${r.year}-${r.monthIndex}`, r]));
+        const snapYm = new Set(targetSnap.map((r) => `${r.year}-${r.monthIndex}`));
+
+        // Any DB-persisted row (including autosaved rows) absent from snapshot must be deleted
+        const toDelete: Array<{ year: number; month: number }> = [];
+        for (const cr of current) {
+          if (cr.origKey && !snapYm.has(`${cr.year}-${cr.monthIndex}`)) {
+            const [y, m] = cr.origKey.split("-").map(Number);
+            toDelete.push({ year: y, month: m });
+          }
+        }
+        if (toDelete.length > 0) {
+          setDeletedKeys((dk) => {
+            const merged = [...dk];
+            for (const d of toDelete) {
+              if (!merged.some((x) => x.year === d.year && x.month === d.month)) merged.push(d);
+            }
+            return merged;
+          });
+        }
+
+        // Remove any pending delete whose row is being restored by undo
+        setDeletedKeys((dk) => dk.filter((d) => !snapYm.has(`${d.year}-${d.month}`)));
+
+        const rowSig = (r: GridRow) =>
+          JSON.stringify([
+            r.year, r.monthIndex, r.productionBottle, r.plnKwh, r.pvKwh,
+            r.gasMmbtuPgn, r.gasMmbtuCng, r.waterM3Dw1, r.waterM3Dw2, r.waterM3Dw3,
+            r.waterM3Dw4, r.waterM3, r.plnCostIdr, r.pvCostIdr, r.gasCostIdr,
+            r.waterCostIdr, r.estimatedSavingCostIdr, r.tonCo2, r.extra, r.styles, r.notes
+          ]);
+
+        return targetSnap.map((sr) => {
+          const existing = curByUid.get(sr.uid) ?? curByYm.get(`${sr.year}-${sr.monthIndex}`);
+          const origKey = existing?.origKey ?? sr.origKey;
+          const changed = !existing || rowSig(existing) !== rowSig(sr);
+          return {
+            ...sr,
+            origKey,
+            extra: { ...sr.extra },
+            styles: cloneStylesMap(sr.styles),
+            dirty: sr.dirty || changed
+          };
+        });
+      });
       return prev.slice(0, -1);
     });
   }, []);
@@ -1098,7 +1275,7 @@ export default function UtilityBigDataInput() {
       if (col.field === "monthIndex" && (parsed === null || parsed < 1 || parsed > 12)) return;
 
       pushUndo(gridRows);
-      const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+      const opsByUid = new Map<string, RowBatchOp>();
       opsByUid.set(vRow.uid, { template: vRow, ops: [{ field: col.field, val: parsed }] });
       setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
     },
@@ -1338,7 +1515,7 @@ export default function UtilityBigDataInput() {
       if (!touchedAny) return;
 
       pushUndo(gridRows);
-      const cleaned = sortRows(working.filter((r) => r.origKey !== null || rowHasAnyData(r)));
+      const cleaned = sortRows(working.filter((r) => r.origKey !== null || rowHasAnyData(r) || rowHasAnyStyle(r)));
       setGridRows(cleaned);
       if (touchedOtherYear) {
         setFilterYear("all");
@@ -1352,6 +1529,93 @@ export default function UtilityBigDataInput() {
     [editingEnabled, selectionRange, visibleColumns, visibleRows, gridRows, filterYear, currentYear, pushUndo]
   );
 
+  const applyStyleToSelection = useCallback(
+    (patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null) => {
+      if (!editingEnabled || !selectionRange) return;
+      const opsByUid = new Map<string, RowBatchOp>();
+      for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+        const row = visibleRows[r];
+        if (!row) continue;
+        for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+          const col = visibleColumns[c];
+          if (!col) continue;
+          const entry = opsByUid.get(row.uid) ?? { template: row, ops: [], styleOps: [] };
+          entry.styleOps!.push({ colId: col.id, patch });
+          opsByUid.set(row.uid, entry);
+        }
+      }
+      if (opsByUid.size > 0) {
+        pushUndo(gridRows);
+        setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
+      }
+      focusProxy();
+    },
+    [editingEnabled, selectionRange, visibleRows, visibleColumns, gridRows, pushUndo, focusProxy]
+  );
+
+  const isActiveBold = useMemo(() => {
+    if (!anchor) return false;
+    const row = visibleRows[anchor.r];
+    const col = visibleColumns[anchor.c];
+    if (!row || !col) return false;
+    return Boolean(row.styles?.[col.id]?.bold);
+  }, [anchor, visibleRows, visibleColumns]);
+
+  const handleToggleBold = useCallback(() => {
+    applyStyleToSelection({ bold: !isActiveBold });
+  }, [applyStyleToSelection, isActiveBold]);
+
+  const clearSelectedValues = useCallback(() => {
+    if (!editingEnabled || !selectionRange) return;
+    const opsByUid = new Map<string, RowBatchOp>();
+    for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+      const row = visibleRows[r];
+      if (!row || row.isAuto) continue;
+      for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+        const col = visibleColumns[c];
+        if (!col?.editable || !col.field || col.field === "year" || col.field === "monthIndex") continue;
+        const entry = opsByUid.get(row.uid) ?? { template: row, ops: [] };
+        entry.ops.push({ field: col.field, val: null });
+        opsByUid.set(row.uid, entry);
+      }
+    }
+    if (opsByUid.size > 0) {
+      pushUndo(gridRows);
+      setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
+    }
+    focusProxy();
+  }, [editingEnabled, selectionRange, visibleRows, visibleColumns, gridRows, pushUndo, focusProxy]);
+
+  const deleteSelectedRows = useCallback(() => {
+    if (!editingEnabled || !selectionRange) return;
+    const targets: GridRow[] = [];
+    for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+      const row = visibleRows[r];
+      if (row && !row.isAuto) targets.push(row);
+    }
+    if (targets.length === 0) return;
+    const targetUids = new Set(targets.map((t) => t.uid));
+    pushUndo(gridRows);
+    setGridRows((prev) => prev.filter((r) => !targetUids.has(r.uid)));
+    const dbDeletes = targets
+      .filter((t) => t.origKey)
+      .map((t) => {
+        const [yStr, mStr] = t.origKey!.split("-");
+        return { year: Number(yStr), month: Number(mStr) };
+      });
+    if (dbDeletes.length > 0) {
+      setDeletedKeys((prev) => {
+        const next = [...prev];
+        for (const d of dbDeletes) {
+          if (!next.some((x) => x.year === d.year && x.month === d.month)) next.push(d);
+        }
+        return next;
+      });
+    }
+    setEditingCell(null);
+    focusProxy();
+  }, [editingEnabled, selectionRange, visibleRows, gridRows, pushUndo, focusProxy]);
+
   // Finalize drag selection or multi-cell drag fill-handle on mouseup anywhere in window
   useEffect(() => {
     if (!isSelectingRange && !fillSourceRange) return;
@@ -1359,7 +1623,7 @@ export default function UtilityBigDataInput() {
       if (fillSourceRange && fillPreviewRange) {
         const srcHeight = fillSourceRange.r2 - fillSourceRange.r1 + 1;
         const srcWidth = fillSourceRange.c2 - fillSourceRange.c1 + 1;
-        const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+        const opsByUid = new Map<string, RowBatchOp>();
 
         for (let r = fillPreviewRange.r1; r <= fillPreviewRange.r2; r++) {
           const targetRow = visibleRows[r];
@@ -1373,8 +1637,7 @@ export default function UtilityBigDataInput() {
             if (insideSource) continue;
 
             const targetCol = visibleColumns[c];
-            if (!targetCol?.editable || !targetCol.field) continue;
-            if (targetCol.field === "monthIndex" && fillPreviewRange.axis === "vertical") continue;
+            if (!targetCol) continue;
 
             const sr =
               fillPreviewRange.axis === "vertical"
@@ -1386,12 +1649,24 @@ export default function UtilityBigDataInput() {
                 : c;
             const srcRow = visibleRows[sr];
             const srcCol = visibleColumns[sc];
-            if (!srcRow || !srcCol?.field) continue;
+            if (!srcRow || !srcCol) continue;
 
-            const srcVal = getFieldVal(srcRow, srcCol.field);
-            const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [] };
-            entry.ops.push({ field: targetCol.field, val: srcVal });
-            opsByUid.set(targetRow.uid, entry);
+            const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [], styleOps: [] };
+            let touched = false;
+
+            if (targetCol.editable && targetCol.field && srcCol.field && !(targetCol.field === "monthIndex" && fillPreviewRange.axis === "vertical")) {
+              entry.ops.push({ field: targetCol.field, val: getFieldVal(srcRow, srcCol.field) });
+              touched = true;
+            }
+            const srcStyle = srcRow.styles?.[srcCol.id];
+            if (srcStyle) {
+              entry.styleOps!.push({
+                colId: targetCol.id,
+                patch: { bg: srcStyle.bg ?? null, fg: srcStyle.fg ?? null, bold: srcStyle.bold ?? null }
+              });
+              touched = true;
+            }
+            if (touched) opsByUid.set(targetRow.uid, entry);
           }
         }
 
@@ -1428,7 +1703,7 @@ export default function UtilityBigDataInput() {
       if (range.r2 >= endRowIdx) return;
 
       const srcHeight = range.r2 - range.r1 + 1;
-      const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+      const opsByUid = new Map<string, RowBatchOp>();
 
       for (let r = range.r2 + 1; r <= endRowIdx; r++) {
         const targetRow = visibleRows[r];
@@ -1438,10 +1713,22 @@ export default function UtilityBigDataInput() {
         if (!srcRow) continue;
         for (let c = range.c1; c <= range.c2; c++) {
           const col = visibleColumns[c];
-          if (!col?.editable || !col.field || col.field === "monthIndex") continue;
-          const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [] };
-          entry.ops.push({ field: col.field, val: getFieldVal(srcRow, col.field) });
-          opsByUid.set(targetRow.uid, entry);
+          if (!col) continue;
+          const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [], styleOps: [] };
+          let touched = false;
+          if (col.editable && col.field && col.field !== "monthIndex") {
+            entry.ops.push({ field: col.field, val: getFieldVal(srcRow, col.field) });
+            touched = true;
+          }
+          const srcStyle = srcRow.styles?.[col.id];
+          if (srcStyle) {
+            entry.styleOps!.push({
+              colId: col.id,
+              patch: { bg: srcStyle.bg ?? null, fg: srcStyle.fg ?? null, bold: srcStyle.bold ?? null }
+            });
+            touched = true;
+          }
+          if (touched) opsByUid.set(targetRow.uid, entry);
         }
       }
 
@@ -1512,6 +1799,13 @@ export default function UtilityBigDataInput() {
       if (isCtrl && lowerKey === "z") {
         e.preventDefault();
         handleUndo();
+        return;
+      }
+
+      // Bold: Ctrl+B
+      if (isCtrl && lowerKey === "b") {
+        e.preventDefault();
+        handleToggleBold();
         return;
       }
 
@@ -1597,23 +1891,7 @@ export default function UtilityBigDataInput() {
       // Delete / Backspace clears selected range
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        if (!selectionRange) return;
-        const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
-        for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-          const row = visibleRows[r];
-          if (!row || row.isAuto) continue;
-          for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-            const col = visibleColumns[c];
-            if (!col?.editable || !col.field || col.field === "year" || col.field === "monthIndex") continue;
-            const entry = opsByUid.get(row.uid) ?? { template: row, ops: [] };
-            entry.ops.push({ field: col.field, val: null });
-            opsByUid.set(row.uid, entry);
-          }
-        }
-        if (opsByUid.size > 0) {
-          pushUndo(gridRows);
-          setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
-        }
+        clearSelectedValues();
         return;
       }
 
@@ -1643,69 +1921,74 @@ export default function UtilityBigDataInput() {
     gridRows,
     pushUndo,
     handleUndo,
+    handleToggleBold,
+    clearSelectedValues,
     startEditingCell,
     applyPastedMatrix,
     buildSelectedTsv
   ]);
 
-  const handleRemoveRow = (row: GridRow) => {
-    if (row.isAuto) return;
-    pushUndo(gridRows);
-    setGridRows((prev) => prev.filter((r) => r.uid !== row.uid));
-    if (row.origKey) {
-      const [yStr, mStr] = row.origKey.split("-");
-      const y = Number(yStr);
-      const m = Number(mStr);
-      setDeletedKeys((prev) =>
-        prev.some((d) => d.year === y && d.month === m) ? prev : [...prev, { year: y, month: m }]
-      );
-    }
-    setEditingCell(null);
+  // Snapshot ref kept strictly up-to-date for debounced autosave, tab hide & unmount flush
+  const latestStateRef = useRef({
+    editingEnabled,
+    loading,
+    gridRows,
+    deletedKeys,
+    editingCell,
+    draftInput,
+    visibleRows,
+    visibleColumns
+  });
+  latestStateRef.current = {
+    editingEnabled,
+    loading,
+    gridRows,
+    deletedKeys,
+    editingCell,
+    draftInput,
+    visibleRows,
+    visibleColumns
   };
 
-  const persistChanges = async (lockAfterSave: boolean) => {
-    // Commit active inline input if user clicked Done/Simpan mid-edit
-    let workingRows = gridRows;
-    if (editingCell) {
-      const vRow = visibleRows[editingCell.r];
-      const col = visibleColumns[editingCell.c];
+  const buildBatchPayload = useCallback((includeActiveEditor: boolean) => {
+    const snap = latestStateRef.current;
+    let workingRows = snap.gridRows;
+    let committedInline = false;
+
+    if (includeActiveEditor && snap.editingCell) {
+      const vRow = snap.visibleRows[snap.editingCell.r];
+      const col = snap.visibleColumns[snap.editingCell.c];
       if (vRow && col?.editable && col.field) {
         const parsed =
           col.field === "monthIndex"
-            ? parseMonthValue(draftInput)
-            : parseExcelNumber(draftInput, { isInteger: col.isInteger, decimals: col.decimals });
+            ? parseMonthValue(snap.draftInput)
+            : parseExcelNumber(snap.draftInput, { isInteger: col.isInteger, decimals: col.decimals });
         if (
           !(col.field === "year" && (parsed === null || parsed < 2000 || parsed > 2100)) &&
           !(col.field === "monthIndex" && (parsed === null || parsed < 1 || parsed > 12)) &&
           parsed !== getFieldVal(vRow, col.field)
         ) {
-          const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+          const opsByUid = new Map<string, RowBatchOp>();
           opsByUid.set(vRow.uid, { template: vRow, ops: [{ field: col.field, val: parsed }] });
           workingRows = applyOpsToRows(workingRows, opsByUid, seqRef);
-          setGridRows(workingRows);
+          committedInline = true;
         }
       }
-      skipBlurRef.current = true;
-      setEditingCell(null);
     }
 
-    const savableRows = workingRows.filter((r) => !r.isAuto && (r.origKey !== null || rowHasAnyData(r)));
+    const savableRows = workingRows.filter(
+      (r) => !r.isAuto && (r.origKey !== null || rowHasAnyData(r) || rowHasAnyStyle(r))
+    );
 
-    // Validate no duplicate (year, monthIndex)
     const seen = new Set<string>();
     for (const r of savableRows) {
       const k = `${r.year}-${r.monthIndex}`;
       if (seen.has(k)) {
-        setFeedback({
-          type: "error",
-          text: `Duplikat: ${MONTH_NAMES_EN[r.monthIndex - 1]} ${r.year}.`
-        });
-        return;
+        return { ok: false as const, error: `Duplikat: ${MONTH_NAMES_EN[r.monthIndex - 1]} ${r.year}.` };
       }
       seen.add(k);
     }
 
-    // Detect renamed keys (origKey != current key) so old DB key gets removed cleanly
     const extraDeletes: Array<{ year: number; month: number }> = [];
     for (const r of savableRows) {
       if (r.origKey && r.origKey !== `${r.year}-${r.monthIndex}`) {
@@ -1717,69 +2000,219 @@ export default function UtilityBigDataInput() {
     }
 
     const dirtyRows = savableRows.filter((r) => r.dirty);
-    const allDeletes = [...deletedKeys, ...extraDeletes];
+    const allDeletes = [...snap.deletedKeys, ...extraDeletes];
+    const apiRows = dirtyRows.map((r) => {
+      const d = derivedMetrics(r);
+      return {
+        year: r.year,
+        monthIndex: r.monthIndex,
+        productionBottle: r.productionBottle,
+        plnKwh: r.plnKwh,
+        pvKwh: r.pvKwh,
+        gasMmbtuPgn: r.gasMmbtuPgn,
+        gasMmbtuCng: r.gasMmbtuCng,
+        waterM3Dw1: r.waterM3Dw1,
+        waterM3Dw2: r.waterM3Dw2,
+        waterM3Dw3: r.waterM3Dw3,
+        waterM3Dw4: r.waterM3Dw4,
+        waterM3: r.waterM3,
+        plnCostIdr: r.plnCostIdr,
+        pvCostIdr: r.pvCostIdr,
+        gasCostIdr: r.gasCostIdr,
+        waterCostIdr: r.waterCostIdr,
+        totalCostIdr: d.totCost,
+        estimatedSavingCostIdr: r.estimatedSavingCostIdr,
+        tonCo2: r.tonCo2 ?? d.co2Tot,
+        extraFields: r.extra,
+        cellStyles: r.styles,
+        notes: r.notes
+      };
+    });
 
-    if (dirtyRows.length === 0 && allDeletes.length === 0) {
-      if (lockAfterSave) {
-        lockEditing();
+    return {
+      ok: true as const,
+      workingRows,
+      committedInline,
+      dirtyRows,
+      apiRows,
+      allDeletes,
+      sentDeletedKeys: snap.deletedKeys,
+      sentKeyByUid: new Map(dirtyRows.map((r) => [r.uid, `${r.year}-${r.monthIndex}`]))
+    };
+  }, []);
+
+  const persistChanges = useCallback(
+    async (lockAfterSave: boolean, isAutoSave = false) => {
+      if (lockAfterSave) lockAfterFlightRef.current = true;
+
+      if (inFlightRef.current) {
+        rerunAfterFlightRef.current = true;
+        return;
       }
-      return;
-    }
 
-    try {
-      setSaving(true);
-      setFeedback(null);
-      const res = await saveMonthlyBatchBigDataApi({
-        rows: dirtyRows.map((r) => {
-          const d = derivedMetrics(r);
-          return {
-            year: r.year,
-            monthIndex: r.monthIndex,
-            productionBottle: r.productionBottle,
-            plnKwh: r.plnKwh,
-            pvKwh: r.pvKwh,
-            gasMmbtuPgn: r.gasMmbtuPgn,
-            gasMmbtuCng: r.gasMmbtuCng,
-            waterM3Dw1: r.waterM3Dw1,
-            waterM3Dw2: r.waterM3Dw2,
-            waterM3Dw3: r.waterM3Dw3,
-            waterM3Dw4: r.waterM3Dw4,
-            waterM3: r.waterM3,
-            plnCostIdr: r.plnCostIdr,
-            pvCostIdr: r.pvCostIdr,
-            gasCostIdr: r.gasCostIdr,
-            waterCostIdr: r.waterCostIdr,
-            totalCostIdr: d.totCost,
-            estimatedSavingCostIdr: r.estimatedSavingCostIdr,
-            tonCo2: r.tonCo2 ?? d.co2Tot,
-            extraFields: r.extra,
-            notes: r.notes
-          };
-        }),
-        deletedKeys: allDeletes
-      });
-      hydrateFromServer(res.dataset);
-      if (lockAfterSave) {
-        lockEditing();
+      const includeInline = !isAutoSave || lockAfterSave;
+      const built = buildBatchPayload(includeInline);
+      if (!built.ok) {
+        if (isMountedRef.current) {
+          setSaveStatus("error");
+          setFeedback({ type: "error", text: built.error });
+        }
+        lockAfterFlightRef.current = false;
+        return;
       }
-      const parts: string[] = [];
-      if (res.savedCount > 0) parts.push(`${res.savedCount} disimpan`);
-      if (res.deletedCount > 0) parts.push(`${res.deletedCount} dihapus`);
-      setFeedback({ type: "success", text: `Tersimpan (${parts.join(", ")}).` });
-    } catch (err: any) {
-      setFeedback({ type: "error", text: err?.message || "Gagal menyimpan." });
-    } finally {
-      setSaving(false);
-    }
-  };
 
-  const handleCancelAndLock = () => {
-    if (dirtyCount > 0 && !window.confirm(`Buang ${dirtyCount} perubahan belum disimpan?`)) {
-      return;
-    }
-    hydrateFromServer(dataset);
-    lockEditing();
-  };
+      if (includeInline && latestStateRef.current.editingCell && isMountedRef.current) {
+        if (built.committedInline) {
+          editRevRef.current += 1;
+          setGridRows(built.workingRows);
+        }
+        skipBlurRef.current = true;
+        setEditingCell(null);
+      }
+
+      if (built.apiRows.length === 0 && built.allDeletes.length === 0) {
+        if (lockAfterFlightRef.current) {
+          lockAfterFlightRef.current = false;
+          lockEditing();
+        }
+        return;
+      }
+
+      const revAtStart = editRevRef.current;
+      inFlightRef.current = true;
+      inFlightRevRef.current = revAtStart;
+
+      if (isMountedRef.current) {
+        setSaveStatus("saving");
+        if (!isAutoSave) setSaving(true);
+      }
+
+      const runPromise = (async () => {
+        try {
+          const res = await saveMonthlyBatchBigDataApi({
+            rows: built.apiRows,
+            deletedKeys: built.allDeletes,
+            isAutoSave
+          });
+
+          if (!isMountedRef.current) {
+            setMonthlyDraft(null);
+            return;
+          }
+
+          setDataset(res.dataset);
+
+          const sentDelSet = new Set(built.sentDeletedKeys.map((d) => `${d.year}-${d.month}`));
+          if (sentDelSet.size > 0) {
+            setDeletedKeys((prev) => prev.filter((d) => !sentDelSet.has(`${d.year}-${d.month}`)));
+          }
+
+          if (editRevRef.current === revAtStart) {
+            // Surgical clean: preserves cursor, selection, open inline editor & Undo stack
+            setGridRows((prev) =>
+              prev.map((row) => {
+                const savedKey = built.sentKeyByUid.get(row.uid);
+                return savedKey ? { ...row, origKey: savedKey, dirty: false } : row;
+              })
+            );
+            setMonthlyDraft(null);
+            setSaveStatus("saved");
+            setFeedback((prev) => (prev?.type === "error" ? null : prev));
+          } else {
+            // User continued editing while saving — attach origKey and flush newer edits next
+            setGridRows((prev) =>
+              prev.map((row) => {
+                const savedKey = built.sentKeyByUid.get(row.uid);
+                if (!savedKey || row.origKey !== null) return row;
+                return `${row.year}-${row.monthIndex}` === savedKey ? { ...row, origKey: savedKey } : row;
+              })
+            );
+            rerunAfterFlightRef.current = true;
+          }
+        } catch (err: any) {
+          lockAfterFlightRef.current = false;
+          if (isMountedRef.current) {
+            setSaveStatus("error");
+            setFeedback({ type: "error", text: err?.message || "Gagal menyimpan." });
+          }
+        } finally {
+          inFlightRef.current = false;
+          inFlightRevRef.current = -1;
+          activeSavePromiseRef.current = null;
+          if (isMountedRef.current) setSaving(false);
+
+          if (rerunAfterFlightRef.current && isMountedRef.current && latestStateRef.current.editingEnabled) {
+            rerunAfterFlightRef.current = false;
+            const shouldLock = lockAfterFlightRef.current;
+            void persistChanges(shouldLock, true);
+          } else if (lockAfterFlightRef.current) {
+            lockAfterFlightRef.current = false;
+            if (isMountedRef.current) lockEditing();
+          }
+        }
+      })();
+
+      activeSavePromiseRef.current = trackBigDataSave(runPromise);
+      await activeSavePromiseRef.current;
+    },
+    [buildBatchPayload, lockEditing, setMonthlyDraft]
+  );
+
+  // Automatic debounced save (1s after any edit, paste, color change, delete, or undo)
+  useEffect(() => {
+    if (!editingEnabled || loading || dirtyCount === 0) return;
+    setSaveStatus((prev) => (prev === "saving" ? "saving" : "pending"));
+    const timer = window.setTimeout(() => {
+      void persistChanges(false, true);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [editingEnabled, loading, dirtyCount, gridRows, deletedKeys, persistChanges]);
+
+  // Auto-save when switching browser tab (visibilitychange), closing tab (pagehide), or leaving route (unmount)
+  useEffect(() => {
+    const flushOnLeave = () => {
+      const snap = latestStateRef.current;
+      if (!snap.editingEnabled || snap.loading) return;
+      const built = buildBatchPayload(true);
+      if (!built.ok) return; // keep draft so user can fix duplicate on return
+      if (built.apiRows.length === 0 && built.allDeletes.length === 0) return;
+      if (
+        (inFlightRef.current && inFlightRevRef.current === editRevRef.current && !built.committedInline) ||
+        (lastFlushedRevRef.current === editRevRef.current && !built.committedInline)
+      ) {
+        return; // exact revision is already flushing
+      }
+      lastFlushedRevRef.current = editRevRef.current;
+      const prevFlight = activeSavePromiseRef.current;
+      const payload = { rows: built.apiRows, deletedKeys: built.allDeletes };
+      const p = prevFlight
+        ? prevFlight.then(() => flushMonthlyBatchKeepalive(payload))
+        : flushMonthlyBatchKeepalive(payload);
+      trackBigDataSave(p);
+      setMonthlyDraft(null);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        const snap = latestStateRef.current;
+        if (snap.editingEnabled && !snap.loading) {
+          void persistChanges(false, true);
+        }
+      }
+    };
+
+    const onPageHide = () => {
+      flushOnLeave();
+    };
+
+    window.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      flushOnLeave();
+    };
+  }, [buildBatchPayload, persistChanges, setMonthlyDraft]);
 
   const handleUploadExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1920,36 +2353,16 @@ export default function UtilityBigDataInput() {
                 <span>{importing ? "Mengimpor..." : "Import Excel"}</span>
               </button>
 
-              {dirtyCount > 0 && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void persistChanges(false)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[13px] font-bold disabled:opacity-50 transition cursor-pointer"
-                >
-                  <span>{saving ? "Menyimpan..." : `Simpan (${dirtyCount})`}</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void persistChanges(true)}
+                onClick={() => void persistChanges(true, false)}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[13px] font-extrabold shadow-sm disabled:opacity-50 transition cursor-pointer"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                 </svg>
-                <span>{saving ? "Menyimpan..." : "Done / Konfirmasi"}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleCancelAndLock}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[13px] font-bold transition cursor-pointer"
-              >
-                <span>Batal</span>
+                <span>{saving ? "Menyimpan..." : "Done"}</span>
               </button>
             </>
           )}
@@ -2058,12 +2471,6 @@ export default function UtilityBigDataInput() {
                   {selectedCellCount} sel
                 </span>
               )}
-              {dirtyCount > 0 && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  {dirtyCount} diubah
-                </span>
-              )}
               {undoStack.length > 0 && (
                 <button
                   type="button"
@@ -2122,23 +2529,57 @@ export default function UtilityBigDataInput() {
 
       {/* Main Excel-Style Interactive INPUT DATA Spreadsheet Table */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+            <span className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
               INPUT DATA
             </span>
             {realRowCount > 0 && (
-              <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">
                 ({realRowCount})
               </span>
             )}
             {editingEnabled && (
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                Editing
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold ${
+                  saveStatus === "error"
+                    ? "bg-rose-500/15 border-rose-500/35 text-rose-700 dark:text-rose-300"
+                    : saveStatus === "saving" || saveStatus === "pending"
+                      ? "bg-sky-500/15 border-sky-500/35 text-sky-700 dark:text-sky-300"
+                      : "bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    saveStatus === "error"
+                      ? "bg-rose-500"
+                      : saveStatus === "saving" || saveStatus === "pending"
+                        ? "bg-sky-500 animate-pulse"
+                        : "bg-emerald-500"
+                  }`}
+                />
+                {saveStatus === "error"
+                  ? "Gagal simpan"
+                  : saveStatus === "saving" || saveStatus === "pending"
+                    ? "Menyimpan..."
+                    : saveStatus === "saved"
+                      ? "Tersimpan"
+                      : "Auto-save"}
               </span>
             )}
           </div>
+
+          <SpreadsheetFormatBar
+            fontSize={fontSize}
+            onChangeFontSize={handleChangeFontSize}
+            editingEnabled={editingEnabled}
+            hasSelection={selectionRange !== null}
+            isActiveBold={isActiveBold}
+            onApplyFillColor={(hex) => applyStyleToSelection({ bg: hex })}
+            onApplyTextColor={(hex) => applyStyleToSelection({ fg: hex })}
+            onToggleBold={handleToggleBold}
+            onClearFormat={() => applyStyleToSelection(null)}
+          />
         </div>
 
         <div
@@ -2146,41 +2587,55 @@ export default function UtilityBigDataInput() {
             editingEnabled ? "select-none" : ""
           }`}
         >
-          <table className="w-full border-collapse text-right text-xs font-mono tabular-nums whitespace-nowrap">
+          <table
+            className="w-full border-collapse text-right font-mono tabular-nums whitespace-nowrap"
+            style={{ fontSize: `${fontSize}px`, lineHeight: 1.4 }}
+          >
             <thead className="sticky top-0 z-20 font-sans">
               {/* Row 1: Grouped Colored Category Banners */}
-              <tr className="text-center text-xs font-extrabold uppercase tracking-wider">
+              <tr
+                className="text-center font-extrabold uppercase tracking-wider"
+                style={{ fontSize: `${sizing.bannerFontSize}px` }}
+              >
                 {headerBannerSpans.map((g) => (
                   <th
                     key={g.key}
                     colSpan={g.colSpan}
-                    className={`${g.className} border border-slate-300 dark:border-slate-700 px-3 py-2`}
+                    style={{ padding: `${sizing.cellPadY}px ${sizing.cellPadX}px` }}
+                    className={`${g.className} border border-slate-300 dark:border-slate-700`}
                   >
                     {g.title}
                   </th>
                 ))}
-                {editingEnabled && (
-                  <th className="bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 px-2.5 py-2">
-                    Aksi
-                  </th>
-                )}
               </tr>
 
               {/* Row 2: Exact Excel Column Headers */}
-              <tr className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                {visibleColumns.map((col) => (
-                  <th
-                    key={col.id}
-                    className={`${col.headerClass} border border-slate-300 dark:border-slate-700 px-2.5 py-2`}
-                  >
-                    {col.label}
-                  </th>
-                ))}
-                {editingEnabled && (
-                  <th className="bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2 py-2 text-center">
-                    Hapus
-                  </th>
-                )}
+              <tr
+                className="font-bold text-slate-900 dark:text-slate-100"
+                style={{ fontSize: `${sizing.headerFontSize}px` }}
+              >
+                {visibleColumns.map((col) => {
+                  const stickyPos = sizing.stickyLayout[col.id];
+                  return (
+                    <th
+                      key={col.id}
+                      style={{
+                        padding: `${sizing.cellPadY}px ${sizing.cellPadX}px`,
+                        ...(stickyPos
+                          ? {
+                              left: `${stickyPos.left}px`,
+                              width: `${stickyPos.width}px`,
+                              minWidth: `${stickyPos.width}px`,
+                              maxWidth: `${stickyPos.width}px`
+                            }
+                          : { minWidth: `${sizing.defaultColMinW}px` })
+                      }}
+                      className={`${col.headerClass} border border-slate-300 dark:border-slate-700 box-border`}
+                    >
+                      {col.label}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
 
@@ -2188,7 +2643,7 @@ export default function UtilityBigDataInput() {
               {loading ? (
                 <tr>
                   <td
-                    colSpan={visibleColumns.length + (editingEnabled ? 1 : 0)}
+                    colSpan={visibleColumns.length}
                     className="p-10 text-center font-sans text-sm font-semibold text-slate-400"
                   >
                     Memuat...
@@ -2197,7 +2652,7 @@ export default function UtilityBigDataInput() {
               ) : visibleRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={visibleColumns.length + (editingEnabled ? 1 : 0)}
+                    colSpan={visibleColumns.length}
                     className="p-10 text-center font-sans text-sm font-semibold text-slate-400"
                   >
                     Belum ada data
@@ -2245,10 +2700,7 @@ export default function UtilityBigDataInput() {
                         !isEditing &&
                         selectionRange !== null &&
                         rIdx === selectionRange.r2 &&
-                        cIdx === selectionRange.c2 &&
-                        visibleColumns
-                          .slice(selectionRange.c1, selectionRange.c2 + 1)
-                          .some((vc) => vc.editable);
+                        cIdx === selectionRange.c2;
 
                       const alignCls =
                         col.align === "center"
@@ -2267,12 +2719,58 @@ export default function UtilityBigDataInput() {
                           ].join(" ")
                         : "";
 
+                      const customStyle = row.styles?.[col.id];
+                      const stickyPos = sizing.stickyLayout[col.id];
+                      const defaultStickyBg = stickyPos
+                        ? col.id === "monthLabel"
+                          ? isDark
+                            ? "#1e293b"
+                            : "#f8fafc"
+                          : isDark
+                            ? "#0f172a"
+                            : "#ffffff"
+                        : undefined;
+                      const resolvedBg = customStyle?.bg ?? defaultStickyBg;
+
+                      const overlayShadows: string[] = [];
+                      if (col.id === "productionBottle") {
+                        overlayShadows.push("2px 0 5px rgba(0, 0, 0, 0.08)");
+                      }
+                      if (isInFill) {
+                        overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.28)");
+                      } else if (isAnchor) {
+                        overlayShadows.push("inset 0 0 0 2px #0284c7");
+                        overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.16)");
+                      } else if (isInRange) {
+                        overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.16)");
+                      }
+
+                      const tdInlineStyle: React.CSSProperties = {
+                        ...(isEditing ? { padding: 0 } : { padding: `${sizing.cellPadY}px ${sizing.cellPadX}px` }),
+                        ...(stickyPos
+                          ? {
+                              left: `${stickyPos.left}px`,
+                              width: `${stickyPos.width}px`,
+                              minWidth: `${stickyPos.width}px`,
+                              maxWidth: `${stickyPos.width}px`
+                            }
+                          : { minWidth: `${sizing.defaultColMinW}px` }),
+                        ...(resolvedBg ? { backgroundColor: resolvedBg } : {}),
+                        ...(customStyle?.fg ? { color: customStyle.fg } : {}),
+                        ...(customStyle?.bold ? { fontWeight: 800 } : {}),
+                        ...(overlayShadows.length > 0 ? { boxShadow: overlayShadows.join(", ") } : {})
+                      };
+
+                      const useClassSelectionBg = !customStyle?.bg;
+
                       return (
                         <td
                           key={col.id}
+                          style={tdInlineStyle}
                           onMouseDown={(e) => {
                             if (!editingEnabled || isEditing || e.button !== 0) return;
                             e.preventDefault();
+                            setContextMenu(null);
                             if (editingCell) {
                               skipBlurRef.current = true;
                               commitInlineEditor(editingCell, draftInput);
@@ -2286,6 +2784,32 @@ export default function UtilityBigDataInput() {
                             }
                             focusProxy();
                           }}
+                          onContextMenu={(e) => {
+                            if (!editingEnabled || isEditing) return;
+                            e.preventDefault();
+                            let activeRange = selectionRange;
+                            const inside =
+                              activeRange !== null &&
+                              rIdx >= activeRange.r1 &&
+                              rIdx <= activeRange.r2 &&
+                              cIdx >= activeRange.c1 &&
+                              cIdx <= activeRange.c2;
+                            if (!inside) {
+                              setAnchor({ r: rIdx, c: cIdx });
+                              setFocusCell({ r: rIdx, c: cIdx });
+                              activeRange = { r1: rIdx, r2: rIdx, c1: cIdx, c2: cIdx };
+                            }
+                            let deletable = 0;
+                            for (let rr = activeRange!.r1; rr <= activeRange!.r2; rr++) {
+                              if (visibleRows[rr] && !visibleRows[rr].isAuto) deletable++;
+                            }
+                            setContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              canDeleteRows: deletable > 0,
+                              rowCount: deletable
+                            });
+                          }}
                           onMouseEnter={() => {
                             if (!editingEnabled) return;
                             if (fillSourceRange) {
@@ -2298,16 +2822,14 @@ export default function UtilityBigDataInput() {
                             if (!editingEnabled || !col.editable) return;
                             startEditingCell({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative border border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${col.minWidthClass ?? "min-w-[88px]"} ${alignCls} ${
+                          className={`relative box-border border border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${alignCls} ${
                             row.isAuto && col.group !== "id" ? "" : (col.cellClass ?? "")
-                          } ${isEditing ? "p-0" : "px-2.5 py-2"} ${
-                            editingEnabled && col.editable ? "cursor-cell" : ""
-                          } ${rangeBorderCls} ${
+                          } ${editingEnabled ? "cursor-cell" : ""} ${rangeBorderCls} ${
                             isInFill
-                              ? "!bg-sky-200/70 dark:!bg-sky-800/50 outline-dashed outline-1 outline-sky-600 -outline-offset-1"
+                              ? `${useClassSelectionBg ? "!bg-sky-200/70 dark:!bg-sky-800/50" : ""} outline-dashed outline-1 outline-sky-600 -outline-offset-1`
                               : isAnchor
-                                ? "!bg-sky-100/85 dark:!bg-sky-900/45 ring-2 ring-inset ring-sky-600 z-20 text-slate-900 dark:text-white"
-                                : isInRange
+                                ? `${useClassSelectionBg && !stickyPos ? "!bg-sky-100/85 dark:!bg-sky-900/45" : ""} z-20`
+                                : isInRange && useClassSelectionBg && !stickyPos
                                   ? "!bg-sky-100/60 dark:!bg-sky-900/30"
                                   : ""
                           }`}
@@ -2367,7 +2889,12 @@ export default function UtilityBigDataInput() {
                                   focusProxy();
                                 }
                               }}
-                              className={`w-full h-full min-w-[64px] px-2 py-1.5 font-mono text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-white ring-2 ring-inset ring-sky-600 focus:outline-none select-text ${alignCls}`}
+                              style={{
+                                fontSize: `${fontSize}px`,
+                                padding: `${Math.max(4, sizing.cellPadY - 1)}px ${Math.max(6, sizing.cellPadX - 1)}px`,
+                                minWidth: `${Math.round(76 * sizing.scale)}px`
+                              }}
+                              className={`w-full h-full font-mono font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-white ring-2 ring-inset ring-sky-600 focus:outline-none select-text ${alignCls}`}
                             />
                           ) : (
                             <>
@@ -2377,7 +2904,13 @@ export default function UtilityBigDataInput() {
                                   className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mr-1 align-middle"
                                 />
                               )}
-                              <span className={row.isAuto && col.group === "id" ? "text-slate-500 dark:text-slate-400" : ""}>
+                              <span
+                                className={
+                                  row.isAuto && col.group === "id" && !customStyle?.fg
+                                    ? "text-slate-500 dark:text-slate-400"
+                                    : ""
+                                }
+                              >
                                 {formatDisplayCell(row, col)}
                               </span>
                             </>
@@ -2397,26 +2930,18 @@ export default function UtilityBigDataInput() {
                                 e.stopPropagation();
                                 handleAutoFillDownToEnd(selectionRange);
                               }}
-                              className="absolute -right-[4px] -bottom-[4px] z-30 w-[9px] h-[9px] bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
+                              style={{
+                                width: `${sizing.handleSize}px`,
+                                height: `${sizing.handleSize}px`,
+                                right: `${-Math.floor(sizing.handleSize / 2)}px`,
+                                bottom: `${-Math.floor(sizing.handleSize / 2)}px`
+                              }}
+                              className="absolute z-30 bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
                             />
                           )}
                         </td>
                       );
                     })}
-
-                    {editingEnabled && (
-                      <td className="border border-slate-300/85 dark:border-slate-700 px-2 py-1 text-center font-sans">
-                        {!row.isAuto && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveRow(row)}
-                            className="px-2 py-1 rounded-md bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[11px] font-bold hover:bg-rose-500/25 cursor-pointer"
-                          >
-                            Hapus
-                          </button>
-                        )}
-                      </td>
-                    )}
                   </tr>
                 ))
               )}
@@ -2424,6 +2949,14 @@ export default function UtilityBigDataInput() {
           </table>
         </div>
       </section>
+
+      <SpreadsheetContextMenu
+        menu={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onClearValues={clearSelectedValues}
+        onClearFormat={() => applyStyleToSelection(null)}
+        onDeleteRows={deleteSelectedRows}
+      />
 
       <BigDataUnlockModal
         open={unlockModalOpen}

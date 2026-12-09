@@ -1,6 +1,15 @@
 import { read, utils, type WorkBook, type WorkSheet } from "xlsx";
 import { buildApiUrl, deleteJson, getJson, postJson, putJson } from "../services/api.client";
 import { getAccessToken } from "../store/auth.store";
+import { getTerminalMacAddress } from "../utils/deviceNetwork";
+
+export interface BigDataCellStyle {
+  bg?: string;
+  fg?: string;
+  bold?: boolean;
+}
+
+export type BigDataCellStylesMap = Record<string, BigDataCellStyle>;
 
 /**
  * Granular Excel columns from the "INPUT DATA" sheet persisted inside PostgreSQL `extra_fields JSONB`.
@@ -116,6 +125,7 @@ export interface BigDataMonthlyRow {
   estimatedSavingCostIdr?: number | null;
   tonCo2?: number | null;
   extraFields?: BigDataExtraFields;
+  cellStyles?: BigDataCellStylesMap;
   notes?: string | null;
 }
 
@@ -127,6 +137,7 @@ export interface BigDataCepItem {
   afterText: string;
   resultText: string;
   sortOrder?: number;
+  cellStyles?: BigDataCellStylesMap;
   source?: string | null;
   updatedBy?: string | null;
   updatedAt?: string | null;
@@ -139,6 +150,7 @@ export interface BigDataCepDraft {
   afterText: string;
   resultText: string;
   sortOrder?: number;
+  cellStyles?: BigDataCellStylesMap;
 }
 
 export interface BigDataImportLog {
@@ -338,6 +350,7 @@ export async function deleteMonthlyBigDataApi(
 export async function saveMonthlyBatchBigDataApi(payload: {
   rows: Array<Partial<BigDataMonthlyRow> & { year: number; monthIndex: number }>;
   deletedKeys: Array<{ year: number; month: number }>;
+  isAutoSave?: boolean;
 }): Promise<{ dataset: BigDataDataset; savedCount: number; deletedCount: number }> {
   const res = await putJson<{
     success: boolean;
@@ -346,13 +359,43 @@ export async function saveMonthlyBatchBigDataApi(payload: {
     dashboard: BigDataDataset;
   }>("/big-data/monthly/batch", {
     rows: payload.rows.map((r) => ({ ...r, month: r.monthIndex })),
-    deletedKeys: payload.deletedKeys
+    deletedKeys: payload.deletedKeys,
+    isAutoSave: Boolean(payload.isAutoSave)
   });
   return {
     dataset: normalizeServerDataset(res.dashboard),
     savedCount: res.savedCount ?? 0,
     deletedCount: res.deletedCount ?? 0
   };
+}
+
+/**
+ * Best-effort background flush used during route unmount, visibility hidden, or tab close.
+ * Uses `keepalive: true` when payload fits safely below the browser's 64 KB keepalive ceiling.
+ */
+export function flushMonthlyBatchKeepalive(payload: {
+  rows: Array<Partial<BigDataMonthlyRow> & { year: number; monthIndex: number }>;
+  deletedKeys: Array<{ year: number; month: number }>;
+}): Promise<void> {
+  const token = getAccessToken();
+  const body = JSON.stringify({
+    rows: payload.rows.map((r) => ({ ...r, month: r.monthIndex })),
+    deletedKeys: payload.deletedKeys,
+    isAutoSave: true
+  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Client-MAC": getTerminalMacAddress()
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(buildApiUrl("/big-data/monthly/batch"), {
+    method: "PUT",
+    headers,
+    body,
+    keepalive: body.length < 60_000
+  })
+    .then(() => undefined)
+    .catch(() => undefined);
 }
 
 export async function verifyAccountPasswordApi(password: string): Promise<boolean> {
@@ -363,20 +406,49 @@ export async function verifyAccountPasswordApi(password: string): Promise<boolea
 // ── PROGRAM CEP API Helpers ──
 
 export async function saveProgramCepBatchApi(payload: {
-  items: Array<BigDataCepDraft & { id?: number | null }>;
+  items: Array<BigDataCepDraft & { id?: number | null; clientUid?: string }>;
   deletedIds: number[];
-}): Promise<{ items: BigDataCepItem[]; savedCount: number; deletedCount: number }> {
+  isAutoSave?: boolean;
+}): Promise<{
+  items: BigDataCepItem[];
+  savedCount: number;
+  deletedCount: number;
+  assignedIds: Record<string, number>;
+}> {
   const res = await putJson<{
     success: boolean;
     savedCount: number;
     deletedCount: number;
+    assignedIds?: Record<string, number>;
     items: BigDataCepItem[];
   }>("/big-data/cep/batch", payload);
   return {
     items: Array.isArray(res.items) ? res.items : [],
     savedCount: res.savedCount ?? 0,
-    deletedCount: res.deletedCount ?? 0
+    deletedCount: res.deletedCount ?? 0,
+    assignedIds: res.assignedIds && typeof res.assignedIds === "object" ? res.assignedIds : {}
   };
+}
+
+export function flushProgramCepBatchKeepalive(payload: {
+  items: Array<BigDataCepDraft & { id?: number | null; clientUid?: string }>;
+  deletedIds: number[];
+}): Promise<void> {
+  const token = getAccessToken();
+  const body = JSON.stringify({ ...payload, isAutoSave: true });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Client-MAC": getTerminalMacAddress()
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(buildApiUrl("/big-data/cep/batch"), {
+    method: "PUT",
+    headers,
+    body,
+    keepalive: body.length < 60_000
+  })
+    .then(() => undefined)
+    .catch(() => undefined);
 }
 
 export async function fetchProgramCepApi(): Promise<BigDataCepItem[]> {

@@ -720,9 +720,14 @@ export async function buildBigDataExcelWorkbook(requestedYear?: number): Promise
     cResult.value = item.resultText ?? "";
     cResult.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
 
-    [cYear, cMachine, cBefore, cAfter, cResult].forEach((c) => {
-      c.font = { name: "Calibri", size: 10, color: { argb: "FF000000" } };
-      c.fill = solidFill("FFFFFFFF");
+    const cepFieldKeys = ["year", "machine", "beforeText", "afterText", "resultText"] as const;
+    const itemStyles = item.cellStyles && typeof item.cellStyles === "object" ? item.cellStyles : {};
+    [cYear, cMachine, cBefore, cAfter, cResult].forEach((c, ci) => {
+      const st = itemStyles[cepFieldKeys[ci]];
+      const fgArgb = st?.fg && /^#[0-9a-fA-F]{6}$/.test(st.fg) ? `FF${st.fg.slice(1).toUpperCase()}` : "FF000000";
+      const bgArgb = st?.bg && /^#[0-9a-fA-F]{6}$/.test(st.bg) ? `FF${st.bg.slice(1).toUpperCase()}` : "FFFFFFFF";
+      c.font = { name: "Calibri", size: 10, bold: Boolean(st?.bold), color: { argb: fgArgb } };
+      c.fill = solidFill(bgArgb);
       c.border = BLACK_BORDER;
     });
 
@@ -1005,17 +1010,37 @@ export async function buildBigDataExcelWorkbook(requestedYear?: number): Promise
       m.estimatedSavingCostIdr ?? null
     ];
 
+    const inputColIds = [
+      "year", "monthIndex", "monthLabel", "productionBottle",
+      "plnLwbpKwh", "plnWbpKwh", "plnKwh", "pfPenaltyKvarh", "tarifLwbp", "tarifWbp", "tarifKvarh", "costLwbp", "costWbp", "costPf", "pajakPln", "plnCostIdr",
+      "pvPoi1Kwh", "pvPoi2Kwh", "pvKwh", "pvUsageHours", "tarifPv", "costPvPoi1", "costPvPoi2", "totalPvCostBeforeTax", "pvTaxIdr", "pvCostIdr",
+      "totalKwh", "elecTotalCost",
+      "gasMmbtuPgn", "gasMmbtuCng", "gasTotalMmbtu", "penaltyMmbtuPgn", "costUsdMmbtuPgn", "costUsdPenaltyPgn", "costUsdMmbtuCng", "gasCostUsd", "gasCostIdr", "exchangeRateUsdToIdr",
+      "waterM3Dw1", "waterM3Dw2", "waterM3Dw3", "waterM3Dw4", "waterM3", "costDw1", "costDw2", "costDw3", "costDw4", "waterCostIdr",
+      "idxKwh", "idxMmbtu", "idxM3",
+      "faktorElectricityGj", "gjElec", "factorGasGj", "gjGas", "gjTot", "gjPerBtl", "gjPerM",
+      "costElecBtl", "costGasBtl", "costWaterBtl", "costTotBtl", "totCostIdr",
+      "factorEmisiElectricity", "co2Elec", "factorEmisiGas", "co2Gas", "tonCo2", "reduceTonCo2", "tarifSavingPv", "estimatedSavingCostIdr"
+    ];
+    const rowStyles = m.cellStyles && typeof m.cellStyles === "object" ? m.cellStyles : {};
+
     rowValues.forEach((v, ci) => {
       const spec = cols[ci];
+      const st = rowStyles[inputColIds[ci]];
       const cell = wsIn.getCell(rn, ci + 1);
       cell.value = v === undefined ? null : v;
       if (spec.fmt) cell.numFmt = spec.fmt;
+      const customFg = st?.fg && /^#[0-9a-fA-F]{6}$/.test(st.fg) ? `FF${st.fg.slice(1).toUpperCase()}` : null;
+      const customBg = st?.bg && /^#[0-9a-fA-F]{6}$/.test(st.bg) ? `FF${st.bg.slice(1).toUpperCase()}` : null;
       cell.font = {
         name: "Calibri",
         size: 9,
-        bold: Boolean(spec.bold),
-        color: { argb: spec.redFont ? "FFC00000" : "FF000000" }
+        bold: st?.bold ? true : Boolean(spec.bold),
+        color: { argb: customFg ?? (spec.redFont ? "FFC00000" : "FF000000") }
       };
+      if (customBg) {
+        cell.fill = solidFill(customBg);
+      }
       cell.alignment = { vertical: "middle", horizontal: spec.align ?? "right" };
       cell.border = THIN_BORDER;
     });

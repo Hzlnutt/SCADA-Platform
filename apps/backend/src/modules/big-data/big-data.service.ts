@@ -21,11 +21,55 @@ const BACKUP_DIR = resolveBackupDir();
 // Permanent retention: server backup snapshots are NEVER auto-deleted.
 
 let ensuredOnce = false;
+const AUTO_BACKUP_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes between automatic snapshots (deletes always snapshot)
+let lastAutoBackupMs = 0;
+
+async function ensureAutoSaveSnapshot(reason: string, performedBy: string, forceSnapshot: boolean): Promise<string | null> {
+  const now = Date.now();
+  if (!forceSnapshot && now - lastAutoBackupMs < AUTO_BACKUP_COOLDOWN_MS) {
+    return null;
+  }
+  const snap = await createServerBackupSnapshot(reason, performedBy);
+  lastAutoBackupMs = now;
+  return snap.filename;
+}
 
 function toNum(v: unknown): number | null {
   if (v === null || v === undefined || v === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+export interface CellStyleEntry {
+  bg?: string;
+  fg?: string;
+  bold?: boolean;
+}
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const COL_KEY_RE = /^[a-zA-Z0-9_]{1,40}$/;
+
+function sanitizeCellStyles(raw: unknown): Record<string, CellStyleEntry> {
+  const out: Record<string, CellStyleEntry> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!COL_KEY_RE.test(k) || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    const rec = v as Record<string, unknown>;
+    const entry: CellStyleEntry = {};
+    if (typeof rec.bg === "string" && HEX_COLOR_RE.test(rec.bg.trim())) {
+      entry.bg = rec.bg.trim().toLowerCase();
+    }
+    if (typeof rec.fg === "string" && HEX_COLOR_RE.test(rec.fg.trim())) {
+      entry.fg = rec.fg.trim().toLowerCase();
+    }
+    if (rec.bold === true) {
+      entry.bold = true;
+    }
+    if (entry.bg || entry.fg || entry.bold) {
+      out[k] = entry;
+    }
+  }
+  return out;
 }
 
 function ensureBackupDir(): void {
@@ -111,6 +155,9 @@ export async function ensureBigDataTables(): Promise<void> {
       ALTER TABLE big_data_utility_monthly
         ADD COLUMN IF NOT EXISTS extra_fields JSONB NOT NULL DEFAULT '{}'::jsonb;
 
+      ALTER TABLE big_data_utility_monthly
+        ADD COLUMN IF NOT EXISTS cell_styles JSONB NOT NULL DEFAULT '{}'::jsonb;
+
       CREATE INDEX IF NOT EXISTS idx_big_data_monthly_year ON big_data_utility_monthly (year, month);
 
       CREATE TABLE IF NOT EXISTS big_data_import_logs (
@@ -138,6 +185,9 @@ export async function ensureBigDataTables(): Promise<void> {
         created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE big_data_program_cep
+        ADD COLUMN IF NOT EXISTS cell_styles JSONB NOT NULL DEFAULT '{}'::jsonb;
 
       CREATE INDEX IF NOT EXISTS idx_big_data_cep_year_sort ON big_data_program_cep (year, sort_order, id);
     `);
@@ -330,6 +380,7 @@ export async function getBigDataDashboardPayload() {
       estimatedSavingCostIdr: toNum(raw.estimated_saving_cost_idr),
       tonCo2: toNum(raw.ton_co2),
       extraFields: raw.extra_fields && typeof raw.extra_fields === "object" ? raw.extra_fields : {},
+      cellStyles: sanitizeCellStyles(raw.cell_styles),
       notes: raw.notes ?? null
     };
 
@@ -414,6 +465,7 @@ export async function getBigDataDashboardPayload() {
     afterText: String(c.after_text ?? ""),
     resultText: String(c.result_text ?? ""),
     sortOrder: Number(c.sort_order ?? 0),
+    cellStyles: sanitizeCellStyles(c.cell_styles),
     source: c.source ?? null,
     updatedBy: c.updated_by ?? null,
     updatedAt: c.updated_at ? new Date(c.updated_at).toISOString() : null
@@ -507,16 +559,26 @@ async function recalculateYearlyFromMonthly(
   const tonCo2 = Number(a.co2_cnt) > 0 ? toNum(a.co2_sum) : strictFromMonthly ? null : toNum(prev?.ton_co2);
 
   const totalGas = pgn + cng;
+  const totalKwh = plnKwh !== null || pvKwh !== null ? (plnKwh ?? 0) + (pvKwh ?? 0) : null;
   const gjElec =
-    bottles > 0 && plnKwh !== null
-      ? +((plnKwh * 0.0036) / bottles).toFixed(5)
-      : toNum(prev?.gj_electricity_per_bottle);
+    bottles > 0 && totalKwh !== null
+      ? +((totalKwh * 0.0036) / bottles).toFixed(5)
+      : strictFromMonthly
+        ? null
+        : toNum(prev?.gj_electricity_per_bottle);
   const gjGas =
     bottles > 0 && totalGas > 0
       ? +((totalGas * 1.055056) / bottles).toFixed(5)
-      : toNum(prev?.gj_gas_per_bottle);
+      : strictFromMonthly
+        ? null
+        : toNum(prev?.gj_gas_per_bottle);
   const gjTotal =
-    gjElec !== null && gjGas !== null ? +(gjElec + gjGas).toFixed(5) : toNum(prev?.total_gj_per_bottle);
+    gjElec !== null || gjGas !== null
+      ? +((gjElec ?? 0) + (gjGas ?? 0)).toFixed(5)
+      : strictFromMonthly
+        ? null
+        : toNum(prev?.total_gj_per_bottle);
+  const nextCo2Pct = strictFromMonthly ? null : toNum(prev?.co2_pct);
 
   await client.query(
     `
@@ -530,21 +592,22 @@ async function recalculateYearlyFromMonthly(
     )
     ON CONFLICT (year) DO UPDATE SET
       production_bottle = EXCLUDED.production_bottle,
-      pln_kwh = COALESCE(EXCLUDED.pln_kwh, big_data_utility_yearly.pln_kwh),
+      pln_kwh = EXCLUDED.pln_kwh,
       pv_kwh = EXCLUDED.pv_kwh,
       gas_mmbtu_pgn = EXCLUDED.gas_mmbtu_pgn,
       gas_mmbtu_cng = EXCLUDED.gas_mmbtu_cng,
-      water_total_m3 = COALESCE(EXCLUDED.water_total_m3, big_data_utility_yearly.water_total_m3),
+      water_total_m3 = EXCLUDED.water_total_m3,
       pln_cost_idr = EXCLUDED.pln_cost_idr,
       pv_cost_idr = EXCLUDED.pv_cost_idr,
       gas_cost_idr = EXCLUDED.gas_cost_idr,
       water_cost_idr = EXCLUDED.water_cost_idr,
       total_cost_idr = EXCLUDED.total_cost_idr,
-      estimated_saving_cost_idr = COALESCE(EXCLUDED.estimated_saving_cost_idr, big_data_utility_yearly.estimated_saving_cost_idr),
-      ton_co2 = COALESCE(EXCLUDED.ton_co2, big_data_utility_yearly.ton_co2),
-      gj_electricity_per_bottle = COALESCE(EXCLUDED.gj_electricity_per_bottle, big_data_utility_yearly.gj_electricity_per_bottle),
-      gj_gas_per_bottle = COALESCE(EXCLUDED.gj_gas_per_bottle, big_data_utility_yearly.gj_gas_per_bottle),
-      total_gj_per_bottle = COALESCE(EXCLUDED.total_gj_per_bottle, big_data_utility_yearly.total_gj_per_bottle),
+      estimated_saving_cost_idr = EXCLUDED.estimated_saving_cost_idr,
+      ton_co2 = EXCLUDED.ton_co2,
+      co2_pct = EXCLUDED.co2_pct,
+      gj_electricity_per_bottle = EXCLUDED.gj_electricity_per_bottle,
+      gj_gas_per_bottle = EXCLUDED.gj_gas_per_bottle,
+      total_gj_per_bottle = EXCLUDED.total_gj_per_bottle,
       source = EXCLUDED.source,
       updated_by = EXCLUDED.updated_by,
       updated_at = NOW()
@@ -552,7 +615,7 @@ async function recalculateYearlyFromMonthly(
     [
       year, bottles, plnKwh, pvKwh, pgn, cng,
       waterM3, plnCost, pvCost, gasCost, waterCost,
-      totalCost, saving, tonCo2, toNum(prev?.co2_pct), toNum(prev?.target_co2_pct) ?? 50,
+      totalCost, saving, tonCo2, nextCo2Pct, toNum(prev?.target_co2_pct) ?? 50,
       gjElec, gjGas, gjTotal, source, performedBy
     ]
   );
@@ -996,9 +1059,9 @@ export async function restoreFromBackupPayload(
           water_m3_dw1, water_m3_dw2, water_m3_dw3, water_m3_dw4, water_total_m3,
           pln_cost_idr, pv_cost_idr, gas_cost_idr, water_cost_idr, total_cost_idr,
           cost_per_bottle, cost_per_kwh_pln, cost_per_kwh_pv, cost_per_m3, cost_per_mmbtu,
-          estimated_saving_cost_idr, ton_co2, extra_fields, notes, source, updated_by, updated_at
+          estimated_saving_cost_idr, ton_co2, extra_fields, cell_styles, notes, source, updated_by, updated_at
         ) VALUES (
-          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26,$27,$28,NOW()
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26::jsonb,$27,$28,$29,NOW()
         )
         `,
         [
@@ -1011,6 +1074,7 @@ export async function restoreFromBackupPayload(
           toNum(m.cost_per_kwh_pv), toNum(m.cost_per_m3), toNum(m.cost_per_mmbtu),
           toNum(m.estimated_saving_cost_idr), toNum(m.ton_co2),
           JSON.stringify(m.extra_fields && typeof m.extra_fields === "object" ? m.extra_fields : {}),
+          JSON.stringify(sanitizeCellStyles(m.cell_styles ?? m.cellStyles)),
           m.notes ?? null,
           m.source ?? label, performedBy
         ]
@@ -1023,8 +1087,8 @@ export async function restoreFromBackupPayload(
         const c = snapshot.cepItems[i];
         await client.query(
           `
-          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, source, updated_by, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, cell_styles, source, updated_by, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
           `,
           [
             toNum(c.year),
@@ -1033,6 +1097,7 @@ export async function restoreFromBackupPayload(
             String(c.after_text ?? c.afterText ?? ""),
             String(c.result_text ?? c.resultText ?? ""),
             Number(c.sort_order ?? c.sortOrder ?? i + 1),
+            JSON.stringify(sanitizeCellStyles(c.cell_styles ?? c.cellStyles)),
             c.source ?? label,
             performedBy
           ]
@@ -1103,6 +1168,7 @@ export async function listProgramCepItems() {
     afterText: String(c.after_text ?? ""),
     resultText: String(c.result_text ?? ""),
     sortOrder: Number(c.sort_order ?? 0),
+    cellStyles: sanitizeCellStyles(c.cell_styles),
     source: c.source ?? null,
     updatedBy: c.updated_by ?? null,
     updatedAt: c.updated_at ? new Date(c.updated_at).toISOString() : null
@@ -1257,18 +1323,23 @@ export async function saveBigDataMonthlyBatch(
   payload: {
     rows?: any[];
     deletedKeys?: Array<{ year: number; month: number }>;
+    isAutoSave?: boolean;
   },
   performedBy: string
 ) {
   await ensureBigDataTables();
   const rows = Array.isArray(payload.rows) ? payload.rows : [];
   const deletedKeys = Array.isArray(payload.deletedKeys) ? payload.deletedKeys : [];
+  const isAutoSave = Boolean(payload.isAutoSave);
 
   if (rows.length === 0 && deletedKeys.length === 0) {
     return { savedCount: 0, deletedCount: 0, dashboard: await getBigDataDashboardPayload() };
   }
 
-  const backup = await createServerBackupSnapshot("pre_inline_save", performedBy);
+  // Always snapshot on explicit saves or any deletion; throttle rapid autosave snapshots (10 min cooldown)
+  const backupFile = isAutoSave
+    ? await ensureAutoSaveSnapshot("pre_autosave", performedBy, deletedKeys.length > 0)
+    : (await createServerBackupSnapshot("pre_inline_save", performedBy)).filename;
   const pool = getPostgresPool();
   const client = await pool.connect();
 
@@ -1336,6 +1407,7 @@ export async function saveBigDataMonthlyBatch(
           if (parsed !== null) cleanExtra[k] = parsed;
         }
       }
+      const cleanStyles = sanitizeCellStyles(input.cellStyles);
 
       await client.query(
         `
@@ -1344,9 +1416,9 @@ export async function saveBigDataMonthlyBatch(
           water_m3_dw1, water_m3_dw2, water_m3_dw3, water_m3_dw4, water_total_m3,
           pln_cost_idr, pv_cost_idr, gas_cost_idr, water_cost_idr, total_cost_idr,
           cost_per_bottle, cost_per_kwh_pln, cost_per_kwh_pv, cost_per_m3, cost_per_mmbtu,
-          estimated_saving_cost_idr, ton_co2, extra_fields, notes, source, updated_by, updated_at
+          estimated_saving_cost_idr, ton_co2, extra_fields, cell_styles, notes, source, updated_by, updated_at
         ) VALUES (
-          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26,'manual_input',$27,NOW()
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26::jsonb,$27,'manual_input',$28,NOW()
         )
         ON CONFLICT (year, month) DO UPDATE SET
           production_bottle = EXCLUDED.production_bottle,
@@ -1372,6 +1444,7 @@ export async function saveBigDataMonthlyBatch(
           estimated_saving_cost_idr = EXCLUDED.estimated_saving_cost_idr,
           ton_co2 = EXCLUDED.ton_co2,
           extra_fields = EXCLUDED.extra_fields,
+          cell_styles = EXCLUDED.cell_styles,
           notes = EXCLUDED.notes,
           source = 'manual_input',
           updated_by = EXCLUDED.updated_by,
@@ -1408,6 +1481,7 @@ export async function saveBigDataMonthlyBatch(
           toNum(input.estimatedSavingCostIdr),
           toNum(input.tonCo2),
           JSON.stringify(cleanExtra),
+          JSON.stringify(cleanStyles),
           typeof input.notes === "string" ? input.notes.slice(0, 500) : null,
           performedBy
         ]
@@ -1421,13 +1495,39 @@ export async function saveBigDataMonthlyBatch(
     }
 
     const yearsSummary = Array.from(touchedYears).sort((a, b) => a - b).join(", ");
-    await client.query(
-      `
-      INSERT INTO big_data_import_logs (action, filename, sheet_name, yearly_count, monthly_count, backup_file, performed_by)
-      VALUES ('inline_edit', $1, 'INPUT DATA', $2, $3, $4, $5)
-      `,
-      [`Grid Edit (${yearsSummary || "-"})`, touchedYears.size, savedCount + deletedCount, backup.filename, performedBy]
-    );
+    if (!isAutoSave || backupFile !== null) {
+      await client.query(
+        `
+        INSERT INTO big_data_import_logs (action, filename, sheet_name, yearly_count, monthly_count, backup_file, performed_by)
+        VALUES ($1, $2, 'INPUT DATA', $3, $4, $5, $6)
+        `,
+        [
+          isAutoSave ? "auto_save" : "inline_edit",
+          `${isAutoSave ? "Auto-Save" : "Grid Edit"} (${yearsSummary || "-"})`,
+          touchedYears.size,
+          savedCount + deletedCount,
+          backupFile,
+          performedBy
+        ]
+      );
+    } else {
+      // Coalesce rapid autosave count onto the latest recent auto_save entry from the same user
+      await client.query(
+        `
+        UPDATE big_data_import_logs
+        SET filename = $1,
+            yearly_count = GREATEST(yearly_count, $2),
+            monthly_count = monthly_count + $3,
+            created_at = NOW()
+        WHERE id = (
+          SELECT id FROM big_data_import_logs
+          WHERE action = 'auto_save' AND performed_by = $4 AND created_at > NOW() - INTERVAL '10 minutes'
+          ORDER BY id DESC LIMIT 1
+        )
+        `,
+        [`Auto-Save (${yearsSummary || "-"})`, touchedYears.size, savedCount + deletedCount, performedBy]
+      );
+    }
 
     await client.query("COMMIT");
     return {
@@ -1450,26 +1550,34 @@ export async function saveProgramCepBatch(
   payload: {
     items?: Array<{
       id?: number | null;
+      clientUid?: string;
       year?: number | null;
       machine?: string;
       beforeText?: string;
       afterText?: string;
       resultText?: string;
       sortOrder?: number;
+      cellStyles?: Record<string, CellStyleEntry>;
     }>;
     deletedIds?: number[];
+    isAutoSave?: boolean;
   },
   performedBy: string
 ) {
   await ensureBigDataTables();
   const items = Array.isArray(payload.items) ? payload.items : [];
   const deletedIds = Array.isArray(payload.deletedIds) ? payload.deletedIds : [];
+  const isAutoSave = Boolean(payload.isAutoSave);
 
   if (items.length === 0 && deletedIds.length === 0) {
-    return { savedCount: 0, deletedCount: 0, items: await listProgramCepItems() };
+    return { savedCount: 0, deletedCount: 0, assignedIds: {} as Record<string, number>, items: await listProgramCepItems() };
   }
 
-  await createServerBackupSnapshot("pre_cep_batch", performedBy);
+  if (isAutoSave) {
+    await ensureAutoSaveSnapshot("pre_cep_auto", performedBy, deletedIds.length > 0);
+  } else {
+    await createServerBackupSnapshot("pre_cep_batch", performedBy);
+  }
   const pool = getPostgresPool();
   const client = await pool.connect();
 
@@ -1484,6 +1592,7 @@ export async function saveProgramCepBatch(
     }
 
     let savedCount = 0;
+    const assignedIds: Record<string, number> = {};
     for (let i = 0; i < items.length; i++) {
       const r = items[i];
       const machine = String(r.machine ?? "").trim().slice(0, 255);
@@ -1498,6 +1607,7 @@ export async function saveProgramCepBatch(
       }
       const year = rawYr !== null ? Math.round(rawYr) : null;
       const sortOrder = Math.round(toNum(r.sortOrder) ?? i + 1);
+      const cleanStyles = sanitizeCellStyles(r.cellStyles);
       const id = r.id !== null && r.id !== undefined ? Math.round(Number(r.id)) : null;
 
       if (id && Number.isFinite(id) && id > 0) {
@@ -1510,27 +1620,33 @@ export async function saveProgramCepBatch(
               after_text = $4,
               result_text = $5,
               sort_order = $6,
+              cell_styles = $7::jsonb,
               source = 'manual_input',
-              updated_by = $7,
+              updated_by = $8,
               updated_at = NOW()
-          WHERE id = $8
+          WHERE id = $9
           `,
-          [year, machine || "-", beforeText, afterText, resultText, sortOrder, performedBy, id]
+          [year, machine || "-", beforeText, afterText, resultText, sortOrder, JSON.stringify(cleanStyles), performedBy, id]
         );
       } else {
-        await client.query(
+        const ins = await client.query<{ id: number }>(
           `
-          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, source, updated_by, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, 'manual_input', $7, NOW())
+          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, cell_styles, source, updated_by, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'manual_input', $8, NOW())
+          RETURNING id
           `,
-          [year, machine || "-", beforeText, afterText, resultText, sortOrder, performedBy]
+          [year, machine || "-", beforeText, afterText, resultText, sortOrder, JSON.stringify(cleanStyles), performedBy]
         );
+        const newId = Number(ins.rows[0]?.id);
+        if (r.clientUid && typeof r.clientUid === "string" && Number.isFinite(newId) && newId > 0) {
+          assignedIds[r.clientUid] = newId;
+        }
       }
       savedCount++;
     }
 
     await client.query("COMMIT");
-    return { savedCount, deletedCount, items: await listProgramCepItems() };
+    return { savedCount, deletedCount, assignedIds, items: await listProgramCepItems() };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;

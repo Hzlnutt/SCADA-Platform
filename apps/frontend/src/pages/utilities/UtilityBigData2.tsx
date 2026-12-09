@@ -15,6 +15,7 @@ import {
 } from "../../data/bigDataDashboard1";
 import { useSystemStore } from "../../store/system.store";
 import { useAuthStore } from "../../store/auth.store";
+import { waitForPendingBigDataSaves } from "../../store/bigDataEdit.store";
 import { isSeniorUnitHeadOrAdmin } from "../../utils/roles";
 
 function fmtInt(val: number | null | undefined, zeroAsDash = false): string {
@@ -30,6 +31,43 @@ function fmtDec(val: number | null | undefined, digits = 2): string {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits
   });
+}
+
+function DeltaPill({
+  current,
+  previous,
+  lowerIsBetter = false
+}: {
+  current?: number | null;
+  previous?: number | null;
+  lowerIsBetter?: boolean;
+}) {
+  if (
+    current === null ||
+    current === undefined ||
+    previous === null ||
+    previous === undefined ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(previous) ||
+    previous === 0
+  ) {
+    return null;
+  }
+  const pct = ((current - previous) / Math.abs(previous)) * 100;
+  if (!Number.isFinite(pct) || Math.abs(pct) < 0.05) return null;
+  const isUp = pct > 0;
+  const isGood = lowerIsBetter ? !isUp : isUp;
+  return (
+    <span
+      className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-extrabold whitespace-nowrap ${
+        isGood
+          ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+          : "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+      }`}
+    >
+      {isUp ? "▲" : "▼"} {Math.abs(pct).toFixed(1)}%
+    </span>
+  );
 }
 
 export default function UtilityBigData2() {
@@ -49,7 +87,8 @@ export default function UtilityBigData2() {
     let active = true;
     setLoading(true);
     setLoadError(null);
-    fetchBigDataDashboardApi()
+    waitForPendingBigDataSaves()
+      .then(() => fetchBigDataDashboardApi())
       .then((serverData) => {
         if (!active) return;
         setDataset(serverData);
@@ -114,6 +153,11 @@ export default function UtilityBigData2() {
           null
         : null,
     [dataset.yearly, effectiveYear]
+  );
+
+  const prevYearRow = useMemo(
+    () => (selectedYearIdx > 0 ? dataset.yearly[selectedYearIdx - 1] ?? null : null),
+    [dataset.yearly, selectedYearIdx]
   );
 
   const hasDatabaseData = dataset.yearly.length > 0;
@@ -445,8 +489,11 @@ export default function UtilityBigData2() {
   }, [monthly12]);
 
   const emptyMonthlyPrompt = () => (
-    <div className="flex-1 min-h-[270px] rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 flex items-center justify-center p-5 text-center">
-      <p className="text-xs sm:text-sm font-semibold text-slate-400">
+    <div className="flex-1 min-h-[270px] rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/35 flex flex-col items-center justify-center gap-2 p-5 text-slate-400 dark:text-slate-500">
+      <svg className="w-7 h-7 opacity-45" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3 19.5h18M6.75 16.5v-5.25M12 16.5V7.5M17.25 16.5v-3" />
+      </svg>
+      <p className="text-xs sm:text-[13px] font-semibold">
         {loading ? "Memuat..." : "Belum ada data"}
       </p>
     </div>
@@ -499,18 +546,18 @@ export default function UtilityBigData2() {
         </div>
       )}
 
-      {/* Single-Row Control Bar: Uniform Tabs + Year Dropdown */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      {/* Single-Row Control Bar: Segmented Tabs + Unified Year Stepper */}
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 shadow-[0_2px_16px_rgba(15,23,42,0.04)] flex flex-wrap items-center justify-between gap-3">
         <BigDataSubNav active="dashboard-2" canEditBigData={canEditBigData} />
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="inline-flex items-center gap-2">
           <label
             htmlFor="bigdata2-year-select"
-            className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+            className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
           >
             Tahun
           </label>
-          <div className="inline-flex items-center gap-1">
+          <div className="inline-flex items-center rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 overflow-hidden shadow-sm">
             <button
               type="button"
               aria-label="Tahun sebelumnya"
@@ -518,7 +565,7 @@ export default function UtilityBigData2() {
               onClick={() => {
                 if (selectedYearIdx > 0) setSelectedYear(years[selectedYearIdx - 1]);
               }}
-              className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              className="px-2.5 py-1.5 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
@@ -529,7 +576,7 @@ export default function UtilityBigData2() {
               disabled={!hasDatabaseData}
               value={effectiveYear ?? ""}
               onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50/70 dark:bg-slate-800 px-4 py-2 font-mono text-sm font-extrabold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40 disabled:opacity-50 cursor-pointer"
+              className="border-x border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-1.5 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white focus:outline-none disabled:opacity-50 cursor-pointer"
             >
               {years.length === 0 ? (
                 <option value="">-</option>
@@ -548,7 +595,7 @@ export default function UtilityBigData2() {
               onClick={() => {
                 if (selectedYearIdx < years.length - 1) setSelectedYear(years[selectedYearIdx + 1]);
               }}
-              className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              className="px-2.5 py-1.5 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
@@ -558,318 +605,424 @@ export default function UtilityBigData2() {
         </div>
       </section>
 
-      {/* ROW 1: 3 Stacked KPI Cards (Left) + Full Pivot Table (Right) — ALWAYS rendered */}
+      {/* ROW 1: 3 Modern Stacked KPI Cards (Left) + Full Pivot Table (Right) — ALWAYS rendered */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        {/* 3 Stacked Big KPI Cards — flex-1 each so total height matches table flush */}
-        <div className="xl:col-span-3 flex flex-col gap-3">
-          <div className="flex-1 rounded-2xl border-2 border-sky-200 dark:border-sky-900/60 bg-gradient-to-br from-white to-sky-50/70 dark:from-slate-900 dark:to-sky-950/30 p-5 shadow-sm flex flex-col items-center justify-center text-center">
-            <span className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Bottle Finish Good{effectiveYear ? ` (${effectiveYear})` : ""}
-            </span>
-            <span className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
-              {fmtInt(activeYearRow?.productionBottle)}
-            </span>
+        {/* 3 Stacked Hero KPI Cards — flex-1 each so total height matches table flush */}
+        <div className="xl:col-span-3 flex flex-col gap-3.5">
+          <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
+            <div className="w-1.5 shrink-0 bg-gradient-to-b from-sky-500 to-blue-600" />
+            <div className="flex-1 p-5 flex flex-col justify-center gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="w-9 h-9 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+                  </svg>
+                </span>
+                <DeltaPill current={activeYearRow?.productionBottle} previous={prevYearRow?.productionBottle} />
+              </div>
+              <div>
+                <div className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  Bottle Finish Good{effectiveYear ? ` · ${effectiveYear}` : ""}
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-2xl sm:text-[28px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                  {fmtInt(activeYearRow?.productionBottle)}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="flex-1 rounded-2xl border-2 border-amber-200 dark:border-amber-900/60 bg-gradient-to-br from-white to-amber-50/70 dark:from-slate-900 dark:to-amber-950/30 p-5 shadow-sm flex flex-col items-center justify-center text-center">
-            <span className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Cost - Total (IDR)
-            </span>
-            <span className="mt-2 font-mono tabular-nums text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-              {fmtInt(activeYearRow?.totalCostIdr)}
-            </span>
+          <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
+            <div className="w-1.5 shrink-0 bg-gradient-to-b from-amber-400 to-orange-500" />
+            <div className="flex-1 p-5 flex flex-col justify-center gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="w-9 h-9 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                </span>
+                <DeltaPill current={activeYearRow?.totalCostIdr} previous={prevYearRow?.totalCostIdr} lowerIsBetter />
+              </div>
+              <div>
+                <div className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  Cost Total · IDR
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-xl sm:text-[23px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                  {fmtInt(activeYearRow?.totalCostIdr)}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="flex-1 rounded-2xl border-2 border-slate-200 dark:border-slate-700 bg-gradient-to-br from-white to-slate-50 dark:from-slate-900 dark:to-slate-800/60 p-5 shadow-sm flex flex-col items-center justify-center text-center">
-            <span className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Cost per Bottle (IDR)
-            </span>
-            <span className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400">
-              {fmtDec(activeYearRow?.costPerBottle, 2)}
-            </span>
+          <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
+            <div className="w-1.5 shrink-0 bg-gradient-to-b from-rose-500 to-pink-500" />
+            <div className="flex-1 p-5 flex flex-col justify-center gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="w-9 h-9 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 6h.008v.008H6V6z" />
+                  </svg>
+                </span>
+                <DeltaPill current={activeYearRow?.costPerBottle} previous={prevYearRow?.costPerBottle} lowerIsBetter />
+              </div>
+              <div>
+                <div className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  Cost / Bottle · IDR
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-2xl sm:text-[28px] font-extrabold tracking-tight text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                  {fmtDec(activeYearRow?.costPerBottle, 2)}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Full 11-Column Yearly Pivot Table (2017–2026 + Grand Total) */}
-        <section className="xl:col-span-9 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-              Ringkasan Konsumsi &amp; Biaya Tahunan{yearRangeLabel ? ` (${yearRangeLabel})` : ""}
-            </h3>
-          </div>
-          <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200 dark:border-slate-800 flex-1">
-            <table className="w-full min-w-[1060px] border-collapse text-right text-[13px]">
-              <thead>
-                <tr className="bg-sky-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-extrabold border-b border-slate-200 dark:border-slate-700">
-                  <th className="px-3 py-2.5 text-center">Year</th>
-                  <th className="px-3 py-2.5">Production Bottle</th>
-                  <th className="px-3 py-2.5">PLN_Total_kWh</th>
-                  <th className="px-3 py-2.5">PV_Total_kWh</th>
-                  <th className="px-3 py-2.5">Gas MMBTu_PGN</th>
-                  <th className="px-3 py-2.5">Gas MMBTu_CNG</th>
-                  <th className="px-3 py-2.5">Water Total_m3</th>
-                  <th className="px-3 py-2.5">Electric PLN_Cost_IDR</th>
-                  <th className="px-3 py-2.5">Electric PV_Cost_IDR</th>
-                  <th className="px-3 py-2.5">Natural Gas_Cost_IDR</th>
-                  <th className="px-3 py-2.5">DW Water_Cost_IDR</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                {dataset.yearly.length === 0 ? (
-                  <tr>
-                    <td colSpan={11} className="px-4 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
-                      {loading ? "Memuat..." : "Belum ada data"}
-                    </td>
+        {/* Full 11-Column Yearly Pivot Table */}
+        <section className="xl:col-span-9 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-500" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-1 h-4 rounded-full bg-sky-600" />
+                <h3 className="text-sm sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100">
+                  Ringkasan Konsumsi &amp; Biaya Tahunan{yearRangeLabel ? ` (${yearRangeLabel})` : ""}
+                </h3>
+              </div>
+            </div>
+            <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200/80 dark:border-slate-800 flex-1">
+              <table className="w-full min-w-[1060px] border-collapse text-right text-[13px] sm:text-sm">
+                <thead>
+                  <tr className="bg-slate-50/95 dark:bg-slate-800/90 text-[11px] uppercase tracking-wider text-slate-600 dark:text-slate-200 font-bold border-b border-slate-200/80 dark:border-slate-700">
+                    <th className="sticky left-0 z-10 px-3 py-3 text-center bg-slate-50 dark:bg-slate-800">Year</th>
+                    <th className="px-3 py-3">Bottle</th>
+                    <th className="px-3 py-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-sky-500 mr-1.5 align-middle" />PLN kWh</th>
+                    <th className="px-3 py-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-violet-500 mr-1.5 align-middle" />PV kWh</th>
+                    <th className="px-3 py-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5 align-middle" />Gas PGN</th>
+                    <th className="px-3 py-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-orange-400 mr-1.5 align-middle" />Gas CNG</th>
+                    <th className="px-3 py-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 align-middle" />Water m³</th>
+                    <th className="px-3 py-3">PLN Cost</th>
+                    <th className="px-3 py-3">PV Cost</th>
+                    <th className="px-3 py-3">Gas Cost</th>
+                    <th className="px-3 py-3">Water Cost</th>
                   </tr>
-                ) : (
-                  dataset.yearly.map((r) => {
-                    const isSel = r.year === effectiveYear;
-                    const isRecent = r.year >= 2024;
-                    return (
-                      <tr
-                        key={r.year}
-                        onClick={() => setSelectedYear(r.year)}
-                        className={`cursor-pointer transition ${
-                          isSel
-                            ? "bg-emerald-50 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-400/50 font-extrabold"
-                            : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                        } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
-                      >
-                        <td className="px-3 py-2 text-center font-extrabold">{r.year}</td>
-                        <td className="px-3 py-2">{fmtInt(r.productionBottle)}</td>
-                        <td className="px-3 py-2">{fmtInt(r.plnKwh)}</td>
-                        <td className="px-3 py-2">{r.pvKwh ? fmtInt(r.pvKwh) : "-"}</td>
-                        <td className="px-3 py-2">{fmtInt(r.gasMmbtuPgn)}</td>
-                        <td className="px-3 py-2">{fmtInt(r.gasMmbtuCng, true)}</td>
-                        <td className="px-3 py-2">{fmtInt(r.waterM3)}</td>
-                        <td className="px-3 py-2">{fmtInt(r.plnCostIdr)}</td>
-                        <td className="px-3 py-2">{r.pvCostIdr ? fmtInt(r.pvCostIdr) : "-"}</td>
-                        <td className="px-3 py-2">{fmtInt(r.gasCostIdr)}</td>
-                        <td className="px-3 py-2">{fmtInt(r.waterCostIdr)}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white font-mono tabular-nums font-extrabold border-t-2 border-slate-300 dark:border-slate-600">
-                  <td className="px-3 py-2.5 text-center font-sans">Grand Total</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.bottle) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.plnKwh) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.pvKwh, true) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.gasPgn) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.gasCng, true) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.waterM3) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.plnCost) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.pvCost, true) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.gasCost) : "-"}</td>
-                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.waterCost) : "-"}</td>
-                </tr>
-              </tfoot>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                  {dataset.yearly.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="px-4 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
+                        {loading ? "Memuat..." : "Belum ada data"}
+                      </td>
+                    </tr>
+                  ) : (
+                    dataset.yearly.map((r) => {
+                      const isSel = r.year === effectiveYear;
+                      const isRecent = r.year >= 2024;
+                      return (
+                        <tr
+                          key={r.year}
+                          onClick={() => setSelectedYear(r.year)}
+                          className={`cursor-pointer transition ${
+                            isSel
+                              ? "bg-sky-50/90 dark:bg-sky-950/40 font-extrabold shadow-[inset_3px_0_0_#0284c7]"
+                              : "hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                          } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
+                        >
+                          <td
+                            className="sticky left-0 z-10 px-3 py-2.5 text-center font-extrabold"
+                            style={{
+                              backgroundColor: isSel
+                                ? isDark ? "#0c2d48" : "#f0f9ff"
+                                : isDark ? "#0f172a" : "#ffffff"
+                            }}
+                          >
+                            {r.year}
+                          </td>
+                          <td className="px-3 py-2.5">{fmtInt(r.productionBottle)}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.plnKwh)}</td>
+                          <td className="px-3 py-2.5">{r.pvKwh ? fmtInt(r.pvKwh) : "-"}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.gasMmbtuPgn)}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.gasMmbtuCng, true)}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.waterM3)}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.plnCostIdr)}</td>
+                          <td className="px-3 py-2.5">{r.pvCostIdr ? fmtInt(r.pvCostIdr) : "-"}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.gasCostIdr)}</td>
+                          <td className="px-3 py-2.5">{fmtInt(r.waterCostIdr)}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-sky-50/90 dark:bg-slate-800/95 text-[#002b5c] dark:text-white font-mono tabular-nums font-extrabold border-t-2 border-sky-200 dark:border-sky-800">
+                    <td
+                      className="sticky left-0 z-10 px-3 py-3 text-center font-sans text-xs uppercase tracking-wider"
+                      style={{ backgroundColor: isDark ? "#1e293b" : "#f0f9ff" }}
+                    >
+                      Total
+                    </td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.bottle) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.plnKwh) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.pvKwh, true) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.gasPgn) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.gasCng, true) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.waterM3) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.plnCost) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.pvCost, true) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.gasCost) : "-"}</td>
+                    <td className="px-3 py-3">{hasDatabaseData ? fmtInt(grandTotal.waterCost) : "-"}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           </div>
         </section>
       </div>
 
       {/* ROW 2: 3 Equal-Width Fixed Monthly Consumption Charts (Electricity | Gas | Water) — ZERO horizontal sliders */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch">
-        {/* Electricity Monthly (Blue Border) */}
-        <section className="min-w-0 rounded-2xl border-2 border-sky-400/70 dark:border-sky-600/60 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-sky-800 dark:text-sky-300">
-              Konsumsi Listrik Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
-            </h3>
-            <span className="px-2.5 py-0.5 rounded-lg bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-xs font-bold">
-              kWh
-            </span>
+        {/* Electricity Monthly */}
+        <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-sky-500 to-blue-600" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+                  </svg>
+                </span>
+                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-sky-300 truncate">
+                  Listrik Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
+                </h3>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-[11px] font-bold shrink-0">
+                kWh
+              </span>
+            </div>
+            {hasMonthlyConsumption ? (
+              <BigDataComboChart
+                labels={monthShortLabels}
+                series={elecMonthlySeries}
+                heightClassName="h-80"
+                disableHorizontalScroll
+                compact
+                showDataLabels={showDataLabels}
+                barScaleMultiplier={1.2}
+                leftMin={0}
+                leftAxisFormatter={(v) => (v === 0 ? "0" : `${(v / 1e6).toFixed(1)}M`)}
+              />
+            ) : (
+              emptyMonthlyPrompt()
+            )}
           </div>
-          {hasMonthlyConsumption ? (
-            <BigDataComboChart
-              labels={monthShortLabels}
-              series={elecMonthlySeries}
-              heightClassName="h-80"
-              disableHorizontalScroll
-              compact
-              showDataLabels={showDataLabels}
-              barScaleMultiplier={1.2}
-              leftMin={0}
-              leftAxisFormatter={(v) => (v === 0 ? "0" : `${(v / 1e6).toFixed(1)}M`)}
-            />
-          ) : (
-            emptyMonthlyPrompt()
-          )}
         </section>
 
-        {/* Gas Monthly (Amber Border) */}
-        <section className="min-w-0 rounded-2xl border-2 border-amber-400/75 dark:border-amber-600/60 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300">
-              Konsumsi Gas Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
-            </h3>
-            <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/12 text-amber-700 dark:text-amber-300 font-mono text-xs font-bold">
-              MMBTu
-            </span>
+        {/* Gas Monthly */}
+        <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-amber-400 to-orange-500" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z" />
+                  </svg>
+                </span>
+                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-amber-300 truncate">
+                  Gas Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
+                </h3>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 font-mono text-[11px] font-bold shrink-0">
+                MMBTu
+              </span>
+            </div>
+            {hasMonthlyConsumption ? (
+              <BigDataComboChart
+                labels={monthShortLabels}
+                series={gasMonthlySeries}
+                heightClassName="h-80"
+                disableHorizontalScroll
+                compact
+                showDataLabels={showDataLabels}
+                barScaleMultiplier={1.25}
+                leftMin={0}
+                leftAxisFormatter={(v) => fmtInt(v)}
+              />
+            ) : (
+              emptyMonthlyPrompt()
+            )}
           </div>
-          {hasMonthlyConsumption ? (
-            <BigDataComboChart
-              labels={monthShortLabels}
-              series={gasMonthlySeries}
-              heightClassName="h-80"
-              disableHorizontalScroll
-              compact
-              showDataLabels={showDataLabels}
-              barScaleMultiplier={1.25}
-              leftMin={0}
-              leftAxisFormatter={(v) => fmtInt(v)}
-            />
-          ) : (
-            emptyMonthlyPrompt()
-          )}
         </section>
 
-        {/* Water Monthly (Emerald Border) */}
-        <section className="min-w-0 rounded-2xl border-2 border-emerald-500/70 dark:border-emerald-600/60 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
-              Konsumsi Air Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
-            </h3>
-            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-xs font-bold">
-              m³
-            </span>
+        {/* Water Monthly */}
+        <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-emerald-500 to-teal-500" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
+                  </svg>
+                </span>
+                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-emerald-300 truncate">
+                  Air Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
+                </h3>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-bold shrink-0">
+                m³
+              </span>
+            </div>
+            {hasMonthlyConsumption ? (
+              <BigDataComboChart
+                labels={monthShortLabels}
+                series={waterMonthlySeries}
+                heightClassName="h-80"
+                disableHorizontalScroll
+                compact
+                showDataLabels={showDataLabels}
+                barScaleMultiplier={1.22}
+                leftMin={0}
+                leftAxisFormatter={(v) => fmtInt(v)}
+              />
+            ) : (
+              emptyMonthlyPrompt()
+            )}
           </div>
-          {hasMonthlyConsumption ? (
-            <BigDataComboChart
-              labels={monthShortLabels}
-              series={waterMonthlySeries}
-              heightClassName="h-80"
-              disableHorizontalScroll
-              compact
-              showDataLabels={showDataLabels}
-              barScaleMultiplier={1.22}
-              leftMin={0}
-              leftAxisFormatter={(v) => fmtInt(v)}
-            />
-          ) : (
-            emptyMonthlyPrompt()
-          )}
         </section>
       </div>
 
       {/* ROW 3: Index Table (Left) + Index kWh Chart (Middle) + Index MMBTu & m3 Chart (Right) — items-stretch flush */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* Bottom-Left: Index kWh, MMBTu & m3 Water per Bottle Table */}
-        <section className="xl:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="rounded-xl bg-slate-700 dark:bg-slate-800 px-4 py-2.5 mb-3 text-center">
-            <h3 className="text-sm sm:text-base font-extrabold text-white tracking-wide">
-              Index kWh, MMBTu &amp; m³ Water per Bottle
-            </h3>
-          </div>
-          <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200 dark:border-slate-800 flex-1">
-            <table className="w-full min-w-[420px] border-collapse text-right text-[13px]">
-              <thead>
-                <tr className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-extrabold border-b border-slate-200 dark:border-slate-700">
-                  <th className="px-2.5 py-2.5 text-center">Year</th>
-                  <th className="px-2.5 py-2.5">Product Bottle</th>
-                  <th className="px-2.5 py-2.5">index_kWh</th>
-                  <th className="px-2.5 py-2.5">Index_MMBTu</th>
-                  <th className="px-2.5 py-2.5">Index_m3</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                {dataset.yearly.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-3 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
-                      {loading ? "Memuat..." : "Belum ada data"}
-                    </td>
+        <section className="xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-indigo-500 to-sky-500" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center gap-2.5 mb-3">
+              <span className="w-1 h-4 rounded-full bg-indigo-500" />
+              <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100">
+                Index per Bottle
+              </h3>
+            </div>
+            <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200/80 dark:border-slate-800 flex-1">
+              <table className="w-full min-w-[420px] border-collapse text-right text-[13px] sm:text-sm">
+                <thead>
+                  <tr className="bg-slate-50/95 dark:bg-slate-800/90 text-[11px] uppercase tracking-wider text-slate-600 dark:text-slate-200 font-bold border-b border-slate-200/80 dark:border-slate-700">
+                    <th className="px-2.5 py-2.5 text-center">Year</th>
+                    <th className="px-2.5 py-2.5">Bottle</th>
+                    <th className="px-2.5 py-2.5">kWh</th>
+                    <th className="px-2.5 py-2.5">MMBTu</th>
+                    <th className="px-2.5 py-2.5">m³</th>
                   </tr>
-                ) : (
-                  dataset.yearly.map((r) => {
-                    const isSel = r.year === effectiveYear;
-                    const isRecent = r.year >= 2024;
-                    return (
-                      <tr
-                        key={r.year}
-                        onClick={() => setSelectedYear(r.year)}
-                        className={`cursor-pointer transition ${
-                          isSel
-                            ? "bg-emerald-50 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-400/50 font-extrabold"
-                            : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                        } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
-                      >
-                        <td className="px-2.5 py-2 text-center font-extrabold">{r.year}</td>
-                        <td className="px-2.5 py-2">{fmtInt(r.productionBottle)}</td>
-                        <td className="px-2.5 py-2">{r.indexKwh.toFixed(3)}</td>
-                        <td className="px-2.5 py-2">{r.indexMmbtu.toFixed(5)}</td>
-                        <td className="px-2.5 py-2">{r.indexM3.toFixed(5)}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white font-mono tabular-nums font-extrabold border-t-2 border-slate-300 dark:border-slate-600">
-                  <td className="px-2.5 py-2.5 text-center font-sans">Grand Total</td>
-                  <td className="px-2.5 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.bottle) : "-"}</td>
-                  <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexKwh.toFixed(3) : "-"}</td>
-                  <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexMmbtu.toFixed(5) : "-"}</td>
-                  <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexM3.toFixed(5) : "-"}</td>
-                </tr>
-              </tfoot>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                  {dataset.yearly.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
+                        {loading ? "Memuat..." : "Belum ada data"}
+                      </td>
+                    </tr>
+                  ) : (
+                    dataset.yearly.map((r) => {
+                      const isSel = r.year === effectiveYear;
+                      const isRecent = r.year >= 2024;
+                      return (
+                        <tr
+                          key={r.year}
+                          onClick={() => setSelectedYear(r.year)}
+                          className={`cursor-pointer transition ${
+                            isSel
+                              ? "bg-sky-50/90 dark:bg-sky-950/40 font-extrabold shadow-[inset_3px_0_0_#0284c7]"
+                              : "hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                          } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
+                        >
+                          <td className="px-2.5 py-2 text-center font-extrabold">{r.year}</td>
+                          <td className="px-2.5 py-2">{fmtInt(r.productionBottle)}</td>
+                          <td className="px-2.5 py-2">{r.indexKwh.toFixed(3)}</td>
+                          <td className="px-2.5 py-2">{r.indexMmbtu.toFixed(5)}</td>
+                          <td className="px-2.5 py-2">{r.indexM3.toFixed(5)}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-sky-50/90 dark:bg-slate-800/95 text-[#002b5c] dark:text-white font-mono tabular-nums font-extrabold border-t-2 border-sky-200 dark:border-sky-800">
+                    <td className="px-2.5 py-2.5 text-center font-sans text-xs uppercase tracking-wider">Total</td>
+                    <td className="px-2.5 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.bottle) : "-"}</td>
+                    <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexKwh.toFixed(3) : "-"}</td>
+                    <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexMmbtu.toFixed(5) : "-"}</td>
+                    <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexM3.toFixed(5) : "-"}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           </div>
         </section>
 
         {/* Bottom-Middle: Production Bottle vs index_kWh (Monthly) — fixed width, zero slider */}
-        <section className="min-w-0 xl:col-span-4 rounded-2xl border-2 border-sky-300 dark:border-sky-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-              Index kWh per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
-            </h3>
-            <span className="px-2.5 py-0.5 rounded-lg bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-xs font-bold">
-              kWh/btl
-            </span>
+        <section className="min-w-0 xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-sky-400 to-cyan-500" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-1 h-4 rounded-full bg-sky-500 shrink-0" />
+                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                  Index kWh / Botol{effectiveYear ? ` (${effectiveYear})` : ""}
+                </h3>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-[11px] font-bold shrink-0">
+                kWh/btl
+              </span>
+            </div>
+            {hasMonthlyConsumption ? (
+              <BigDataComboChart
+                labels={monthLabels.map((m) => m.slice(0, 3))}
+                series={indexKwhSeries}
+                fillHeight
+                disableHorizontalScroll
+                compact
+                showDataLabels={showDataLabels}
+                barScaleMultiplier={1.25}
+                leftMin={0}
+                leftMax={indexKwhMax}
+                leftAxisFormatter={(v) => v.toFixed(3)}
+              />
+            ) : (
+              emptyMonthlyPrompt()
+            )}
           </div>
-          {hasMonthlyConsumption ? (
-            <BigDataComboChart
-              labels={monthLabels.map((m) => m.slice(0, 3))}
-              series={indexKwhSeries}
-              fillHeight
-              disableHorizontalScroll
-              compact
-              showDataLabels={showDataLabels}
-              barScaleMultiplier={1.25}
-              leftMin={0}
-              leftMax={indexKwhMax}
-              leftAxisFormatter={(v) => v.toFixed(3)}
-            />
-          ) : (
-            emptyMonthlyPrompt()
-          )}
         </section>
 
         {/* Bottom-Right: Production Bottle vs Index_MMBTu & Index_m3 (Monthly) — fixed width, zero slider */}
-        <section className="min-w-0 xl:col-span-4 rounded-2xl border-2 border-teal-300 dark:border-teal-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-              Index MMBTu &amp; m³ per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
-            </h3>
+        <section className="min-w-0 xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+          <div className="h-1 w-full bg-gradient-to-r from-teal-400 to-emerald-500" />
+          <div className="p-4 sm:p-5 flex-1 flex flex-col">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-1 h-4 rounded-full bg-teal-500 shrink-0" />
+                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                  Index MMBTu &amp; m³ / Botol{effectiveYear ? ` (${effectiveYear})` : ""}
+                </h3>
+              </div>
+            </div>
+            {hasMonthlyConsumption ? (
+              <BigDataComboChart
+                labels={monthLabels.map((m) => m.slice(0, 3))}
+                series={indexGasWaterSeries}
+                fillHeight
+                disableHorizontalScroll
+                compact
+                showDataLabels={showDataLabels}
+                barScaleMultiplier={1.3}
+                leftMin={0}
+                leftMax={indexGwMax}
+                leftAxisFormatter={(v) => v.toFixed(4)}
+              />
+            ) : (
+              emptyMonthlyPrompt()
+            )}
           </div>
-          {hasMonthlyConsumption ? (
-            <BigDataComboChart
-              labels={monthLabels.map((m) => m.slice(0, 3))}
-              series={indexGasWaterSeries}
-              fillHeight
-              disableHorizontalScroll
-              compact
-              showDataLabels={showDataLabels}
-              barScaleMultiplier={1.3}
-              leftMin={0}
-              leftMax={indexGwMax}
-              leftAxisFormatter={(v) => v.toFixed(4)}
-            />
-          ) : (
-            emptyMonthlyPrompt()
-          )}
         </section>
       </div>
     </div>
