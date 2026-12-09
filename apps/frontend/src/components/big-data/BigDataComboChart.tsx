@@ -104,6 +104,28 @@ interface DataLabelsPluginOpts {
   seriesMeta?: BigDataSeriesConfig[];
 }
 
+const bigDataLegendMarginPlugin: Plugin<"bar"> = {
+  id: "bigDataLegendMargin",
+  beforeLayout(chart) {
+    const legend = chart.legend as
+      | (typeof chart.legend & {
+          fit?: () => void;
+          height?: number;
+          __bdMarginPatched?: boolean;
+        })
+      | undefined;
+    if (!legend || typeof legend.fit !== "function" || legend.__bdMarginPatched) return;
+    const origFit = legend.fit.bind(legend);
+    legend.fit = function fitWithBottomGap() {
+      origFit();
+      if (this.options?.display !== false && this.options?.position === "top") {
+        this.height = (this.height ?? 0) + 22;
+      }
+    };
+    legend.__bdMarginPatched = true;
+  }
+};
+
 const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
   id: "bigDataPointLabels",
   afterDatasetsDraw: (chart: ChartJSInstance<"bar">, _args, opts: DataLabelsPluginOpts) => {
@@ -145,7 +167,7 @@ const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
           ctx.font = `700 ${barSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
           const yPos =
             cfg.barLabelPosition === "top"
-              ? Math.max(chartArea.top + 12, py - 8)
+              ? Math.max(chartArea.top - 4, py - 8)
               : Math.min(chartArea.bottom - 10, chartArea.bottom - 9);
           ctx.lineWidth = 3;
           ctx.strokeStyle = opts.isDark ? "rgba(15, 23, 42, 0.8)" : "rgba(255, 255, 255, 0.9)";
@@ -157,7 +179,8 @@ const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
           const lineSize = (cfg.labelFontSize ?? 11) + 0.8;
           ctx.font = `700 ${lineSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
           const offset = cfg.labelOffsetY ?? -10;
-          const yPos = Math.max(chartArea.top + 12, Math.min(chartArea.bottom - 12, py + offset));
+          const minTopY = offset < 0 ? chartArea.top - 4 : chartArea.top + 4;
+          const yPos = Math.max(minTopY, Math.min(chartArea.bottom - 12, py + offset));
 
           // Crisp subtle halo so text stays legible across gridlines
           ctx.lineWidth = 3.5;
@@ -173,6 +196,11 @@ const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
     ctx.restore();
   }
 };
+
+const BIGDATA_CHART_PLUGINS: Plugin<"bar">[] = [
+  bigDataLegendMarginPlugin,
+  bigDataPointLabelsPlugin
+];
 
 export function BigDataComboChart({
   labels,
@@ -364,8 +392,9 @@ export function BigDataComboChart({
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     if (barValues.length === 0) return undefined;
     const maxVal = Math.max(...barValues);
-    return maxVal > 0 ? maxVal * barScaleMultiplier : undefined;
-  }, [series, barScaleMultiplier]);
+    const effectiveMult = leftMax === undefined ? barScaleMultiplier * 1.15 : barScaleMultiplier;
+    return maxVal > 0 ? maxVal * effectiveMult : undefined;
+  }, [series, barScaleMultiplier, leftMax]);
 
   const chartData = useMemo<ChartData<"bar" | "line", Array<number | null>, string>>(() => {
     return {
@@ -471,6 +500,7 @@ export function BigDataComboChart({
         position: "left",
         min: leftMin,
         max: leftMax,
+        grace: leftMax === undefined ? "15%" : undefined,
         border: { display: false, dash: [4, 4] },
         grid: { color: gridColor, tickLength: 0 },
         title: leftAxisLabel
@@ -512,6 +542,7 @@ export function BigDataComboChart({
         position: "right",
         min: rightMin,
         max: rightMax,
+        grace: rightMax === undefined ? "15%" : undefined,
         border: { display: false },
         grid: { drawOnChartArea: false },
         title: rightAxisLabel
@@ -539,7 +570,7 @@ export function BigDataComboChart({
       maintainAspectRatio: false,
       layout: {
         padding: {
-          top: showDataLabels ? 20 : 8,
+          top: 8,
           right: compact ? 10 : 8,
           left: compact ? 6 : 4,
           bottom: 2
@@ -603,7 +634,7 @@ export function BigDataComboChart({
               type="bar"
               data={chartData as ChartData<"bar", Array<number | null>, string>}
               options={options}
-              plugins={[bigDataPointLabelsPlugin]}
+              plugins={BIGDATA_CHART_PLUGINS}
             />
           </div>
         </div>
@@ -616,7 +647,7 @@ export function BigDataComboChart({
             type="bar"
             data={chartData as ChartData<"bar", Array<number | null>, string>}
             options={options}
-            plugins={[bigDataPointLabelsPlugin]}
+            plugins={BIGDATA_CHART_PLUGINS}
           />
         </div>
       </div>
@@ -631,7 +662,7 @@ export function BigDataComboChart({
             type="bar"
             data={chartData as ChartData<"bar", Array<number | null>, string>}
             options={options}
-            plugins={[bigDataPointLabelsPlugin]}
+            plugins={BIGDATA_CHART_PLUGINS}
           />
         </div>
       </div>
@@ -645,7 +676,7 @@ export function BigDataComboChart({
           type="bar"
           data={chartData as ChartData<"bar", Array<number | null>, string>}
           options={options}
-          plugins={[bigDataPointLabelsPlugin]}
+          plugins={BIGDATA_CHART_PLUGINS}
         />
       </div>
     </div>
