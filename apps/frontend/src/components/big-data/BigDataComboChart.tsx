@@ -1,14 +1,58 @@
-import { useMemo } from "react";
+import { useEffect, useId, useMemo, useRef } from "react";
 import { Chart } from "react-chartjs-2";
 import type {
   Chart as ChartJSInstance,
   ChartData,
   ChartOptions,
   Plugin,
-  TooltipItem
+  TooltipItem,
+  TooltipModel
 } from "chart.js";
 import "../charts/chartjs";
 import { useSystemStore } from "../../store/system.store";
+
+const BIGDATA_TOOLTIP_EL_ID = "bigdata-chart-external-tooltip";
+let scrollHideBound = false;
+
+function escapeTooltipHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function hideBigDataTooltip(ownerId?: string): void {
+  if (typeof document === "undefined") return;
+  const el = document.getElementById(BIGDATA_TOOLTIP_EL_ID) as HTMLDivElement | null;
+  if (!el) return;
+  if (ownerId && el.dataset.ownerId !== ownerId) return;
+  el.style.opacity = "0";
+  el.style.visibility = "hidden";
+}
+
+function getOrCreateBigDataTooltipEl(): HTMLDivElement {
+  let el = document.getElementById(BIGDATA_TOOLTIP_EL_ID) as HTMLDivElement | null;
+  if (!el) {
+    el = document.createElement("div");
+    el.id = BIGDATA_TOOLTIP_EL_ID;
+    el.style.position = "fixed";
+    el.style.pointerEvents = "none";
+    el.style.zIndex = "9999";
+    el.style.opacity = "0";
+    el.style.visibility = "hidden";
+    el.style.left = "0px";
+    el.style.top = "0px";
+    document.body.appendChild(el);
+  }
+  if (!scrollHideBound && typeof window !== "undefined") {
+    scrollHideBound = true;
+    window.addEventListener("scroll", () => hideBigDataTooltip(), { capture: true, passive: true });
+    window.addEventListener("blur", () => hideBigDataTooltip());
+  }
+  return el;
+}
 
 export interface BigDataSeriesConfig {
   id: string;
@@ -97,20 +141,20 @@ const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
         if (px < chartArea.left - 16 || px > chartArea.right + 16) return;
 
         if (cfg.type === "bar") {
-          const barSize = cfg.labelFontSize ?? 10;
+          const barSize = (cfg.labelFontSize ?? 10.5) + 0.8;
           ctx.font = `700 ${barSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
           const yPos =
             cfg.barLabelPosition === "top"
               ? Math.max(chartArea.top + 12, py - 8)
               : Math.min(chartArea.bottom - 10, chartArea.bottom - 9);
           ctx.lineWidth = 3;
-          ctx.strokeStyle = opts.isDark ? "rgba(15, 23, 42, 0.8)" : "rgba(255, 255, 255, 0.86)";
+          ctx.strokeStyle = opts.isDark ? "rgba(15, 23, 42, 0.8)" : "rgba(255, 255, 255, 0.9)";
           ctx.textBaseline = "middle";
           ctx.strokeText(text, px, yPos);
           ctx.fillStyle = opts.isDark ? "rgba(241, 245, 249, 0.96)" : "rgba(15, 23, 42, 0.92)";
           ctx.fillText(text, px, yPos);
         } else {
-          const lineSize = cfg.labelFontSize ?? 10.5;
+          const lineSize = (cfg.labelFontSize ?? 11) + 0.8;
           ctx.font = `700 ${lineSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
           const offset = cfg.labelOffsetY ?? -10;
           const yPos = Math.max(chartArea.top + 12, Math.min(chartArea.bottom - 12, py + offset));
@@ -152,6 +196,161 @@ export function BigDataComboChart({
 }: BigDataComboChartProps) {
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
+  const ownerId = useId();
+  const isDarkRef = useRef(isDark);
+  const seriesRef = useRef(series);
+  isDarkRef.current = isDark;
+  seriesRef.current = series;
+
+  useEffect(() => {
+    return () => hideBigDataTooltip(ownerId);
+  }, [ownerId]);
+
+  // Electricity-style elevated unclipped external HTML tooltip (mirrors pltsWeatherChart.tsx)
+  const externalTooltipHandler = useMemo(() => {
+    return (context: { chart: ChartJSInstance<"bar">; tooltip: TooltipModel<"bar"> }) => {
+      if (typeof document === "undefined") return;
+      const { chart, tooltip } = context;
+
+      if (!tooltip || tooltip.opacity === 0) {
+        hideBigDataTooltip(ownerId);
+        return;
+      }
+
+      const dataPoints = (tooltip.dataPoints || []) as TooltipItem<"bar">[];
+      const currentSeries = seriesRef.current;
+
+      type TooltipRow = { label: string; value: string; color: string; isTotal: boolean; isSummary: boolean };
+      const rows: TooltipRow[] = [];
+
+      for (const dp of dataPoints) {
+        const raw = dp.parsed?.y;
+        if (raw === null || raw === undefined || typeof raw !== "number" || !Number.isFinite(raw)) {
+          continue;
+        }
+        const cfg = currentSeries[dp.datasetIndex];
+        const label = String(cfg?.label ?? dp.dataset?.label ?? "");
+        const formatted = cfg?.tooltipFormatter
+          ? cfg.tooltipFormatter(raw)
+          : raw.toLocaleString("id-ID", { maximumFractionDigits: 4 });
+        const color = cfg?.color ?? "#0284c7";
+        const isTotal = /^total[\s_]/i.test(label);
+        const isSummary = isTotal || cfg?.yAxisID === "yBar";
+        rows.push({ label, value: formatted, color, isTotal, isSummary });
+      }
+
+      if (rows.length === 0) {
+        hideBigDataTooltip(ownerId);
+        return;
+      }
+
+      const regularRows = rows.filter((r) => !r.isSummary);
+      const summaryRows = rows.filter((r) => r.isSummary);
+      const useSplitSummary = regularRows.length >= 2 && summaryRows.length > 0;
+      const topRows = useSplitSummary ? regularRows : rows;
+      const bottomRows = useSplitSummary ? summaryRows : [];
+
+      const dark = isDarkRef.current;
+      const textPrimary = dark ? "#f8fafc" : "#0f172a";
+      const textMuted = dark ? "#94a3b8" : "#475569";
+      const dividerCol = dark ? "rgba(71, 85, 105, 0.7)" : "rgba(226, 232, 240, 1)";
+
+      const tooltipEl = getOrCreateBigDataTooltipEl();
+      const wasHidden = tooltipEl.style.visibility === "hidden" || tooltipEl.style.opacity === "0";
+      tooltipEl.dataset.ownerId = ownerId;
+
+      tooltipEl.style.background = dark ? "rgba(15, 23, 42, 0.98)" : "rgba(255, 255, 255, 0.99)";
+      tooltipEl.style.color = textPrimary;
+      tooltipEl.style.border = dark
+        ? "1px solid rgba(71, 85, 105, 0.85)"
+        : "1px solid rgba(203, 213, 225, 0.95)";
+      tooltipEl.style.borderRadius = "12px";
+      tooltipEl.style.boxShadow = dark
+        ? "0 14px 32px rgba(2, 6, 23, 0.65)"
+        : "0 12px 28px rgba(15, 23, 42, 0.14)";
+      tooltipEl.style.padding = "14px 16px";
+      tooltipEl.style.fontFamily =
+        "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+      tooltipEl.style.fontVariantNumeric = "tabular-nums";
+      tooltipEl.style.fontSize = "13.5px";
+      tooltipEl.style.lineHeight = "1.45";
+      tooltipEl.style.boxSizing = "border-box";
+      tooltipEl.style.width = "max-content";
+      tooltipEl.style.minWidth = "min(270px, calc(100vw - 24px))";
+      tooltipEl.style.maxWidth = "min(460px, calc(100vw - 24px))";
+      tooltipEl.style.letterSpacing = "0";
+
+      const renderRow = (r: TooltipRow, isLast: boolean, emphasize: boolean) => {
+        const swatch = `<span style="display:inline-block;width:10px;height:10px;border-radius:2.5px;margin-right:8px;flex-shrink:0;background:${escapeTooltipHtml(
+          r.color
+        )};border:1px solid ${escapeTooltipHtml(r.color)};"></span>`;
+        const labelColor = emphasize ? textPrimary : textMuted;
+        const labelWeight = emphasize ? "600" : "500";
+        const valWeight = emphasize ? "700" : "600";
+        return (
+          `<div style="display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:${
+            isLast ? "0" : "5px"
+          };font-size:13.5px;">` +
+          `<span style="display:flex;align-items:center;min-width:0;color:${labelColor};font-weight:${labelWeight};">${swatch}<span style="overflow-wrap:anywhere;">${escapeTooltipHtml(
+            r.label
+          )}</span></span>` +
+          `<span style="color:${textPrimary};font-weight:${valWeight};text-align:right;white-space:nowrap;flex-shrink:0;">${escapeTooltipHtml(
+            r.value
+          )}</span>` +
+          `</div>`
+        );
+      };
+
+      const parts: string[] = [];
+      const titles: string[] = (tooltip.title || []).filter(Boolean);
+      if (titles.length > 0) {
+        parts.push(
+          `<div style="font-size:15px;font-weight:700;margin-bottom:9px;padding-bottom:7px;border-bottom:1px solid ${dividerCol};color:${textPrimary};">${titles
+            .map(escapeTooltipHtml)
+            .join("<br/>")}</div>`
+        );
+      }
+
+      topRows.forEach((r, idx) => {
+        parts.push(renderRow(r, idx === topRows.length - 1, r.isTotal));
+      });
+
+      if (bottomRows.length > 0) {
+        parts.push(`<hr style="border:none;border-top:1px solid ${dividerCol};margin:8px 0;"/>`);
+        bottomRows.forEach((r, idx) => {
+          parts.push(renderRow(r, idx === bottomRows.length - 1, r.isTotal));
+        });
+      }
+
+      tooltipEl.innerHTML = parts.join("");
+
+      const canvasRect = chart.canvas.getBoundingClientRect();
+      const tipRect = tooltipEl.getBoundingClientRect();
+      const caretViewportX = canvasRect.left + (tooltip.caretX ?? 0);
+      const caretViewportY = canvasRect.top + (tooltip.caretY ?? 0);
+
+      const margin = 12;
+      let left = caretViewportX + 16;
+      if (left + tipRect.width > window.innerWidth - margin) {
+        left = caretViewportX - tipRect.width - 16;
+      }
+      left = Math.max(margin, Math.min(left, window.innerWidth - tipRect.width - margin));
+
+      let top = caretViewportY - tipRect.height / 2;
+      if (top + tipRect.height > window.innerHeight - margin) {
+        top = window.innerHeight - tipRect.height - margin;
+      }
+      top = Math.max(margin, top);
+
+      tooltipEl.style.transition = wasHidden
+        ? "opacity 140ms ease"
+        : "opacity 140ms ease, left 90ms ease-out, top 90ms ease-out";
+      tooltipEl.style.left = `${Math.round(left)}px`;
+      tooltipEl.style.top = `${Math.round(top)}px`;
+      tooltipEl.style.visibility = "visible";
+      tooltipEl.style.opacity = "1";
+    };
+  }, [ownerId]);
 
   const hasRightAxis = useMemo(
     () => series.some((s) => s.yAxisID === "yRight"),
@@ -261,7 +460,7 @@ export function BigDataComboChart({
           maxRotation: 0,
           minRotation: 0,
           font: {
-            size: compact ? 10.5 : 12,
+            size: compact ? 11.5 : 13,
             weight: "bold",
             family: "Plus Jakarta Sans, sans-serif"
           }
@@ -279,13 +478,13 @@ export function BigDataComboChart({
               display: true,
               text: leftAxisLabel,
               color: tickColor,
-              font: { size: compact ? 10.5 : 11.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
+              font: { size: compact ? 11.5 : 12.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
             }
           : undefined,
         ticks: {
           color: tickColor,
           padding: compact ? 4 : 6,
-          font: { size: compact ? 10.5 : 11.5, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
+          font: { size: compact ? 11.5 : 12.5, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
           callback: (val: number | string) => {
             const num = Number(val);
             if (!Number.isFinite(num)) return String(val);
@@ -320,12 +519,12 @@ export function BigDataComboChart({
               display: true,
               text: rightAxisLabel,
               color: rColor,
-              font: { size: 11.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
+              font: { size: 12.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
             }
           : undefined,
         ticks: {
           color: rColor,
-          font: { size: 11.5, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
+          font: { size: 12.5, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
           callback: (val: number | string) => {
             const num = Number(val);
             if (!Number.isFinite(num)) return String(val);
@@ -355,49 +554,18 @@ export function BigDataComboChart({
           position: "top",
           labels: {
             usePointStyle: true,
-            boxWidth: compact ? 8 : 10,
-            boxHeight: compact ? 8 : 10,
-            padding: compact ? 8 : 14,
+            boxWidth: compact ? 9 : 11,
+            boxHeight: compact ? 9 : 11,
+            padding: compact ? 9 : 14,
             color: isDark ? "#e2e8f0" : "#1e293b",
-            font: { size: compact ? 10.5 : 12, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
+            font: { size: compact ? 11.5 : 13, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
           }
         },
         tooltip: {
-          enabled: true,
-          usePointStyle: true,
-          backgroundColor: isDark ? "rgba(15, 23, 42, 0.96)" : "rgba(15, 23, 42, 0.93)",
-          titleColor: "#f8fafc",
-          bodyColor: "#e2e8f0",
-          borderColor: isDark ? "rgba(148, 163, 184, 0.28)" : "rgba(56, 189, 248, 0.28)",
-          borderWidth: 1,
-          cornerRadius: 14,
-          padding: 14,
-          boxWidth: 10,
-          boxHeight: 10,
-          boxPadding: 8,
-          titleMarginBottom: 8,
-          bodySpacing: 7,
-          titleFont: {
-            size: 15,
-            weight: "bold",
-            family: "Plus Jakarta Sans, sans-serif"
-          },
-          bodyFont: {
-            size: 14,
-            weight: 600,
-            family: "Plus Jakarta Sans, sans-serif"
-          },
-          callbacks: {
-            label: (ctx: TooltipItem<"bar">) => {
-              const cfg = series[ctx.datasetIndex];
-              const v = ctx.parsed.y;
-              if (v === null || v === undefined) return `${ctx.dataset.label}: -`;
-              const formatted = cfg?.tooltipFormatter
-                ? cfg.tooltipFormatter(v)
-                : v.toLocaleString("id-ID", { maximumFractionDigits: 4 });
-              return `${ctx.dataset.label}: ${formatted}`;
-            }
-          }
+          enabled: false,
+          external: externalTooltipHandler,
+          mode: "index",
+          intersect: false
         },
         bigDataPointLabels: {
           enabled: showDataLabels,
@@ -422,7 +590,8 @@ export function BigDataComboChart({
     hasRightAxis,
     showDataLabels,
     series,
-    compact
+    compact,
+    externalTooltipHandler
   ]);
 
   if (fillHeight) {

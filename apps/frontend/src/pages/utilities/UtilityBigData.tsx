@@ -52,17 +52,17 @@ function MetricLine({
   return (
     <div className="flex items-baseline justify-between gap-3 py-2.5 border-b border-slate-100 dark:border-slate-800/80 last:border-b-0">
       <div className="min-w-0 flex items-baseline gap-1.5">
-        <span className="text-[13px] sm:text-sm font-semibold text-slate-600 dark:text-slate-300 truncate">
+        <span className="text-sm sm:text-[15px] font-semibold text-slate-700 dark:text-slate-200 truncate">
           {label}
         </span>
         {unit && (
-          <span className="text-[11px] font-mono font-semibold text-slate-400 dark:text-slate-500">
+          <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
             {unit}
           </span>
         )}
       </div>
       <div
-        className={`font-mono tabular-nums text-[15px] sm:text-base font-extrabold text-right whitespace-nowrap tracking-tight ${
+        className={`tabular-nums text-base sm:text-[18px] font-extrabold text-right whitespace-nowrap tracking-tight ${
           toneClass ?? "text-slate-900 dark:text-slate-100"
         }`}
       >
@@ -75,10 +75,12 @@ function MetricLine({
 function DeltaPill({
   current,
   previous,
+  prevYear,
   lowerIsBetter = false
 }: {
   current?: number | null;
   previous?: number | null;
+  prevYear?: number | null;
   lowerIsBetter?: boolean;
 }) {
   if (
@@ -98,15 +100,39 @@ function DeltaPill({
   const isGood = lowerIsBetter ? !isUp : isUp;
   return (
     <span
-      className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-extrabold whitespace-nowrap ${
+      title={prevYear ? `Dibandingkan dengan tahun ${prevYear}` : undefined}
+      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full tabular-nums text-xs font-bold whitespace-nowrap ${
         isGood
-          ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-          : "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+          ? "bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+          : "bg-rose-100/85 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
       }`}
     >
-      {isUp ? "▲" : "▼"} {Math.abs(pct).toFixed(1)}%
+      <span>{isUp ? "▲" : "▼"} {Math.abs(pct).toFixed(1)}%</span>
+      {prevYear ? <span className="opacity-75 font-semibold">vs {prevYear}</span> : null}
     </span>
   );
+}
+
+/**
+ * Largest-remainder rounding to 1 decimal place so the 4 utility cost shares
+ * ALWAYS add up strictly to 100.0% (never 99.9% or 100.1%).
+ */
+function allocateCostSharePct(parts: [number, number, number, number]): [number, number, number, number] {
+  const safe = parts.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+  const total = safe.reduce((a, b) => a + b, 0);
+  if (total <= 0) return [0, 0, 0, 0];
+  const exactTenths = safe.map((v) => (v / total) * 1000);
+  const floors = exactTenths.map((x) => Math.floor(x));
+  let remainder = 1000 - floors.reduce((a, b) => a + b, 0);
+  const order = exactTenths
+    .map((x, idx) => ({ idx, frac: x - floors[idx], val: safe[idx] }))
+    .filter((o) => o.val > 0)
+    .sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < order.length && remainder > 0; i++) {
+    floors[order[i].idx] += 1;
+    remainder -= 1;
+  }
+  return [floors[0] / 10, floors[1] / 10, floors[2] / 10, floors[3] / 10];
 }
 
 function EmptyChartBox({ heightClass, loading }: { heightClass: string; loading: boolean }) {
@@ -215,15 +241,21 @@ export default function UtilityBigData() {
     [dataset.yearly, selectedYearIdx]
   );
 
+  const baseCo2Year = useMemo(() => {
+    const row =
+      dataset.yearly.find((r) => r.year === 2017 && r.tonCo2 > 0) ??
+      dataset.yearly.find((r) => r.tonCo2 > 0);
+    return row?.year ?? null;
+  }, [dataset.yearly]);
+
   const costShare = useMemo(() => {
-    const tot = activeYearRow?.totalCostIdr ?? 0;
-    const totKwh = activeYearRow?.totalKwh ?? 0;
-    return {
-      pln: tot > 0 ? Math.min(100, Math.round(((activeYearRow?.plnCostIdr ?? 0) / tot) * 100)) : 0,
-      gas: tot > 0 ? Math.min(100, Math.round(((activeYearRow?.gasCostIdr ?? 0) / tot) * 100)) : 0,
-      water: tot > 0 ? Math.min(100, Math.round(((activeYearRow?.waterCostIdr ?? 0) / tot) * 100)) : 0,
-      pvKwh: totKwh > 0 ? Math.min(100, Math.round(((activeYearRow?.pvKwh ?? 0) / totKwh) * 100)) : 0
-    };
+    const [pln, gas, water, pv] = allocateCostSharePct([
+      activeYearRow?.plnCostIdr ?? 0,
+      activeYearRow?.gasCostIdr ?? 0,
+      activeYearRow?.waterCostIdr ?? 0,
+      activeYearRow?.pvCostIdr ?? 0
+    ]);
+    return { pln, gas, water, pv };
   }, [activeYearRow]);
 
   const activeMonthlyRows = useMemo(
@@ -705,7 +737,7 @@ export default function UtilityBigData() {
             onClick={() => setShowDataLabels((prev) => !prev)}
             className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border text-[13px] font-bold transition cursor-pointer ${
               showDataLabels
-                ? "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                ? "border-sky-500/35 bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300"
                 : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
             }`}
           >
@@ -747,7 +779,7 @@ export default function UtilityBigData() {
         <div className="inline-flex items-center gap-2">
           <label
             htmlFor="bigdata-year-select"
-            className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+            className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400"
           >
             Tahun
           </label>
@@ -759,7 +791,7 @@ export default function UtilityBigData() {
               onClick={() => {
                 if (selectedYearIdx > 0) setSelectedYear(years[selectedYearIdx - 1]);
               }}
-              className="px-2.5 py-1.5 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+              className="px-2.5 py-2 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
@@ -770,7 +802,7 @@ export default function UtilityBigData() {
               disabled={!hasDatabaseData}
               value={effectiveYear ?? ""}
               onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="border-x border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-1.5 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white focus:outline-none disabled:opacity-50 cursor-pointer"
+              className="border-x border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 tabular-nums text-[15px] font-extrabold text-[#002b5c] dark:text-white focus:outline-none disabled:opacity-50 cursor-pointer"
             >
               {years.length === 0 ? (
                 <option value="">-</option>
@@ -807,12 +839,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-rose-500 shrink-0" />
-                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-rose-500 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Production vs Cost / Bottle{yearRangeLabel ? ` (${yearRangeLabel})` : ""}
                 </h3>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-rose-100/80 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-xs font-bold shrink-0">
                 IDR/btl
               </span>
             </div>
@@ -837,12 +869,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-amber-500 shrink-0" />
-                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-amber-500 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Intensitas Energi
                 </h3>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-100/85 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-xs font-bold shrink-0">
                 GJ/btl
               </span>
             </div>
@@ -867,12 +899,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-blue-600 shrink-0" />
-                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-blue-600 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Rasio Emisi CO₂
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold shrink-0">
                 Target 50%
               </span>
             </div>
@@ -897,12 +929,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
-                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-emerald-500 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Biaya per Satuan Energi (Tahunan)
                 </h3>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold shrink-0">
                 IDR
               </span>
             </div>
@@ -931,12 +963,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-violet-500 shrink-0" />
-                <h3 className="text-sm sm:text-[15px] font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-violet-500 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Total Biaya Utilitas vs Produksi{yearRangeLabel ? ` (${yearRangeLabel})` : ""}
                 </h3>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold shrink-0">
                 IDR
               </span>
             </div>
@@ -966,25 +998,29 @@ export default function UtilityBigData() {
 
         {/* RIGHT COLUMN (Selected Year Detail: Hero KPIs + Monthly Chart 1 + Utility Matrix + Flex-Fill Monthly Chart 2) */}
         <div className="xl:col-span-7 flex flex-col gap-4">
-          {/* 4 Modern Hero KPI Cards */}
-          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {/* 4 Modern Hero KPI Cards — Uniform large legible typography */}
+          <section className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-4 gap-3.5">
             {/* Bottle Finish Good */}
             <div className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex flex-col">
               <div className="h-1 w-full bg-gradient-to-r from-sky-500 to-blue-600" />
-              <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+              <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <span className="w-9 h-9 rounded-xl bg-sky-100/85 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
                     </svg>
                   </span>
-                  <DeltaPill current={activeYearRow?.productionBottle} previous={prevYearRow?.productionBottle} />
+                  <DeltaPill
+                    current={activeYearRow?.productionBottle}
+                    previous={prevYearRow?.productionBottle}
+                    prevYear={prevYearRow?.year}
+                  />
                 </div>
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Bottle Finish Good{effectiveYear ? ` · ${effectiveYear}` : ""}
                   </div>
-                  <div className="mt-1 font-mono tabular-nums text-xl sm:text-2xl font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                  <div className="mt-1 tabular-nums text-[24px] sm:text-[26px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
                     {fmtInt(activeYearRow?.productionBottle)}
                   </div>
                 </div>
@@ -994,20 +1030,25 @@ export default function UtilityBigData() {
             {/* Cost Total */}
             <div className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex flex-col">
               <div className="h-1 w-full bg-gradient-to-r from-amber-400 to-orange-500" />
-              <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+              <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="w-8 h-8 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <span className="w-9 h-9 rounded-xl bg-amber-100/85 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
                     </svg>
                   </span>
-                  <DeltaPill current={activeYearRow?.totalCostIdr} previous={prevYearRow?.totalCostIdr} lowerIsBetter />
+                  <DeltaPill
+                    current={activeYearRow?.totalCostIdr}
+                    previous={prevYearRow?.totalCostIdr}
+                    prevYear={prevYearRow?.year}
+                    lowerIsBetter
+                  />
                 </div>
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Cost Total · IDR
                   </div>
-                  <div className="mt-1 font-mono tabular-nums text-[17px] sm:text-lg 2xl:text-[21px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                  <div className="mt-1 tabular-nums text-[24px] sm:text-[26px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
                     {fmtInt(activeYearRow?.totalCostIdr)}
                   </div>
                 </div>
@@ -1017,21 +1058,26 @@ export default function UtilityBigData() {
             {/* Cost per Bottle */}
             <div className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex flex-col">
               <div className="h-1 w-full bg-gradient-to-r from-rose-500 to-pink-500" />
-              <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+              <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="w-8 h-8 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <span className="w-9 h-9 rounded-xl bg-rose-100/85 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z" />
                       <path strokeLinecap="round" strokeLinejoin="round" d="M6 6h.008v.008H6V6z" />
                     </svg>
                   </span>
-                  <DeltaPill current={activeYearRow?.costPerBottle} previous={prevYearRow?.costPerBottle} lowerIsBetter />
+                  <DeltaPill
+                    current={activeYearRow?.costPerBottle}
+                    previous={prevYearRow?.costPerBottle}
+                    prevYear={prevYearRow?.year}
+                    lowerIsBetter
+                  />
                 </div>
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Cost / Bottle · IDR
                   </div>
-                  <div className="mt-1 font-mono tabular-nums text-xl sm:text-2xl font-extrabold tracking-tight text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                  <div className="mt-1 tabular-nums text-[24px] sm:text-[26px] font-extrabold tracking-tight text-rose-600 dark:text-rose-400 whitespace-nowrap">
                     {fmtDec(activeYearRow?.costPerBottle, 2)}
                   </div>
                 </div>
@@ -1041,22 +1087,28 @@ export default function UtilityBigData() {
             {/* ton CO2 */}
             <div className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex flex-col">
               <div className="h-1 w-full bg-gradient-to-r from-emerald-500 to-teal-500" />
-              <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+              <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <span className="w-9 h-9 rounded-xl bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3" />
                     </svg>
                   </span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-extrabold">
-                    {activeYearRow ? `${activeYearRow.co2Pct}%` : "-"}
+                  <span
+                    title={baseCo2Year ? `Rasio terhadap baseline ${baseCo2Year} (100%)` : undefined}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums text-xs font-bold whitespace-nowrap"
+                  >
+                    <span>{activeYearRow ? `${activeYearRow.co2Pct}%` : "-"}</span>
+                    {activeYearRow && baseCo2Year ? (
+                      <span className="opacity-75 font-semibold">vs {baseCo2Year}</span>
+                    ) : null}
                   </span>
                 </div>
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     ton CO₂{effectiveYear ? ` · ${effectiveYear}` : ""}
                   </div>
-                  <div className="mt-1 font-mono tabular-nums text-xl sm:text-2xl font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                  <div className="mt-1 tabular-nums text-[24px] sm:text-[26px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
                     {fmtInt(activeYearRow?.tonCo2)}
                   </div>
                   <div className="relative mt-2 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -1066,7 +1118,7 @@ export default function UtilityBigData() {
                     />
                     <span
                       title="Target 50%"
-                      className="absolute top-0 bottom-0 left-1/2 w-0.5 bg-rose-500/80"
+                      className="absolute top-0 bottom-0 left-1/2 w-0.5 bg-rose-500/85"
                     />
                   </div>
                 </div>
@@ -1078,12 +1130,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-lime-500 shrink-0" />
-                <h3 className="text-sm sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-lime-500 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Produksi vs Cost / Botol Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-md bg-lime-500/12 text-lime-700 dark:text-lime-300 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-lime-100/85 dark:bg-lime-500/15 text-lime-800 dark:text-lime-300 text-xs font-bold shrink-0">
                 IDR/btl
               </span>
             </div>
@@ -1106,7 +1158,7 @@ export default function UtilityBigData() {
             )}
           </section>
 
-          {/* 4 Utility Breakdown Cards (PLN, Natural Gas, Water, Solar Panel) */}
+          {/* 4 Utility Breakdown Cards — All 4 badges show exact share of Total Cost (sum = 100.0%) */}
           <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Electricity PLN */}
             <div className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex flex-col">
@@ -1114,24 +1166,27 @@ export default function UtilityBigData() {
               <div className="p-5 flex-1 flex flex-col">
                 <div className="flex items-center justify-between gap-2 pb-3 mb-1 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2.5">
-                    <span className="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center">
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
+                    <span className="w-9 h-9 rounded-xl bg-sky-100/85 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                      <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
                       </svg>
                     </span>
-                    <span className="text-sm font-extrabold tracking-tight text-[#002b5c] dark:text-sky-300">
+                    <span className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-sky-300">
                       Listrik PLN
                     </span>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-[11px] font-extrabold">
-                    {activeYearRow ? `${costShare.pln}%` : "kWh"}
+                  <span
+                    title="Porsi dari total biaya utilitas"
+                    className="px-2.5 py-0.5 rounded-full bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 tabular-nums text-xs sm:text-[13px] font-extrabold"
+                  >
+                    {activeYearRow ? `${costShare.pln.toFixed(1)}% biaya` : "kWh"}
                   </span>
                 </div>
                 <MetricLine label="Consumption" unit="kWh" value={fmtInt(activeYearRow?.plnKwh)} toneClass="text-sky-700 dark:text-sky-300" />
                 <MetricLine label="Total Cost" unit="IDR" value={fmtInt(activeYearRow?.plnCostIdr)} />
                 <MetricLine label="Cost / Bottle" unit="IDR" value={fmtDec(activeYearRow?.plnCostPerBottle, 2)} />
                 <MetricLine label="Cost / kWh" unit="IDR" value={fmtDec(activeYearRow?.costPerKwhPln, 2)} />
-                <div className="mt-3 h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div className="mt-3 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div className="h-full rounded-full bg-sky-500 transition-all duration-500" style={{ width: `${costShare.pln}%` }} />
                 </div>
               </div>
@@ -1143,24 +1198,27 @@ export default function UtilityBigData() {
               <div className="p-5 flex-1 flex flex-col">
                 <div className="flex items-center justify-between gap-2 pb-3 mb-1 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2.5">
-                    <span className="w-8 h-8 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <span className="w-9 h-9 rounded-xl bg-amber-100/85 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                      <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z" />
                       </svg>
                     </span>
-                    <span className="text-sm font-extrabold tracking-tight text-[#002b5c] dark:text-amber-300">
+                    <span className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-amber-300">
                       Natural Gas
                     </span>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 font-mono text-[11px] font-extrabold">
-                    {activeYearRow ? `${costShare.gas}%` : "MMBTu"}
+                  <span
+                    title="Porsi dari total biaya utilitas"
+                    className="px-2.5 py-0.5 rounded-full bg-amber-100/85 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 tabular-nums text-xs sm:text-[13px] font-extrabold"
+                  >
+                    {activeYearRow ? `${costShare.gas.toFixed(1)}% biaya` : "MMBTu"}
                   </span>
                 </div>
                 <MetricLine label="Consumption" unit="MMBTu" value={fmtInt(activeYearRow?.gasMmbtu)} toneClass="text-amber-700 dark:text-amber-300" />
                 <MetricLine label="Total Cost" unit="IDR" value={fmtInt(activeYearRow?.gasCostIdr)} />
                 <MetricLine label="Cost / Bottle" unit="IDR" value={fmtDec(activeYearRow?.gasCostPerBottle, 2)} />
                 <MetricLine label="Cost / MMBTu" unit="IDR" value={fmtDec(activeYearRow?.costPerMmbtu, 2)} />
-                <div className="mt-3 h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div className="mt-3 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div className="h-full rounded-full bg-amber-500 transition-all duration-500" style={{ width: `${costShare.gas}%` }} />
                 </div>
               </div>
@@ -1172,24 +1230,27 @@ export default function UtilityBigData() {
               <div className="p-5 flex-1 flex flex-col">
                 <div className="flex items-center justify-between gap-2 pb-3 mb-1 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2.5">
-                    <span className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                      <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
                       </svg>
                     </span>
-                    <span className="text-sm font-extrabold tracking-tight text-[#002b5c] dark:text-emerald-300">
+                    <span className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-emerald-300">
                       Air (Water)
                     </span>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-extrabold">
-                    {activeYearRow ? `${costShare.water}%` : "m³"}
+                  <span
+                    title="Porsi dari total biaya utilitas"
+                    className="px-2.5 py-0.5 rounded-full bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums text-xs sm:text-[13px] font-extrabold"
+                  >
+                    {activeYearRow ? `${costShare.water.toFixed(1)}% biaya` : "m³"}
                   </span>
                 </div>
                 <MetricLine label="Consumption" unit="m³" value={fmtInt(activeYearRow?.waterM3)} toneClass="text-emerald-700 dark:text-emerald-300" />
                 <MetricLine label="Total Cost" unit="IDR" value={fmtInt(activeYearRow?.waterCostIdr)} />
                 <MetricLine label="Cost / Bottle" unit="IDR" value={fmtDec(activeYearRow?.waterCostPerBottle, 2)} />
                 <MetricLine label="Cost / m³" unit="IDR" value={fmtDec(activeYearRow?.costPerM3, 2)} />
-                <div className="mt-3 h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div className="mt-3 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div className="h-full rounded-full bg-emerald-500 transition-all duration-500" style={{ width: `${costShare.water}%` }} />
                 </div>
               </div>
@@ -1201,25 +1262,28 @@ export default function UtilityBigData() {
               <div className="p-5 flex-1 flex flex-col">
                 <div className="flex items-center justify-between gap-2 pb-3 mb-1 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2.5">
-                    <span className="w-8 h-8 rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center">
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <span className="w-9 h-9 rounded-xl bg-violet-100/85 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+                      <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" />
                       </svg>
                     </span>
-                    <span className="text-sm font-extrabold tracking-tight text-[#002b5c] dark:text-violet-300">
+                    <span className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-violet-300">
                       Solar Panel (PV)
                     </span>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-violet-500/12 text-violet-700 dark:text-violet-300 font-mono text-[11px] font-extrabold">
-                    {activeYearRow && costShare.pvKwh > 0 ? `${costShare.pvKwh}% kWh` : "PV"}
+                  <span
+                    title="Porsi dari total biaya utilitas"
+                    className="px-2.5 py-0.5 rounded-full bg-violet-100/85 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 tabular-nums text-xs sm:text-[13px] font-extrabold"
+                  >
+                    {activeYearRow ? `${costShare.pv.toFixed(1)}% biaya` : "PV"}
                   </span>
                 </div>
                 <MetricLine label="Consumption" unit="kWh" value={fmtInt(activeYearRow?.pvKwh)} toneClass="text-violet-700 dark:text-violet-300" />
                 <MetricLine label="Total Cost" unit="IDR" value={fmtInt(activeYearRow?.pvCostIdr)} />
                 <MetricLine label="Cost / kWh" unit="IDR" value={fmtDec(activeYearRow?.costPerKwhPv, 2)} />
                 <MetricLine label="Est. Saving" unit="IDR" value={fmtInt(activeYearRow?.estimatedSavingCostIdr)} toneClass="text-emerald-600 dark:text-emerald-400" />
-                <div className="mt-3 h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div className="h-full rounded-full bg-violet-500 transition-all duration-500" style={{ width: `${costShare.pvKwh}%` }} />
+                <div className="mt-3 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div className="h-full rounded-full bg-violet-500 transition-all duration-500" style={{ width: `${costShare.pv}%` }} />
                 </div>
               </div>
             </div>
@@ -1229,12 +1293,12 @@ export default function UtilityBigData() {
           <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex-1 flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-1 h-4 rounded-full bg-sky-500 shrink-0" />
-                <h3 className="text-sm sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
+                <span className="w-1 h-5 rounded-full bg-sky-500 shrink-0" />
+                <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100 truncate">
                   Biaya per Satuan Energi Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono text-[11px] font-bold shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold shrink-0">
                 Jan–Des
               </span>
             </div>
@@ -1267,7 +1331,7 @@ export default function UtilityBigData() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span className="w-1 h-5 rounded-full bg-sky-600" />
-            <h3 className="text-sm sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100">
+            <h3 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#002b5c] dark:text-slate-100">
               Ringkasan Data
             </h3>
           </div>
@@ -1280,7 +1344,7 @@ export default function UtilityBigData() {
                   onClick={() => setTableTab("yearly")}
                   className={`px-3.5 py-1.5 rounded-lg text-[13px] font-bold transition cursor-pointer ${
                     tableTab === "yearly"
-                      ? "bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs"
+                      ? "bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-sm"
                       : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white"
                   }`}
                 >
@@ -1291,7 +1355,7 @@ export default function UtilityBigData() {
                   onClick={() => setTableTab("monthly")}
                   className={`px-3.5 py-1.5 rounded-lg text-[13px] font-bold transition cursor-pointer ${
                     tableTab === "monthly"
-                      ? "bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs"
+                      ? "bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-sm"
                       : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white"
                   }`}
                 >
@@ -1313,9 +1377,9 @@ export default function UtilityBigData() {
         {showSummaryTable && (
           <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200/80 dark:border-slate-800">
             {tableTab === "yearly" ? (
-              <table className="w-full min-w-[980px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[980px] border-collapse text-left text-sm sm:text-[15px]">
                 <thead>
-                  <tr className="bg-slate-50/95 dark:bg-slate-800/80 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-300 font-bold border-b border-slate-200/80 dark:border-slate-700">
+                  <tr className="bg-slate-50/95 dark:bg-slate-800/80 text-xs sm:text-[13px] uppercase tracking-wider text-slate-600 dark:text-slate-300 font-extrabold border-b border-slate-200/80 dark:border-slate-700">
                     <th className="p-3.5">Tahun</th>
                     <th className="p-3.5 text-right">Bottle Finish Good</th>
                     <th className="p-3.5 text-right">Cost Total (IDR)</th>
@@ -1381,9 +1445,9 @@ export default function UtilityBigData() {
                 </tbody>
               </table>
             ) : (
-              <table className="w-full min-w-[820px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[820px] border-collapse text-left text-sm sm:text-[15px]">
                 <thead>
-                  <tr className="bg-slate-50/95 dark:bg-slate-800/80 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-300 font-bold border-b border-slate-200/80 dark:border-slate-700">
+                  <tr className="bg-slate-50/95 dark:bg-slate-800/80 text-xs sm:text-[13px] uppercase tracking-wider text-slate-600 dark:text-slate-300 font-extrabold border-b border-slate-200/80 dark:border-slate-700">
                     <th className="p-3.5">Bulan ({effectiveYear ?? "-"})</th>
                     <th className="p-3.5 text-right">Production Bottle</th>
                     <th className="p-3.5 text-right">Cost / Bottle (IDR)</th>

@@ -29,7 +29,7 @@ export function BigDataSubNav({ active, canEditBigData }: BigDataSubNavProps) {
           return (
             <span
               key={tab.id}
-              className="inline-flex items-center px-4 py-1.5 rounded-lg bg-sky-600 text-white text-[13px] sm:text-sm font-bold shadow-[0_2px_10px_rgba(2,132,199,0.28)]"
+              className="inline-flex items-center px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-bold shadow-[0_2px_10px_rgba(2,132,199,0.28)]"
             >
               {tab.label}
             </span>
@@ -39,7 +39,7 @@ export function BigDataSubNav({ active, canEditBigData }: BigDataSubNavProps) {
           <Link
             key={tab.id}
             to={tab.to}
-            className="inline-flex items-center px-4 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700/80 hover:text-sky-700 dark:hover:text-white hover:shadow-xs text-[13px] sm:text-sm font-semibold transition"
+            className="inline-flex items-center px-4 py-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700/80 hover:text-sky-700 dark:hover:text-white hover:shadow-sm text-sm font-semibold transition"
           >
             {tab.label}
           </Link>
