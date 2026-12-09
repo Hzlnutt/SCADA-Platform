@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { PageHeader } from "../../components/ui/PageHeader";
 import {
   BigDataComboChart,
@@ -446,24 +445,14 @@ export default function UtilityBigData2() {
   }, [monthly12]);
 
   const emptyMonthlyPrompt = (label: string) => (
-    <div className="flex-1 min-h-[270px] rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 flex flex-col items-center justify-center p-5 text-center gap-3">
-      <p className="text-sm font-semibold text-slate-500 dark:text-slate-400 max-w-xs">
-        Rincian bulanan {label}
-        {effectiveYear ? (
-          <>
-            {" "}tahun <span className="font-mono font-extrabold">{effectiveYear}</span>
-          </>
-        ) : null}{" "}
-        belum diisi di database.
+    <div className="flex-1 min-h-[270px] rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 flex items-center justify-center p-5 text-center">
+      <p className="text-xs sm:text-sm font-semibold text-slate-400">
+        {loading
+          ? "Memuat data..."
+          : effectiveYear
+            ? `Belum ada data ${label} (${effectiveYear})`
+            : "Belum ada data"}
       </p>
-      {canEditBigData && (
-        <Link
-          to="/big-data/input-data"
-          className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition"
-        >
-          Buka Halaman Input Data
-        </Link>
-      )}
     </div>
   );
 
@@ -576,35 +565,7 @@ export default function UtilityBigData2() {
         </div>
       </section>
 
-      {loading ? (
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center shadow-sm">
-          <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">
-            Memuat data Big Data dari database...
-          </p>
-        </section>
-      ) : !hasDatabaseData ? (
-        <section className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-12 text-center shadow-sm space-y-3">
-          <h3 className="text-base sm:text-lg font-extrabold text-slate-800 dark:text-slate-100">
-            Belum Ada Data di Database
-          </h3>
-          <p className="text-sm text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
-            Dashboard 2 menampilkan data langsung dari database. Tambahkan data melalui input manual atau import file Excel Big Data di halaman <strong>Input Data</strong>.
-          </p>
-          {canEditBigData && (
-            <div className="pt-2">
-              <Link
-                to="/big-data/input-data"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold shadow-sm transition"
-              >
-                Buka Halaman Input Data
-              </Link>
-            </div>
-          )}
-        </section>
-      ) : (
-        <>
-
-      {/* ROW 1: 3 Stacked KPI Cards (Left) + Full 2017–2026 Pivot Table (Right) */}
+      {/* ROW 1: 3 Stacked KPI Cards (Left) + Full Pivot Table (Right) — ALWAYS rendered */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* 3 Stacked Big KPI Cards — flex-1 each so total height matches table flush */}
         <div className="xl:col-span-3 flex flex-col gap-3">
@@ -649,7 +610,7 @@ export default function UtilityBigData2() {
         <section className="xl:col-span-9 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-              Ringkasan Konsumsi &amp; Biaya Tahunan ({yearRangeLabel})
+              Ringkasan Konsumsi &amp; Biaya Tahunan{yearRangeLabel ? ` (${yearRangeLabel})` : ""}
             </h3>
             <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
               Klik baris tahun untuk memilih filter
@@ -673,47 +634,55 @@ export default function UtilityBigData2() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                {dataset.yearly.map((r) => {
-                  const isSel = r.year === effectiveYear;
-                  const isRecent = r.year >= 2024;
-                  return (
-                    <tr
-                      key={r.year}
-                      onClick={() => setSelectedYear(r.year)}
-                      className={`cursor-pointer transition ${
-                        isSel
-                          ? "bg-emerald-50 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-400/50 font-extrabold"
-                          : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                      } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
-                    >
-                      <td className="px-3 py-2 text-center font-extrabold">{r.year}</td>
-                      <td className="px-3 py-2">{fmtInt(r.productionBottle)}</td>
-                      <td className="px-3 py-2">{fmtInt(r.plnKwh)}</td>
-                      <td className="px-3 py-2">{r.pvKwh ? fmtInt(r.pvKwh) : "-"}</td>
-                      <td className="px-3 py-2">{fmtInt(r.gasMmbtuPgn)}</td>
-                      <td className="px-3 py-2">{fmtInt(r.gasMmbtuCng, true)}</td>
-                      <td className="px-3 py-2">{fmtInt(r.waterM3)}</td>
-                      <td className="px-3 py-2">{fmtInt(r.plnCostIdr)}</td>
-                      <td className="px-3 py-2">{r.pvCostIdr ? fmtInt(r.pvCostIdr) : "-"}</td>
-                      <td className="px-3 py-2">{fmtInt(r.gasCostIdr)}</td>
-                      <td className="px-3 py-2">{fmtInt(r.waterCostIdr)}</td>
-                    </tr>
-                  );
-                })}
+                {dataset.yearly.length === 0 ? (
+                  <tr>
+                    <td colSpan={11} className="px-4 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
+                      {loading ? "Memuat data..." : "Belum ada data di database."}
+                    </td>
+                  </tr>
+                ) : (
+                  dataset.yearly.map((r) => {
+                    const isSel = r.year === effectiveYear;
+                    const isRecent = r.year >= 2024;
+                    return (
+                      <tr
+                        key={r.year}
+                        onClick={() => setSelectedYear(r.year)}
+                        className={`cursor-pointer transition ${
+                          isSel
+                            ? "bg-emerald-50 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-400/50 font-extrabold"
+                            : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                        } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
+                      >
+                        <td className="px-3 py-2 text-center font-extrabold">{r.year}</td>
+                        <td className="px-3 py-2">{fmtInt(r.productionBottle)}</td>
+                        <td className="px-3 py-2">{fmtInt(r.plnKwh)}</td>
+                        <td className="px-3 py-2">{r.pvKwh ? fmtInt(r.pvKwh) : "-"}</td>
+                        <td className="px-3 py-2">{fmtInt(r.gasMmbtuPgn)}</td>
+                        <td className="px-3 py-2">{fmtInt(r.gasMmbtuCng, true)}</td>
+                        <td className="px-3 py-2">{fmtInt(r.waterM3)}</td>
+                        <td className="px-3 py-2">{fmtInt(r.plnCostIdr)}</td>
+                        <td className="px-3 py-2">{r.pvCostIdr ? fmtInt(r.pvCostIdr) : "-"}</td>
+                        <td className="px-3 py-2">{fmtInt(r.gasCostIdr)}</td>
+                        <td className="px-3 py-2">{fmtInt(r.waterCostIdr)}</td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white font-mono tabular-nums font-extrabold border-t-2 border-slate-300 dark:border-slate-600">
                   <td className="px-3 py-2.5 text-center font-sans">Grand Total</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.bottle)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.plnKwh)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.pvKwh, true)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.gasPgn)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.gasCng, true)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.waterM3)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.plnCost)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.pvCost, true)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.gasCost)}</td>
-                  <td className="px-3 py-2.5">{fmtInt(grandTotal.waterCost)}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.bottle) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.plnKwh) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.pvKwh, true) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.gasPgn) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.gasCng, true) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.waterM3) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.plnCost) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.pvCost, true) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.gasCost) : "-"}</td>
+                  <td className="px-3 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.waterCost) : "-"}</td>
                 </tr>
               </tfoot>
             </table>
@@ -728,7 +697,7 @@ export default function UtilityBigData2() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-sky-800 dark:text-sky-300">
-                Konsumsi Listrik Bulanan ({effectiveYear})
+                Konsumsi Listrik Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 PLN kWh, Solar PV kWh &amp; Total kWh
@@ -760,7 +729,7 @@ export default function UtilityBigData2() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300">
-                Konsumsi Gas Bulanan ({effectiveYear})
+                Konsumsi Gas Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Gas PGN, Gas CNG &amp; Total MMBTu
@@ -792,7 +761,7 @@ export default function UtilityBigData2() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
-                Konsumsi Air Bulanan ({effectiveYear})
+                Konsumsi Air Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 DW1, DW2, DW3, DW4 &amp; Total m³
@@ -841,35 +810,43 @@ export default function UtilityBigData2() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                {dataset.yearly.map((r) => {
-                  const isSel = r.year === effectiveYear;
-                  const isRecent = r.year >= 2024;
-                  return (
-                    <tr
-                      key={r.year}
-                      onClick={() => setSelectedYear(r.year)}
-                      className={`cursor-pointer transition ${
-                        isSel
-                          ? "bg-emerald-50 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-400/50 font-extrabold"
-                          : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                      } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
-                    >
-                      <td className="px-2.5 py-2 text-center font-extrabold">{r.year}</td>
-                      <td className="px-2.5 py-2">{fmtInt(r.productionBottle)}</td>
-                      <td className="px-2.5 py-2">{r.indexKwh.toFixed(3)}</td>
-                      <td className="px-2.5 py-2">{r.indexMmbtu.toFixed(5)}</td>
-                      <td className="px-2.5 py-2">{r.indexM3.toFixed(5)}</td>
-                    </tr>
-                  );
-                })}
+                {dataset.yearly.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
+                      {loading ? "Memuat data..." : "Belum ada data."}
+                    </td>
+                  </tr>
+                ) : (
+                  dataset.yearly.map((r) => {
+                    const isSel = r.year === effectiveYear;
+                    const isRecent = r.year >= 2024;
+                    return (
+                      <tr
+                        key={r.year}
+                        onClick={() => setSelectedYear(r.year)}
+                        className={`cursor-pointer transition ${
+                          isSel
+                            ? "bg-emerald-50 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-400/50 font-extrabold"
+                            : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                        } ${isRecent ? "text-sky-700 dark:text-sky-300" : "text-slate-800 dark:text-slate-200"}`}
+                      >
+                        <td className="px-2.5 py-2 text-center font-extrabold">{r.year}</td>
+                        <td className="px-2.5 py-2">{fmtInt(r.productionBottle)}</td>
+                        <td className="px-2.5 py-2">{r.indexKwh.toFixed(3)}</td>
+                        <td className="px-2.5 py-2">{r.indexMmbtu.toFixed(5)}</td>
+                        <td className="px-2.5 py-2">{r.indexM3.toFixed(5)}</td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white font-mono tabular-nums font-extrabold border-t-2 border-slate-300 dark:border-slate-600">
                   <td className="px-2.5 py-2.5 text-center font-sans">Grand Total</td>
-                  <td className="px-2.5 py-2.5">{fmtInt(grandTotal.bottle)}</td>
-                  <td className="px-2.5 py-2.5">{grandTotal.indexKwh.toFixed(3)}</td>
-                  <td className="px-2.5 py-2.5">{grandTotal.indexMmbtu.toFixed(5)}</td>
-                  <td className="px-2.5 py-2.5">{grandTotal.indexM3.toFixed(5)}</td>
+                  <td className="px-2.5 py-2.5">{hasDatabaseData ? fmtInt(grandTotal.bottle) : "-"}</td>
+                  <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexKwh.toFixed(3) : "-"}</td>
+                  <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexMmbtu.toFixed(5) : "-"}</td>
+                  <td className="px-2.5 py-2.5">{hasDatabaseData ? grandTotal.indexM3.toFixed(5) : "-"}</td>
                 </tr>
               </tfoot>
             </table>
@@ -881,7 +858,7 @@ export default function UtilityBigData2() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-                Index kWh per Botol ({effectiveYear})
+                Index kWh per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Production Bottle vs index_kWh (Jan–Des)
@@ -914,7 +891,7 @@ export default function UtilityBigData2() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-                Index MMBTu &amp; m³ per Botol ({effectiveYear})
+                Index MMBTu &amp; m³ per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Production Bottle vs Index_MMBTu &amp; Index_m3 (Jan–Des)
@@ -942,8 +919,6 @@ export default function UtilityBigData2() {
           )}
         </section>
       </div>
-        </>
-      )}
     </div>
   );
 }

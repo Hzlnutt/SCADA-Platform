@@ -457,7 +457,8 @@ async function recalculateYearlyFromMonthly(
       COUNT(pln_kwh)::int AS pln_kwh_cnt,
       COUNT(pv_kwh)::int AS pv_kwh_cnt,
       COUNT(gas_mmbtu_pgn)::int AS pgn_cnt,
-      COUNT(water_total_m3)::int AS water_cnt,
+      COUNT(gas_mmbtu_cng)::int AS cng_cnt,
+      COUNT(COALESCE(water_total_m3, water_m3_dw1, water_m3_dw2, water_m3_dw3, water_m3_dw4))::int AS water_cnt,
       COUNT(pln_cost_idr)::int AS pln_cost_cnt,
       COUNT(pv_cost_idr)::int AS pv_cost_cnt,
       COUNT(gas_cost_idr)::int AS gas_cost_cnt,
@@ -481,28 +482,29 @@ async function recalculateYearlyFromMonthly(
     [year]
   );
   const prev = existingRes.rows[0];
+  const strictFromMonthly = source === "manual_input" || source === "manual_delete";
 
-  const bottles = toNum(a.bottle_sum) ?? toNum(prev?.production_bottle) ?? 0;
-  const plnKwh = Number(a.pln_kwh_cnt) > 0 ? toNum(a.pln_kwh_sum) : toNum(prev?.pln_kwh);
-  const pvKwhRaw = Number(a.pv_kwh_cnt) > 0 ? toNum(a.pv_kwh_sum) : toNum(prev?.pv_kwh);
+  const bottles = toNum(a.bottle_sum) ?? (strictFromMonthly ? 0 : toNum(prev?.production_bottle) ?? 0);
+  const plnKwh = Number(a.pln_kwh_cnt) > 0 ? toNum(a.pln_kwh_sum) : strictFromMonthly ? null : toNum(prev?.pln_kwh);
+  const pvKwhRaw = Number(a.pv_kwh_cnt) > 0 ? toNum(a.pv_kwh_sum) : strictFromMonthly ? null : toNum(prev?.pv_kwh);
   const pvKwh = pvKwhRaw && pvKwhRaw > 0 ? pvKwhRaw : null;
-  const pgn = Number(a.pgn_cnt) > 0 ? toNum(a.pgn_sum) ?? 0 : toNum(prev?.gas_mmbtu_pgn) ?? 0;
-  const cng = Number(a.pgn_cnt) > 0 ? toNum(a.cng_sum) ?? 0 : toNum(prev?.gas_mmbtu_cng) ?? 0;
-  const waterM3 = Number(a.water_cnt) > 0 ? toNum(a.water_sum) : toNum(prev?.water_total_m3);
+  const pgn = Number(a.pgn_cnt) > 0 ? toNum(a.pgn_sum) ?? 0 : strictFromMonthly ? 0 : toNum(prev?.gas_mmbtu_pgn) ?? 0;
+  const cng = Number(a.cng_cnt) > 0 ? toNum(a.cng_sum) ?? 0 : strictFromMonthly ? 0 : toNum(prev?.gas_mmbtu_cng) ?? 0;
+  const waterM3 = Number(a.water_cnt) > 0 ? toNum(a.water_sum) : strictFromMonthly ? null : toNum(prev?.water_total_m3);
 
-  const plnCost = Number(a.pln_cost_cnt) > 0 ? toNum(a.pln_cost_sum) ?? 0 : toNum(prev?.pln_cost_idr) ?? 0;
-  const pvCost = Number(a.pv_cost_cnt) > 0 ? toNum(a.pv_cost_sum) ?? 0 : toNum(prev?.pv_cost_idr) ?? 0;
-  const gasCost = Number(a.gas_cost_cnt) > 0 ? toNum(a.gas_cost_sum) ?? 0 : toNum(prev?.gas_cost_idr) ?? 0;
-  const waterCost = Number(a.water_cost_cnt) > 0 ? toNum(a.water_cost_sum) ?? 0 : toNum(prev?.water_cost_idr) ?? 0;
+  const plnCost = Number(a.pln_cost_cnt) > 0 ? toNum(a.pln_cost_sum) ?? 0 : strictFromMonthly ? 0 : toNum(prev?.pln_cost_idr) ?? 0;
+  const pvCost = Number(a.pv_cost_cnt) > 0 ? toNum(a.pv_cost_sum) ?? 0 : strictFromMonthly ? 0 : toNum(prev?.pv_cost_idr) ?? 0;
+  const gasCost = Number(a.gas_cost_cnt) > 0 ? toNum(a.gas_cost_sum) ?? 0 : strictFromMonthly ? 0 : toNum(prev?.gas_cost_idr) ?? 0;
+  const waterCost = Number(a.water_cost_cnt) > 0 ? toNum(a.water_cost_sum) ?? 0 : strictFromMonthly ? 0 : toNum(prev?.water_cost_idr) ?? 0;
 
   const hasCostSum =
-    Number(a.pln_cost_cnt) > 0 || Number(a.gas_cost_cnt) > 0 || Number(a.water_cost_cnt) > 0;
+    Number(a.pln_cost_cnt) > 0 || Number(a.pv_cost_cnt) > 0 || Number(a.gas_cost_cnt) > 0 || Number(a.water_cost_cnt) > 0;
   const totalCost = hasCostSum
     ? plnCost + pvCost + gasCost + waterCost
-    : toNum(a.total_cost_sum) ?? toNum(prev?.total_cost_idr) ?? 0;
+    : toNum(a.total_cost_sum) ?? (strictFromMonthly ? 0 : toNum(prev?.total_cost_idr) ?? 0);
 
-  const saving = Number(a.saving_cnt) > 0 ? toNum(a.saving_sum) : toNum(prev?.estimated_saving_cost_idr);
-  const tonCo2 = Number(a.co2_cnt) > 0 ? toNum(a.co2_sum) : toNum(prev?.ton_co2);
+  const saving = Number(a.saving_cnt) > 0 ? toNum(a.saving_sum) : strictFromMonthly ? null : toNum(prev?.estimated_saving_cost_idr);
+  const tonCo2 = Number(a.co2_cnt) > 0 ? toNum(a.co2_sum) : strictFromMonthly ? null : toNum(prev?.ton_co2);
 
   const totalGas = pgn + cng;
   const gjElec =
@@ -1239,6 +1241,296 @@ export async function importProgramCepBulk(
 
     await client.query("COMMIT");
     return { importedCount: count, items: await listProgramCepItems() };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Batch saves inline Excel-like spreadsheet changes in a single transaction + single permanent backup snapshot.
+ * Explicitly overwrites edited columns (including null when user clears a cell) and deletes removed rows.
+ */
+export async function saveBigDataMonthlyBatch(
+  payload: {
+    rows?: any[];
+    deletedKeys?: Array<{ year: number; month: number }>;
+  },
+  performedBy: string
+) {
+  await ensureBigDataTables();
+  const rows = Array.isArray(payload.rows) ? payload.rows : [];
+  const deletedKeys = Array.isArray(payload.deletedKeys) ? payload.deletedKeys : [];
+
+  if (rows.length === 0 && deletedKeys.length === 0) {
+    return { savedCount: 0, deletedCount: 0, dashboard: await getBigDataDashboardPayload() };
+  }
+
+  const backup = await createServerBackupSnapshot("pre_inline_save", performedBy);
+  const pool = getPostgresPool();
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    const touchedYears = new Set<number>();
+    let deletedCount = 0;
+
+    for (const dk of deletedKeys) {
+      const year = Math.round(Number(dk?.year));
+      const month = Math.round(Number(dk?.month));
+      if (!Number.isFinite(year) || year < 2000 || year > 2100) continue;
+      if (!Number.isFinite(month) || month < 1 || month > 12) continue;
+      const res = await client.query(
+        "DELETE FROM big_data_utility_monthly WHERE year = $1 AND month = $2",
+        [year, month]
+      );
+      if ((res.rowCount ?? 0) > 0) deletedCount++;
+      touchedYears.add(year);
+    }
+
+    let savedCount = 0;
+    for (const input of rows) {
+      const year = Math.round(Number(input?.year));
+      const month = Math.round(Number(input?.month ?? input?.monthIndex));
+      if (!Number.isFinite(year) || year < 2000 || year > 2100) {
+        throw new Error(`Tahun tidak valid (${input?.year}). Harus antara 2000–2100.`);
+      }
+      if (!Number.isFinite(month) || month < 1 || month > 12) {
+        throw new Error(`Bulan tidak valid (${input?.month ?? input?.monthIndex}). Harus antara 1–12.`);
+      }
+
+      const dw1 = toNum(input.waterM3Dw1);
+      const dw2 = toNum(input.waterM3Dw2);
+      const dw3 = toNum(input.waterM3Dw3);
+      const dw4 = toNum(input.waterM3Dw4);
+      const dwSum =
+        dw1 !== null || dw2 !== null || dw3 !== null || dw4 !== null
+          ? (dw1 ?? 0) + (dw2 ?? 0) + (dw3 ?? 0) + (dw4 ?? 0)
+          : null;
+      const waterTotal = toNum(input.waterM3 ?? input.waterTotalM3) ?? dwSum;
+
+      const plnCost = toNum(input.plnCostIdr);
+      const pvCost = toNum(input.pvCostIdr);
+      const gasCost = toNum(input.gasCostIdr);
+      const waterCost = toNum(input.waterCostIdr);
+      const totalCost =
+        toNum(input.totalCostIdr) ??
+        (plnCost !== null || pvCost !== null || gasCost !== null || waterCost !== null
+          ? (plnCost ?? 0) + (pvCost ?? 0) + (gasCost ?? 0) + (waterCost ?? 0)
+          : null);
+
+      const bottle = toNum(input.productionBottle);
+      const plnKwh = toNum(input.plnKwh);
+      const pvKwh = toNum(input.pvKwh);
+      const gasPgn = toNum(input.gasMmbtuPgn);
+      const gasCng = toNum(input.gasMmbtuCng);
+      const totalGas =
+        gasPgn !== null || gasCng !== null ? (gasPgn ?? 0) + (gasCng ?? 0) : toNum(input.gasMmbtu);
+
+      const cleanExtra: Record<string, number | null> = {};
+      if (input.extraFields && typeof input.extraFields === "object") {
+        for (const [k, v] of Object.entries(input.extraFields)) {
+          const parsed = toNum(v);
+          if (parsed !== null) cleanExtra[k] = parsed;
+        }
+      }
+
+      await client.query(
+        `
+        INSERT INTO big_data_utility_monthly (
+          year, month, production_bottle, pln_kwh, pv_kwh, gas_mmbtu_pgn, gas_mmbtu_cng,
+          water_m3_dw1, water_m3_dw2, water_m3_dw3, water_m3_dw4, water_total_m3,
+          pln_cost_idr, pv_cost_idr, gas_cost_idr, water_cost_idr, total_cost_idr,
+          cost_per_bottle, cost_per_kwh_pln, cost_per_kwh_pv, cost_per_m3, cost_per_mmbtu,
+          estimated_saving_cost_idr, ton_co2, extra_fields, notes, source, updated_by, updated_at
+        ) VALUES (
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26,'manual_input',$27,NOW()
+        )
+        ON CONFLICT (year, month) DO UPDATE SET
+          production_bottle = EXCLUDED.production_bottle,
+          pln_kwh = EXCLUDED.pln_kwh,
+          pv_kwh = EXCLUDED.pv_kwh,
+          gas_mmbtu_pgn = EXCLUDED.gas_mmbtu_pgn,
+          gas_mmbtu_cng = EXCLUDED.gas_mmbtu_cng,
+          water_m3_dw1 = EXCLUDED.water_m3_dw1,
+          water_m3_dw2 = EXCLUDED.water_m3_dw2,
+          water_m3_dw3 = EXCLUDED.water_m3_dw3,
+          water_m3_dw4 = EXCLUDED.water_m3_dw4,
+          water_total_m3 = EXCLUDED.water_total_m3,
+          pln_cost_idr = EXCLUDED.pln_cost_idr,
+          pv_cost_idr = EXCLUDED.pv_cost_idr,
+          gas_cost_idr = EXCLUDED.gas_cost_idr,
+          water_cost_idr = EXCLUDED.water_cost_idr,
+          total_cost_idr = EXCLUDED.total_cost_idr,
+          cost_per_bottle = EXCLUDED.cost_per_bottle,
+          cost_per_kwh_pln = EXCLUDED.cost_per_kwh_pln,
+          cost_per_kwh_pv = EXCLUDED.cost_per_kwh_pv,
+          cost_per_m3 = EXCLUDED.cost_per_m3,
+          cost_per_mmbtu = EXCLUDED.cost_per_mmbtu,
+          estimated_saving_cost_idr = EXCLUDED.estimated_saving_cost_idr,
+          ton_co2 = EXCLUDED.ton_co2,
+          extra_fields = EXCLUDED.extra_fields,
+          notes = EXCLUDED.notes,
+          source = 'manual_input',
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()
+        `,
+        [
+          year,
+          month,
+          bottle,
+          plnKwh,
+          pvKwh,
+          gasPgn,
+          gasCng,
+          dw1,
+          dw2,
+          dw3,
+          dw4,
+          waterTotal,
+          plnCost,
+          pvCost,
+          gasCost,
+          waterCost,
+          totalCost,
+          toNum(input.costPerBottle) ??
+            (totalCost !== null && bottle && bottle > 0 ? +(totalCost / bottle).toFixed(2) : null),
+          toNum(input.costPerKwhPln) ??
+            (plnCost !== null && plnKwh && plnKwh > 0 ? +(plnCost / plnKwh).toFixed(2) : null),
+          toNum(input.costPerKwhPv) ??
+            (pvCost !== null && pvKwh && pvKwh > 0 ? +(pvCost / pvKwh).toFixed(2) : null),
+          toNum(input.costPerM3) ??
+            (waterCost !== null && waterTotal && waterTotal > 0 ? +(waterCost / waterTotal).toFixed(2) : null),
+          toNum(input.costPerMmbtu) ??
+            (gasCost !== null && totalGas && totalGas > 0 ? +(gasCost / totalGas).toFixed(2) : null),
+          toNum(input.estimatedSavingCostIdr),
+          toNum(input.tonCo2),
+          JSON.stringify(cleanExtra),
+          typeof input.notes === "string" ? input.notes.slice(0, 500) : null,
+          performedBy
+        ]
+      );
+      touchedYears.add(year);
+      savedCount++;
+    }
+
+    for (const yr of touchedYears) {
+      await recalculateYearlyFromMonthly(client, yr, performedBy, "manual_input");
+    }
+
+    const yearsSummary = Array.from(touchedYears).sort((a, b) => a - b).join(", ");
+    await client.query(
+      `
+      INSERT INTO big_data_import_logs (action, filename, sheet_name, yearly_count, monthly_count, backup_file, performed_by)
+      VALUES ('inline_edit', $1, 'INPUT DATA', $2, $3, $4, $5)
+      `,
+      [`Grid Edit (${yearsSummary || "-"})`, touchedYears.size, savedCount + deletedCount, backup.filename, performedBy]
+    );
+
+    await client.query("COMMIT");
+    return {
+      savedCount,
+      deletedCount,
+      dashboard: await getBigDataDashboardPayload()
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Batch saves inline spreadsheet edits for Program CEP in a single transaction.
+ */
+export async function saveProgramCepBatch(
+  payload: {
+    items?: Array<{
+      id?: number | null;
+      year?: number | null;
+      machine?: string;
+      beforeText?: string;
+      afterText?: string;
+      resultText?: string;
+      sortOrder?: number;
+    }>;
+    deletedIds?: number[];
+  },
+  performedBy: string
+) {
+  await ensureBigDataTables();
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const deletedIds = Array.isArray(payload.deletedIds) ? payload.deletedIds : [];
+
+  if (items.length === 0 && deletedIds.length === 0) {
+    return { savedCount: 0, deletedCount: 0, items: await listProgramCepItems() };
+  }
+
+  await createServerBackupSnapshot("pre_cep_batch", performedBy);
+  const pool = getPostgresPool();
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    let deletedCount = 0;
+    for (const rawId of deletedIds) {
+      const id = Math.round(Number(rawId));
+      if (!Number.isFinite(id) || id <= 0) continue;
+      const res = await client.query("DELETE FROM big_data_program_cep WHERE id = $1", [id]);
+      if ((res.rowCount ?? 0) > 0) deletedCount++;
+    }
+
+    let savedCount = 0;
+    for (let i = 0; i < items.length; i++) {
+      const r = items[i];
+      const machine = String(r.machine ?? "").trim().slice(0, 255);
+      const beforeText = String(r.beforeText ?? "").trim();
+      const afterText = String(r.afterText ?? "").trim();
+      const resultText = String(r.resultText ?? "").trim();
+      if (!machine && !beforeText && !afterText && !resultText) continue;
+
+      const rawYr = toNum(r.year);
+      if (rawYr !== null && (rawYr < 2000 || rawYr > 2100)) {
+        throw new Error(`Tahun Program CEP tidak valid (${r.year}).`);
+      }
+      const year = rawYr !== null ? Math.round(rawYr) : null;
+      const sortOrder = Math.round(toNum(r.sortOrder) ?? i + 1);
+      const id = r.id !== null && r.id !== undefined ? Math.round(Number(r.id)) : null;
+
+      if (id && Number.isFinite(id) && id > 0) {
+        await client.query(
+          `
+          UPDATE big_data_program_cep
+          SET year = $1,
+              machine = $2,
+              before_text = $3,
+              after_text = $4,
+              result_text = $5,
+              sort_order = $6,
+              source = 'manual_input',
+              updated_by = $7,
+              updated_at = NOW()
+          WHERE id = $8
+          `,
+          [year, machine || "-", beforeText, afterText, resultText, sortOrder, performedBy, id]
+        );
+      } else {
+        await client.query(
+          `
+          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, source, updated_by, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, 'manual_input', $7, NOW())
+          `,
+          [year, machine || "-", beforeText, afterText, resultText, sortOrder, performedBy]
+        );
+      }
+      savedCount++;
+    }
+
+    await client.query("COMMIT");
+    return { savedCount, deletedCount, items: await listProgramCepItems() };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;

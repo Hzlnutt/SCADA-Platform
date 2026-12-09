@@ -335,7 +335,49 @@ export async function deleteMonthlyBigDataApi(
   return { dataset: normalizeServerDataset(res.dashboard) };
 }
 
+export async function saveMonthlyBatchBigDataApi(payload: {
+  rows: Array<Partial<BigDataMonthlyRow> & { year: number; monthIndex: number }>;
+  deletedKeys: Array<{ year: number; month: number }>;
+}): Promise<{ dataset: BigDataDataset; savedCount: number; deletedCount: number }> {
+  const res = await putJson<{
+    success: boolean;
+    savedCount: number;
+    deletedCount: number;
+    dashboard: BigDataDataset;
+  }>("/big-data/monthly/batch", {
+    rows: payload.rows.map((r) => ({ ...r, month: r.monthIndex })),
+    deletedKeys: payload.deletedKeys
+  });
+  return {
+    dataset: normalizeServerDataset(res.dashboard),
+    savedCount: res.savedCount ?? 0,
+    deletedCount: res.deletedCount ?? 0
+  };
+}
+
+export async function verifyAccountPasswordApi(password: string): Promise<boolean> {
+  const res = await postJson<{ valid: boolean }>("/auth/verify-password", { password });
+  return Boolean(res?.valid);
+}
+
 // ── PROGRAM CEP API Helpers ──
+
+export async function saveProgramCepBatchApi(payload: {
+  items: Array<BigDataCepDraft & { id?: number | null }>;
+  deletedIds: number[];
+}): Promise<{ items: BigDataCepItem[]; savedCount: number; deletedCount: number }> {
+  const res = await putJson<{
+    success: boolean;
+    savedCount: number;
+    deletedCount: number;
+    items: BigDataCepItem[];
+  }>("/big-data/cep/batch", payload);
+  return {
+    items: Array.isArray(res.items) ? res.items : [],
+    savedCount: res.savedCount ?? 0,
+    deletedCount: res.deletedCount ?? 0
+  };
+}
 
 export async function fetchProgramCepApi(): Promise<BigDataCepItem[]> {
   const res = await getJson<{ success: boolean; items: BigDataCepItem[] }>("/big-data/cep");

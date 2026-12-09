@@ -13,8 +13,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Load environment variables (later files take higher precedence)
-for env_file in "$REPO_DIR/apps/backend/.env" "$REPO_DIR/.env" "$REPO_DIR/.env.production"; do
+# Preserve explicit caller overrides (if passed on command line / cron)
+CALLER_PG_HOST="${POSTGRES_HOST:-}"
+CALLER_PG_PORT="${POSTGRES_PORT:-}"
+CALLER_PG_DB="${POSTGRES_DB:-}"
+CALLER_PG_USER="${POSTGRES_USER:-}"
+CALLER_PG_PASS="${POSTGRES_PASSWORD:-}"
+
+# Load environment variables (.env takes highest precedence, matching `docker compose`)
+for env_file in "$REPO_DIR/.env.production" "$REPO_DIR/apps/backend/.env" "$REPO_DIR/.env"; do
   if [[ -f "$env_file" ]]; then
     set -a
     # shellcheck disable=SC1090
@@ -23,14 +30,14 @@ for env_file in "$REPO_DIR/apps/backend/.env" "$REPO_DIR/.env" "$REPO_DIR/.env.p
   fi
 done
 
-PG_HOST="${POSTGRES_HOST:-localhost}"
+PG_HOST="${CALLER_PG_HOST:-${POSTGRES_HOST:-localhost}}"
 if [[ "$PG_HOST" == "host.docker.internal" ]]; then
   PG_HOST="127.0.0.1"
 fi
-PG_PORT="${POSTGRES_PORT:-5432}"
-PG_DB="${POSTGRES_DB:-scada_test}"
-PG_USER="${POSTGRES_USER:-test_user}"
-PG_PASS="${POSTGRES_PASSWORD:-}"
+PG_PORT="${CALLER_PG_PORT:-${POSTGRES_PORT:-5432}}"
+PG_DB="${CALLER_PG_DB:-${POSTGRES_DB:-scada_test}}"
+PG_USER="${CALLER_PG_USER:-${POSTGRES_USER:-test_user}}"
+PG_PASS="${CALLER_PG_PASS:-${POSTGRES_PASSWORD:-}}"
 
 BACKUP_ROOT="${BACKUP_DIR:-/data/scada-backups/postgres}"
 YEAR_MONTH="$(date +%Y-%m)"

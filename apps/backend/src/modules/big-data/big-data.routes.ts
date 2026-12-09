@@ -14,6 +14,8 @@ import {
   listProgramCepItems,
   listServerBackups,
   restoreFromBackupPayload,
+  saveBigDataMonthlyBatch,
+  saveProgramCepBatch,
   updateProgramCepItem,
   upsertBigDataMonthlyRow
 } from "./big-data.service";
@@ -42,6 +44,23 @@ bigDataRouter.get("/big-data/dashboard", authenticate, async (_req: Request, res
     const data = await getBigDataDashboardPayload();
     res.json({ success: true, data });
   } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * PUT /api/v1/big-data/monthly/batch
+ * Locked: Admin & Senior Unit Head only. Saves multiple inline-edited monthly rows + deletions atomically.
+ */
+bigDataRouter.put("/big-data/monthly/batch", ...seniorUnitHeadOrAdmin, async (req: Request, res: Response, next) => {
+  try {
+    const result = await saveBigDataMonthlyBatch(req.body || {}, getActorName(req));
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    if (err?.message?.includes("tidak valid")) {
+      res.status(400).json({ success: false, message: err.message });
+      return;
+    }
     next(err);
   }
 });
@@ -247,6 +266,23 @@ bigDataRouter.get("/big-data/cep", authenticate, async (_req: Request, res: Resp
 bigDataRouter.post("/big-data/cep", ...seniorUnitHeadOrAdmin, async (req: Request, res: Response, next) => {
   try {
     const result = await createProgramCepItem(req.body || {}, getActorName(req));
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    if (err?.message?.includes("tidak valid")) {
+      res.status(400).json({ success: false, message: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+/**
+ * PUT /api/v1/big-data/cep/batch
+ * Locked: Admin & Senior Unit Head only. Saves inline-edited Program CEP rows + deletions atomically.
+ */
+bigDataRouter.put("/big-data/cep/batch", ...seniorUnitHeadOrAdmin, async (req: Request, res: Response, next) => {
+  try {
+    const result = await saveProgramCepBatch(req.body || {}, getActorName(req));
     res.json({ success: true, ...result });
   } catch (err: any) {
     if (err?.message?.includes("tidak valid")) {
