@@ -10,6 +10,18 @@ import {
   SpreadsheetFormatBar
 } from "../../components/big-data/SpreadsheetFormatBar";
 import {
+  ExcelColumnFilterPopover,
+  ExcelHeaderFilterButton,
+  applyExcelFiltersAndSort,
+  countActiveColumnFilters,
+  isColumnRuleActive,
+  type ExcelColumnCellInfo,
+  type ExcelColumnFilterRule,
+  type ExcelColumnKind,
+  type ExcelFilterPopoverAnchor,
+  type ExcelSortState
+} from "../../components/big-data/ExcelColumnFilter";
+import {
   downloadStyledBigDataExcelApi,
   EMPTY_BIG_DATA_DATASET,
   fetchBigDataDashboardApi,
@@ -161,7 +173,7 @@ const AUTO_COMPUTED_EDITABLE_FIELDS = new Set<CellField>([
 type ColDef = {
   id: string;
   label: string;
-  group: "id" | "pln" | "pv" | "tot_elec" | "gas" | "water" | "index" | "gj" | "cost" | "co2";
+  group: "id" | "pln" | "pv" | "tot_elec" | "gas" | "water" | "index" | "gj" | "cost" | "co2" | "saving";
   headerClass: string;
   cellClass?: string;
   editable?: boolean;
@@ -511,39 +523,40 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
     }
   }
 
-  // Auto-formula cascade for NATURAL GAS
+  // Auto-formula cascade for NATURAL GAS (matches BIG_DATA.xlsx: Gas_Cost_$ = sum of USD costs; Exchange_Rate = Gas_Cost_IDR / Gas_Cost_$)
   if (
-    field === "gasMmbtuPgn" ||
-    field === "gasMmbtuCng" ||
-    field === "penaltyMmbtuPgn" ||
     field === "costUsdMmbtuPgn" ||
     field === "costUsdPenaltyPgn" ||
     field === "costUsdMmbtuCng"
   ) {
-    const hasUsdTarif =
-      ex.costUsdMmbtuPgn != null || ex.costUsdPenaltyPgn != null || ex.costUsdMmbtuCng != null;
-    const hasGasVol =
-      next.gasMmbtuPgn != null || ex.penaltyMmbtuPgn != null || next.gasMmbtuCng != null;
-    if (hasUsdTarif && hasGasVol) {
-      ex.gasCostUsd = +(
-        (next.gasMmbtuPgn ?? 0) * (ex.costUsdMmbtuPgn ?? 0) +
-        (ex.penaltyMmbtuPgn ?? 0) * (ex.costUsdPenaltyPgn ?? 0) +
-        (next.gasMmbtuCng ?? 0) * (ex.costUsdMmbtuCng ?? 0)
-      ).toFixed(2);
+    if (
+      ex.costUsdMmbtuPgn != null ||
+      ex.costUsdPenaltyPgn != null ||
+      ex.costUsdMmbtuCng != null
+    ) {
+      ex.gasCostUsd =
+        (ex.costUsdMmbtuPgn ?? 0) +
+        (ex.costUsdPenaltyPgn ?? 0) +
+        (ex.costUsdMmbtuCng ?? 0);
+    } else {
+      ex.gasCostUsd = null;
     }
   }
-  if (
-    field === "gasMmbtuPgn" ||
-    field === "gasMmbtuCng" ||
-    field === "penaltyMmbtuPgn" ||
+  if (field === "exchangeRateUsdToIdr") {
+    if (ex.gasCostUsd != null && ex.exchangeRateUsdToIdr != null) {
+      next.gasCostIdr = ex.gasCostUsd * ex.exchangeRateUsdToIdr;
+    }
+  } else if (
+    field === "gasCostIdr" ||
+    field === "gasCostUsd" ||
     field === "costUsdMmbtuPgn" ||
     field === "costUsdPenaltyPgn" ||
-    field === "costUsdMmbtuCng" ||
-    field === "gasCostUsd" ||
-    field === "exchangeRateUsdToIdr"
+    field === "costUsdMmbtuCng"
   ) {
-    if (ex.gasCostUsd != null && ex.exchangeRateUsdToIdr != null) {
-      next.gasCostIdr = Math.round(ex.gasCostUsd * ex.exchangeRateUsdToIdr);
+    if (next.gasCostIdr != null && ex.gasCostUsd != null && ex.gasCostUsd > 0) {
+      ex.exchangeRateUsdToIdr = next.gasCostIdr / ex.gasCostUsd;
+    } else if (ex.gasCostUsd != null && ex.exchangeRateUsdToIdr != null && next.gasCostIdr == null) {
+      next.gasCostIdr = ex.gasCostUsd * ex.exchangeRateUsdToIdr;
     }
   }
 
@@ -572,9 +585,9 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
         : null;
   }
 
-  // Auto-formula cascade for CO2 & PV Saving
+  // Auto-formula cascade for CO2 & PV Saving (matches BIG_DATA.xlsx full precision; display rounds per column numFmt)
   const fEmElec = ex.factorEmisiElectricity ?? 0.00087;
-  const fEmGas = ex.factorEmisiGas ?? 0.0561;
+  const fEmGas = ex.factorEmisiGas ?? 0.05919;
   if (
     field === "plnLwbpKwh" ||
     field === "plnWbpKwh" ||
@@ -589,17 +602,17 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
         ? (next.gasMmbtuPgn ?? 0) + (next.gasMmbtuCng ?? 0)
         : null;
     if (next.plnKwh != null || totGas != null) {
-      next.tonCo2 = +((next.plnKwh ?? 0) * fEmElec + (totGas ?? 0) * fEmGas).toFixed(2);
+      next.tonCo2 = (next.plnKwh ?? 0) * fEmElec + (totGas ?? 0) * fEmGas;
     } else {
       next.tonCo2 = null;
     }
   }
   if (field === "pvPoi1Kwh" || field === "pvPoi2Kwh" || field === "pvKwh" || field === "factorEmisiElectricity") {
-    ex.reduceTonCo2 = next.pvKwh != null ? +(next.pvKwh * fEmElec).toFixed(2) : null;
+    ex.reduceTonCo2 = next.pvKwh != null ? next.pvKwh * fEmElec : null;
   }
   if (field === "pvPoi1Kwh" || field === "pvPoi2Kwh" || field === "pvKwh" || field === "tarifSavingPv") {
     if (next.pvKwh != null && ex.tarifSavingPv != null) {
-      next.estimatedSavingCostIdr = Math.round(next.pvKwh * ex.tarifSavingPv);
+      next.estimatedSavingCostIdr = next.pvKwh * ex.tarifSavingPv;
     } else if (next.pvKwh == null) {
       next.estimatedSavingCostIdr = null;
     }
@@ -615,7 +628,7 @@ function derivedMetrics(r: GridRow) {
     r.plnCostIdr != null || r.pvCostIdr != null ? (r.plnCostIdr ?? 0) + (r.pvCostIdr ?? 0) : null;
   const totGas =
     r.gasMmbtuPgn != null || r.gasMmbtuCng != null
-      ? +((r.gasMmbtuPgn ?? 0) + (r.gasMmbtuCng ?? 0)).toFixed(2)
+      ? (r.gasMmbtuPgn ?? 0) + (r.gasMmbtuCng ?? 0)
       : null;
   const totWater = r.waterM3;
   const totCost =
@@ -628,7 +641,7 @@ function derivedMetrics(r: GridRow) {
   const gjGas = totGas != null ? totGas * fGasGj : null;
   const gjTot = gjElec != null || gjGas != null ? (gjElec ?? 0) + (gjGas ?? 0) : null;
   const fEmElec = r.extra.factorEmisiElectricity ?? 0.00087;
-  const fEmGas = r.extra.factorEmisiGas ?? 0.0561;
+  const fEmGas = r.extra.factorEmisiGas ?? 0.05919;
   const co2Elec = r.plnKwh != null ? r.plnKwh * fEmElec : null;
   const co2Gas = totGas != null ? totGas * fEmGas : null;
   const co2Tot =
@@ -654,123 +667,128 @@ function derivedMetrics(r: GridRow) {
   };
 }
 
+// Exact 71 columns matching BIG_DATA.xlsx sheet "INPUT DATA" (Row 4 headers & exact Excel numFmt rounding)
 const ALL_COLUMNS: ColDef[] = [
   // Identitas & Produksi (4 sticky left cols — exact widths & offsets computed dynamically from fontSize)
   {
     id: "year", label: "Year", group: "id", field: "year", editable: true, isInteger: true,
-    align: "center", stickyLeftClass: "sticky z-10",
-    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-center",
+    align: "center",
+    headerClass: "sticky z-40 bg-amber-300 text-slate-950 text-center",
     cellClass: "font-extrabold"
   },
   {
-    id: "monthIndex", label: "No", group: "id", field: "monthIndex", editable: true, isInteger: true,
-    align: "center", stickyLeftClass: "sticky z-10",
-    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-center",
+    id: "monthIndex", label: "Month_No", group: "id", field: "monthIndex", editable: true, isInteger: true,
+    align: "center",
+    headerClass: "sticky z-40 bg-amber-300 text-slate-950 text-center",
     cellClass: "font-semibold"
   },
   {
     id: "monthLabel", label: "Month", group: "id", editable: false,
-    align: "left", stickyLeftClass: "sticky z-10",
-    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-left",
+    align: "left",
+    headerClass: "sticky z-40 bg-amber-300 text-slate-950 text-left",
     cellClass: "font-sans font-semibold",
     compute: (r) => MONTH_NAMES_EN[r.monthIndex - 1] ?? `Month ${r.monthIndex}`
   },
   {
-    id: "productionBottle", label: "Production_Bottle", group: "id", field: "productionBottle", editable: true, isInteger: true,
-    align: "right", stickyLeftClass: "sticky z-10 shadow-[2px_0_5px_rgba(0,0,0,0.10)]",
-    headerClass: "sticky z-30 bg-amber-300 text-slate-950 text-right shadow-[2px_0_5px_rgba(0,0,0,0.10)]",
+    id: "productionBottle", label: "Production_Bottle", group: "id", field: "productionBottle", editable: true, isInteger: true, dashZero: true,
+    align: "right", stickyLeftClass: "shadow-[2px_0_5px_rgba(0,0,0,0.10)]",
+    headerClass: "sticky z-40 bg-amber-300 text-slate-950 text-right shadow-[2px_0_5px_rgba(0,0,0,0.10)]",
     cellClass: "font-bold"
   },
   // ELECTRICITY PLN (12)
-  { id: "plnLwbpKwh", label: "LWBP_kWh", group: "pln", field: "plnLwbpKwh", editable: true, isInteger: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
-  { id: "plnWbpKwh", label: "WBP_kWh", group: "pln", field: "plnWbpKwh", editable: true, isInteger: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
-  { id: "plnKwh", label: "PLN_Total_kWh", group: "pln", field: "plnKwh", editable: true, isInteger: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "plnLwbpKwh", label: "Electricity_LWBP_kWh", group: "pln", field: "plnLwbpKwh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
+  { id: "plnWbpKwh", label: "Electricity_WBP_kWh", group: "pln", field: "plnWbpKwh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
+  { id: "plnKwh", label: "Electricity_PLN_Total_kWh", group: "pln", field: "plnKwh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
   { id: "pfPenaltyKvarh", label: "PF_Penalty_kVArh", group: "pln", field: "pfPenaltyKvarh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
-  { id: "tarifLwbp", label: "Tarif_LWBP", group: "pln", field: "tarifLwbp", editable: true, decimals: 2, headerClass: "bg-sky-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "tarifWbp", label: "Tarif_WBP", group: "pln", field: "tarifWbp", editable: true, decimals: 2, headerClass: "bg-sky-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "tarifKvarh", label: "Tarif_kVArh", group: "pln", field: "tarifKvarh", editable: true, decimals: 2, headerClass: "bg-sky-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "costLwbp", label: "Cost_LWBP", group: "pln", field: "costLwbp", editable: true, isInteger: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
-  { id: "costWbp", label: "Cost_WBP", group: "pln", field: "costWbp", editable: true, isInteger: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
+  { id: "tarifLwbp", label: "Tarif_LWBP", group: "pln", field: "tarifLwbp", editable: true, decimals: 2, dashZero: true, headerClass: "bg-sky-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "tarifWbp", label: "Tarif_WBP", group: "pln", field: "tarifWbp", editable: true, decimals: 2, dashZero: true, headerClass: "bg-sky-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "tarifKvarh", label: "Tarif_kVArh", group: "pln", field: "tarifKvarh", editable: true, decimals: 2, dashZero: true, headerClass: "bg-sky-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "costLwbp", label: "Cost_LWBP", group: "pln", field: "costLwbp", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
+  { id: "costWbp", label: "Cost_WBP", group: "pln", field: "costWbp", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
   { id: "costPf", label: "Cost_PF", group: "pln", field: "costPf", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
-  { id: "pajakPln", label: "Pajak_PPJ", group: "pln", field: "pajakPln", editable: true, isInteger: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
-  { id: "plnCostIdr", label: "PLN_Cost_IDR", group: "pln", field: "plnCostIdr", editable: true, isInteger: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "pajakPln", label: "Pajak_3%", group: "pln", field: "pajakPln", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-100 dark:bg-sky-950" },
+  { id: "plnCostIdr", label: "Electricity_PLN_Cost_IDR", group: "pln", field: "plnCostIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
   // ELECTRICITY PV (10)
   { id: "pvPoi1Kwh", label: "PV_POI1_kWh", group: "pv", field: "pvPoi1Kwh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-100 dark:bg-blue-950" },
   { id: "pvPoi2Kwh", label: "PV_POI2_kWh", group: "pv", field: "pvPoi2Kwh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-100 dark:bg-blue-950" },
-  { id: "pvKwh", label: "PV_Total_kWh", group: "pv", field: "pvKwh", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
-  { id: "pvUsageHours", label: "Lama (Jam)", group: "pv", field: "pvUsageHours", editable: true, decimals: 1, dashZero: true, headerClass: "bg-lime-300 text-slate-950" },
-  { id: "tarifPv", label: "Tarif_PV", group: "pv", field: "tarifPv", editable: true, isInteger: true, headerClass: "bg-blue-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "pvKwh", label: "Electricity_PV_Total_kWh", group: "pv", field: "pvKwh", editable: true, decimals: 2, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "pvUsageHours", label: "Lama Pemakaian (Jam)", group: "pv", field: "pvUsageHours", editable: true, decimals: 3, dashZero: true, headerClass: "bg-lime-300 text-slate-950" },
+  { id: "tarifPv", label: "Tarif_PV", group: "pv", field: "tarifPv", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-50 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
   { id: "costPvPoi1", label: "Cost_PV_POI1", group: "pv", field: "costPvPoi1", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-100 dark:bg-blue-950" },
   { id: "costPvPoi2", label: "Cost_PV_POI2", group: "pv", field: "costPvPoi2", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-100 dark:bg-blue-950" },
   { id: "totalPvCostBeforeTax", label: "Total_PV_Cost", group: "pv", field: "totalPvCostBeforeTax", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-100 dark:bg-blue-950" },
   { id: "pvTaxIdr", label: "pph 2%", group: "pv", field: "pvTaxIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-blue-100 dark:bg-blue-950" },
-  { id: "pvCostIdr", label: "PV_Cost_IDR", group: "pv", field: "pvCostIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "pvCostIdr", label: "Electricity_PV_Cost_IDR", group: "pv", field: "pvCostIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
   // TOTAL LISTRIK (2 auto-formula)
-  { id: "totalKwh", label: "Total_kWh", group: "tot_elec", editable: false, isInteger: true, headerClass: "bg-amber-700 text-white", cellClass: "font-bold bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).totKwh },
-  { id: "elecTotalCost", label: "Electricity_Total_Cost", group: "tot_elec", editable: false, isInteger: true, headerClass: "bg-sky-700 text-white", cellClass: "font-bold bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).elecCost },
+  { id: "totalKwh", label: "Total_kWh", group: "tot_elec", editable: false, isInteger: true, dashZero: true, headerClass: "bg-amber-700 text-white", cellClass: "font-bold bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).totKwh },
+  { id: "elecTotalCost", label: "Electricity_Total_Cost", group: "tot_elec", editable: false, isInteger: true, dashZero: true, headerClass: "bg-sky-700 text-white", cellClass: "font-bold bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).elecCost },
   // NATURAL GAS (10)
-  { id: "gasMmbtuPgn", label: "Gas_MMBTu_PGN", group: "gas", field: "gasMmbtuPgn", editable: true, decimals: 2, headerClass: "bg-amber-100 dark:bg-amber-950" },
-  { id: "gasMmbtuCng", label: "Gas_MMBTu_CNG", group: "gas", field: "gasMmbtuCng", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
-  { id: "gasTotalMmbtu", label: "Gas_Total_MMBTu", group: "gas", editable: false, decimals: 2, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20", compute: (r) => derivedMetrics(r).totGas },
-  { id: "penaltyMmbtuPgn", label: "Penalty_PGN", group: "gas", field: "penaltyMmbtuPgn", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
-  { id: "costUsdMmbtuPgn", label: "Cost_$_PGN", group: "gas", field: "costUsdMmbtuPgn", editable: true, decimals: 2, headerClass: "bg-amber-50 dark:bg-slate-800" },
-  { id: "costUsdPenaltyPgn", label: "Cost_$_Pen", group: "gas", field: "costUsdPenaltyPgn", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-50 dark:bg-slate-800" },
-  { id: "costUsdMmbtuCng", label: "Cost_$_CNG", group: "gas", field: "costUsdMmbtuCng", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-50 dark:bg-slate-800" },
-  { id: "gasCostUsd", label: "Gas_Cost_$", group: "gas", field: "gasCostUsd", editable: true, decimals: 2, headerClass: "bg-amber-100 dark:bg-amber-950" },
-  { id: "gasCostIdr", label: "Gas_Cost_IDR", group: "gas", field: "gasCostIdr", editable: true, isInteger: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
-  { id: "exchangeRateUsdToIdr", label: "Kurs_USD_IDR", group: "gas", field: "exchangeRateUsdToIdr", editable: true, isInteger: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
+  { id: "gasMmbtuPgn", label: "Gas_MMBTu_PGN", group: "gas", field: "gasMmbtuPgn", editable: true, decimals: 4, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
+  { id: "gasMmbtuCng", label: "Gas_MMBTu_CNG", group: "gas", field: "gasMmbtuCng", editable: true, decimals: 4, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
+  { id: "gasTotalMmbtu", label: "Gas_Total_MMBTu", group: "gas", editable: false, decimals: 4, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20", compute: (r) => derivedMetrics(r).totGas },
+  { id: "penaltyMmbtuPgn", label: "Penalty_MMBTu_PGN", group: "gas", field: "penaltyMmbtuPgn", editable: true, decimals: 4, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
+  { id: "costUsdMmbtuPgn", label: "Cost_$_MMBTu_PGN", group: "gas", field: "costUsdMmbtuPgn", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-50 dark:bg-slate-800" },
+  { id: "costUsdPenaltyPgn", label: "Cost_$_Penalty_MMBTu_PGN", group: "gas", field: "costUsdPenaltyPgn", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-50 dark:bg-slate-800" },
+  { id: "costUsdMmbtuCng", label: "Cost_$_MMBTu_CNG", group: "gas", field: "costUsdMmbtuCng", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-50 dark:bg-slate-800" },
+  { id: "gasCostUsd", label: "Gas_Cost_$", group: "gas", field: "gasCostUsd", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
+  { id: "gasCostIdr", label: "Gas_Cost_IDR", group: "gas", field: "gasCostIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "exchangeRateUsdToIdr", label: "Exchange_Rate_$_to_IDR", group: "gas", field: "exchangeRateUsdToIdr", editable: true, decimals: 2, dashZero: true, headerClass: "bg-amber-100 dark:bg-amber-950" },
   // WATER DEEPWELL (10)
   { id: "waterM3Dw1", label: "Water_m3_DW1", group: "water", field: "waterM3Dw1", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
   { id: "waterM3Dw2", label: "Water_m3_DW2", group: "water", field: "waterM3Dw2", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
   { id: "waterM3Dw3", label: "Water_m3_DW3", group: "water", field: "waterM3Dw3", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
   { id: "waterM3Dw4", label: "Water_m3_DW4", group: "water", field: "waterM3Dw4", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
-  { id: "waterM3", label: "Water_Total_m3", group: "water", field: "waterM3", editable: true, isInteger: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "waterM3", label: "Water_Total_m3", group: "water", field: "waterM3", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
   { id: "costDw1", label: "Cost_DW1", group: "water", field: "costDw1", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
   { id: "costDw2", label: "Cost_DW2", group: "water", field: "costDw2", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
   { id: "costDw3", label: "Cost_DW3", group: "water", field: "costDw3", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
   { id: "costDw4", label: "Cost_DW4", group: "water", field: "costDw4", editable: true, isInteger: true, dashZero: true, headerClass: "bg-emerald-100 dark:bg-emerald-950" },
-  { id: "waterCostIdr", label: "Water_Cost_IDR", group: "water", field: "waterCostIdr", editable: true, isInteger: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "waterCostIdr", label: "Water_Cost_IDR", group: "water", field: "waterCostIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
   // INDEX (3 auto-formula)
-  { id: "idxKwh", label: "Idx_kWh/Btl", group: "index", editable: false, decimals: 3, headerClass: "bg-sky-200 text-slate-900", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totKwh != null && d.b > 0 ? d.totKwh / d.b : null; } },
-  { id: "idxMmbtu", label: "Idx_MMBTu/Btl", group: "index", editable: false, decimals: 5, headerClass: "bg-amber-200 text-slate-900", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totGas != null && d.b > 0 ? d.totGas / d.b : null; } },
-  { id: "idxM3", label: "Idx_m3/Btl", group: "index", editable: false, decimals: 5, headerClass: "bg-emerald-200 text-slate-900", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totWater != null && d.b > 0 ? d.totWater / d.b : null; } },
+  { id: "idxKwh", label: "Index_kWh_per_Bottle", group: "index", editable: false, decimals: 2, dashZero: true, headerClass: "bg-sky-200 text-slate-900", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totKwh != null && d.b > 0 ? d.totKwh / d.b : null; } },
+  { id: "idxMmbtu", label: "Index_MMBTu_per_Bottle", group: "index", editable: false, decimals: 4, dashZero: true, headerClass: "bg-amber-200 text-slate-900", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totGas != null && d.b > 0 ? d.totGas / d.b : null; } },
+  { id: "idxM3", label: "Index_m3_per_Bottle", group: "index", editable: false, decimals: 4, dashZero: true, headerClass: "bg-emerald-200 text-slate-900", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totWater != null && d.b > 0 ? d.totWater / d.b : null; } },
   // GJ (7)
-  { id: "faktorElectricityGj", label: "Fak_Elec_GJ", group: "gj", field: "faktorElectricityGj", editable: true, decimals: 4, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "gjElec", label: "GJ_Elec", group: "gj", editable: false, decimals: 2, headerClass: "bg-sky-500 text-white", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).gjElec },
-  { id: "factorGasGj", label: "Fak_Gas_GJ", group: "gj", field: "factorGasGj", editable: true, decimals: 6, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "gjGas", label: "GJ_Gas", group: "gj", editable: false, decimals: 2, headerClass: "bg-amber-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).gjGas },
-  { id: "gjTot", label: "GJ_Total", group: "gj", editable: false, decimals: 2, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20", compute: (r) => derivedMetrics(r).gjTot },
-  { id: "gjPerBtl", label: "GJ/Bottle", group: "gj", editable: false, decimals: 5, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.gjTot != null && d.b > 0 ? d.gjTot / d.b : null; } },
-  { id: "gjPerM", label: "GJ/Juta_Btl", group: "gj", editable: false, decimals: 2, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.gjTot != null && d.b > 0 ? (d.gjTot / d.b) * 1e6 : null; } },
+  { id: "faktorElectricityGj", label: "Faktor_Electricity_GJ", group: "gj", field: "faktorElectricityGj", editable: true, decimals: 4, dashZero: true, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "gjElec", label: "GJ_Energy_Electricity", group: "gj", editable: false, decimals: 2, dashZero: true, headerClass: "bg-sky-500 text-white", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).gjElec },
+  { id: "factorGasGj", label: "Factor_Gas_GJ", group: "gj", field: "factorGasGj", editable: true, decimals: 6, dashZero: true, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "gjGas", label: "GJ_Energy_Gas", group: "gj", editable: false, decimals: 2, dashZero: true, headerClass: "bg-amber-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).gjGas },
+  { id: "gjTot", label: "GJ_Total", group: "gj", editable: false, decimals: 2, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20", compute: (r) => derivedMetrics(r).gjTot },
+  { id: "gjPerBtl", label: "GJ_per_Bottle", group: "gj", editable: false, decimals: 4, dashZero: true, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.gjTot != null && d.b > 0 ? d.gjTot / d.b : null; } },
+  { id: "gjPerM", label: "GJ_per_1juta_Bottle", group: "gj", editable: false, decimals: 2, dashZero: true, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.gjTot != null && d.b > 0 ? (d.gjTot / d.b) * 1e6 : null; } },
   // COST (5 auto-formula)
-  { id: "costElecBtl", label: "Cost_Elec/Btl", group: "cost", editable: false, decimals: 2, headerClass: "bg-sky-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.elecCost != null && d.b > 0 ? d.elecCost / d.b : null; } },
-  { id: "costGasBtl", label: "Cost_Gas/Btl", group: "cost", editable: false, decimals: 2, headerClass: "bg-amber-200 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return r.gasCostIdr != null && d.b > 0 ? r.gasCostIdr / d.b : null; } },
-  { id: "costWaterBtl", label: "Cost_Water/Btl", group: "cost", editable: false, decimals: 2, headerClass: "bg-emerald-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return r.waterCostIdr != null && d.b > 0 ? r.waterCostIdr / d.b : null; } },
-  { id: "costTotBtl", label: "Cost_Total/Btl", group: "cost", editable: false, decimals: 2, headerClass: "bg-sky-200 text-slate-950", cellClass: "font-bold bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totCost != null && d.b > 0 ? d.totCost / d.b : null; } },
-  { id: "totCostIdr", label: "Total_Cost_IDR", group: "cost", editable: false, isInteger: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20", compute: (r) => derivedMetrics(r).totCost },
-  // CO2 & PV SAVING (8)
-  { id: "factorEmisiElectricity", label: "Fak_Em_Elec", group: "co2", field: "factorEmisiElectricity", editable: true, decimals: 5, headerClass: "bg-sky-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "co2Elec", label: "tCO₂e_Elec", group: "co2", editable: false, decimals: 2, headerClass: "bg-sky-400 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).co2Elec },
-  { id: "factorEmisiGas", label: "Fak_Em_Gas", group: "co2", field: "factorEmisiGas", editable: true, decimals: 4, headerClass: "bg-amber-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "co2Gas", label: "tCO₂e_Gas", group: "co2", editable: false, decimals: 2, headerClass: "bg-amber-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).co2Gas },
-  { id: "tonCo2", label: "Total_tCO2e", group: "co2", field: "tonCo2", editable: true, decimals: 2, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
-  { id: "reduceTonCo2", label: "Reduce_tCO₂", group: "co2", field: "reduceTonCo2", editable: true, decimals: 2, dashZero: true, headerClass: "bg-slate-200 text-slate-900" },
-  { id: "tarifSavingPv", label: "Tarif_Sav_PV", group: "co2", field: "tarifSavingPv", editable: true, decimals: 2, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
-  { id: "estimatedSavingCostIdr", label: "Est_Saving_PV", group: "co2", field: "estimatedSavingCostIdr", editable: true, isInteger: true, dashZero: true, headerClass: "bg-sky-500 text-white" }
+  { id: "costElecBtl", label: "Cost_Electricity_per_Bottle2", group: "cost", editable: false, decimals: 2, dashZero: true, headerClass: "bg-sky-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.elecCost != null && d.b > 0 ? d.elecCost / d.b : null; } },
+  { id: "costGasBtl", label: "Cost_GAS_per_Bottle", group: "cost", editable: false, decimals: 2, dashZero: true, headerClass: "bg-amber-200 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return r.gasCostIdr != null && d.b > 0 ? r.gasCostIdr / d.b : null; } },
+  { id: "costWaterBtl", label: "Cost_Water_per_Bottle", group: "cost", editable: false, decimals: 2, dashZero: true, headerClass: "bg-emerald-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return r.waterCostIdr != null && d.b > 0 ? r.waterCostIdr / d.b : null; } },
+  { id: "costTotBtl", label: "Cost_Total_per_Bottle", group: "cost", editable: false, decimals: 2, dashZero: true, headerClass: "bg-sky-200 text-slate-950", cellClass: "font-bold bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => { const d = derivedMetrics(r); return d.totCost != null && d.b > 0 ? d.totCost / d.b : null; } },
+  { id: "totCostIdr", label: "Total_Cost_IDR", group: "cost", editable: false, isInteger: true, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20", compute: (r) => derivedMetrics(r).totCost },
+  // Ton CO2e (6)
+  { id: "factorEmisiElectricity", label: "Factor_Emisi_Electricity_JAMALI", group: "co2", field: "factorEmisiElectricity", editable: true, decimals: 5, dashZero: true, headerClass: "bg-sky-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "co2Elec", label: "Ton_CO2e_Electricity", group: "co2", editable: false, decimals: 2, dashZero: true, headerClass: "bg-sky-400 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).co2Elec },
+  { id: "factorEmisiGas", label: "Factor_Emisi_Gas_MMBTu", group: "co2", field: "factorEmisiGas", editable: true, decimals: 5, dashZero: true, headerClass: "bg-amber-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "co2Gas", label: "Ton_CO2e_Gas", group: "co2", editable: false, decimals: 2, dashZero: true, headerClass: "bg-amber-300 text-slate-950", cellClass: "bg-slate-50/80 dark:bg-slate-800/40", compute: (r) => derivedMetrics(r).co2Gas },
+  { id: "tonCo2", label: "Total_tCO2e", group: "co2", field: "tonCo2", editable: true, decimals: 2, dashZero: true, headerClass: "bg-red-600 text-white", cellClass: "font-bold bg-rose-50/50 dark:bg-rose-950/20" },
+  { id: "reduceTonCo2", label: "Reduce_tonCO2", group: "co2", field: "reduceTonCo2", editable: true, decimals: 2, dashZero: true, headerClass: "bg-slate-200 text-slate-900" },
+  // PV Saving (2)
+  { id: "tarifSavingPv", label: "Tarif_Saving_PV", group: "saving", field: "tarifSavingPv", editable: true, decimals: 2, dashZero: true, headerClass: "bg-slate-100 dark:bg-slate-800", cellClass: "text-rose-600 dark:text-rose-400" },
+  { id: "estimatedSavingCostIdr", label: "Est_Saving_Cost_PV", group: "saving", field: "estimatedSavingCostIdr", editable: true, decimals: 2, dashZero: true, headerClass: "bg-sky-500 text-white" }
 ];
 
 const GROUP_BANNERS: Record<ColDef["group"], { title: string; className: string }> = {
-  id: { title: "Identitas & Produksi", className: "sticky left-0 z-30 bg-amber-400 text-slate-950" },
+  id: { title: "", className: "sticky left-0 z-40 bg-white dark:bg-slate-900 text-slate-950" },
   pln: { title: "ELECTRICITY PLN", className: "bg-sky-700 text-white" },
-  pv: { title: "ELECTRICITY PV (SOLAR)", className: "bg-blue-800 text-white" },
-  tot_elec: { title: "TOTAL LISTRIK", className: "bg-indigo-800 text-white" },
+  pv: { title: "ELECTRICITY PV", className: "bg-blue-800 text-white" },
+  tot_elec: { title: "", className: "bg-white dark:bg-slate-900 text-slate-900" },
   gas: { title: "NATURAL GAS", className: "bg-amber-600 text-white" },
   water: { title: "WATER (DEEPWELL)", className: "bg-emerald-700 text-white" },
   index: { title: "INDEX", className: "bg-slate-500 text-white" },
-  gj: { title: "GJ (ENERGI)", className: "bg-cyan-700 text-white" },
-  cost: { title: "COST", className: "bg-amber-200 text-slate-900" },
-  co2: { title: "Ton CO₂e & PV Saving", className: "bg-emerald-200 text-slate-900" }
+  gj: { title: "GJ", className: "bg-cyan-700 text-white" },
+  cost: { title: "COST", className: "bg-amber-100 text-slate-900" },
+  co2: { title: "Ton CO2e", className: "bg-emerald-100 text-slate-900" },
+  saving: { title: "", className: "bg-white dark:bg-slate-900 text-slate-900" }
 };
+
+const ALL_COLUMNS_BY_ID = new Map<string, ColDef>(ALL_COLUMNS.map((c) => [c.id, c]));
 
 function formatDisplayCell(row: GridRow, col: ColDef): string {
   const raw = col.field ? getFieldVal(row, col.field) : col.compute ? col.compute(row) : null;
@@ -886,6 +904,9 @@ export default function UtilityBigDataInput() {
   const [unlockModalOpen, setUnlockModalOpen] = useState<boolean>(false);
   const [filterYear, setFilterYear] = useState<string>("all");
   const [colGroup, setColGroup] = useState<ColumnGroupKey>("all");
+  const [columnFilters, setColumnFilters] = useState<Record<string, ExcelColumnFilterRule>>({});
+  const [columnSort, setColumnSort] = useState<ExcelSortState | null>(null);
+  const [filterPopover, setFilterPopover] = useState<ExcelFilterPopoverAnchor | null>(null);
   const [showLogs, setShowLogs] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [fontSize, setFontSize] = useState<number>(() => readStoredFontSize(FONT_SIZE_STORAGE_KEY, 14));
@@ -915,18 +936,19 @@ export default function UtilityBigDataInput() {
   // Proportional sizing metrics derived from fontSize (auto-adjusts cells, headers & sticky widths)
   const sizing = useMemo(() => {
     const scale = fontSize / 14;
-    const wYear = Math.round(78 * scale);
-    const wNo = Math.round(54 * scale);
-    const wMonth = Math.round(118 * scale);
-    const wBottle = Math.round(164 * scale);
+    const wYear = Math.round(88 * scale);
+    const wNo = Math.round(108 * scale);
+    const wMonth = Math.round(130 * scale);
+    const wBottle = Math.round(178 * scale);
     return {
       scale,
-      cellPadY: Math.max(5, Math.round(fontSize * 0.54)),
-      cellPadX: Math.max(7, Math.round(fontSize * 0.78)),
-      headerFontSize: Math.max(11, Math.round(fontSize * 0.88)),
+      cellPadY: Math.max(5, Math.round(fontSize * 0.52)),
+      cellPadX: Math.max(7, Math.round(fontSize * 0.72)),
+      headerFontSize: Math.max(11, Math.round(fontSize * 0.84)),
       bannerFontSize: Math.max(11, Math.round(fontSize * 0.9)),
       handleSize: Math.max(9, Math.round(fontSize * 0.65)),
-      defaultColMinW: Math.round(112 * scale),
+      defaultColMinW: Math.round(122 * scale),
+      defaultColMaxW: Math.round(178 * scale),
       stickyLayout: {
         year: { width: wYear, left: 0 },
         monthIndex: { width: wNo, left: wYear },
@@ -1071,7 +1093,7 @@ export default function UtilityBigDataInput() {
       if (colGroup === "gas") return col.group === "gas";
       if (colGroup === "water") return col.group === "water";
       if (colGroup === "index_gj") return col.group === "index" || col.group === "gj";
-      if (colGroup === "cost_co2") return col.group === "cost" || col.group === "co2";
+      if (colGroup === "cost_co2") return col.group === "cost" || col.group === "co2" || col.group === "saving";
       return true;
     });
   }, [colGroup]);
@@ -1090,20 +1112,124 @@ export default function UtilityBigDataInput() {
     return spans;
   }, [visibleColumns]);
 
-  // Automatic Excel-like rows: when editing is enabled, virtual blank rows appear automatically
-  // with zero manual "+ Tambah Baris" needed (untouched virtual rows stay dirty=false & unsaved).
+  const activeColumnFilterCount = useMemo(
+    () => countActiveColumnFilters(columnFilters),
+    [columnFilters]
+  );
+
+  const getCellInfoForFilter = useCallback((row: GridRow, colId: string): ExcelColumnCellInfo => {
+    const col = ALL_COLUMNS_BY_ID.get(colId);
+    if (!col) return { display: "", isBlank: true, numVal: null };
+    const raw = col.field ? getFieldVal(row, col.field) : col.compute ? col.compute(row) : null;
+    const isBlank =
+      raw === null ||
+      raw === undefined ||
+      raw === "" ||
+      (typeof raw === "number" && !Number.isFinite(raw));
+    const display = isBlank ? "" : formatDisplayCell(row, col);
+    const numVal =
+      col.id === "monthLabel"
+        ? row.monthIndex
+        : typeof raw === "number" && Number.isFinite(raw)
+          ? raw
+          : null;
+    return {
+      display,
+      isBlank,
+      numVal,
+      style: row.styles?.[colId]
+    };
+  }, []);
+
+  const getColFilterKind = useCallback((colId: string): ExcelColumnKind => {
+    if (colId === "monthLabel") return "month";
+    return "number";
+  }, []);
+
+  const handleApplyColumnFilter = useCallback(
+    (colId: string, nextRule: ExcelColumnFilterRule | null) => {
+      setColumnFilters((prev) => {
+        const copy = { ...prev };
+        if (!nextRule || !isColumnRuleActive(nextRule)) {
+          delete copy[colId];
+        } else {
+          copy[colId] = nextRule;
+        }
+        return copy;
+      });
+      setAnchor(null);
+      setFocusCell(null);
+      setEditingCell(null);
+    },
+    []
+  );
+
+  const handleApplyColumnSort = useCallback((nextSort: ExcelSortState | null) => {
+    setColumnSort(nextSort);
+    setAnchor(null);
+    setFocusCell(null);
+    setEditingCell(null);
+  }, []);
+
+  const handleResetAllFilters = useCallback(() => {
+    setColumnFilters({});
+    setColumnSort(null);
+    setFilterPopover(null);
+    setAnchor(null);
+    setFocusCell(null);
+    setEditingCell(null);
+  }, []);
+
+  // Candidate rows for the currently open Excel filter popover (respecting filterYear & all OTHER column filters)
+  const popoverCellInfos = useMemo<ExcelColumnCellInfo[]>(() => {
+    if (!filterPopover) return [];
+    const base =
+      filterYear === "all" ? gridRows : gridRows.filter((r) => r.year === Number(filterYear));
+    const otherFilters: Record<string, ExcelColumnFilterRule> = {};
+    for (const [k, v] of Object.entries(columnFilters)) {
+      if (k !== filterPopover.colId && isColumnRuleActive(v)) otherFilters[k] = v;
+    }
+    const candidates = applyExcelFiltersAndSort(
+      base,
+      otherFilters,
+      null,
+      getCellInfoForFilter,
+      getColFilterKind
+    );
+    return candidates.map((r) => getCellInfoForFilter(r, filterPopover.colId));
+  }, [filterPopover, filterYear, gridRows, columnFilters, getCellInfoForFilter, getColFilterKind]);
+
+  // Automatic Excel-like rows + Excel AutoFilter & Sort:
+  // When editing is enabled (and no column filter is hiding rows), virtual blank rows appear automatically.
   const visibleRows = useMemo<GridRow[]>(() => {
+    const yearBase =
+      filterYear === "all" ? gridRows : gridRows.filter((r) => r.year === Number(filterYear));
+
+    if (activeColumnFilterCount > 0) {
+      return applyExcelFiltersAndSort(
+        yearBase,
+        columnFilters,
+        columnSort,
+        getCellInfoForFilter,
+        getColFilterKind
+      );
+    }
+
+    const sortedReal = columnSort
+      ? applyExcelFiltersAndSort(yearBase, {}, columnSort, getCellInfoForFilter, getColFilterKind)
+      : yearBase;
+
     if (!editingEnabled) {
-      if (filterYear === "all") return gridRows;
-      const yr = Number(filterYear);
-      return gridRows.filter((r) => r.year === yr);
+      return sortedReal;
     }
 
     if (filterYear !== "all") {
+      if (columnSort) {
+        return sortedReal;
+      }
       const yr = Number(filterYear);
-      const matching = gridRows.filter((r) => r.year === yr);
       const byMonth = new Map<number, GridRow[]>();
-      for (const r of matching) {
+      for (const r of sortedReal) {
         const list = byMonth.get(r.monthIndex) ?? [];
         list.push(r);
         byMonth.set(r.monthIndex, list);
@@ -1120,18 +1246,17 @@ export default function UtilityBigDataInput() {
       return result;
     }
 
-    // "Semua" in edit mode: real rows + automatic trailing blank rows
-    if (gridRows.length === 0) {
+    // "Semua" in edit mode: real rows (sorted if requested) + automatic trailing blank rows
+    if (sortedReal.length === 0) {
       return Array.from({ length: 12 }, (_, idx) => createAutoBlankRow(currentYear, idx + 1));
     }
 
     const used = new Set(gridRows.map((r) => `${r.year}-${r.monthIndex}`));
-    const result = [...gridRows];
+    const result = [...sortedReal];
     const last = gridRows[gridRows.length - 1];
     let curY = last.year;
     let curM = last.monthIndex;
 
-    // Complete remaining months of the last year, and always keep at least 4 spare blank rows at bottom
     const remainingInYear = Math.max(0, 12 - curM);
     const spareCount = Math.max(4, remainingInYear);
     for (let i = 0; i < spareCount; i++) {
@@ -1142,13 +1267,28 @@ export default function UtilityBigDataInput() {
       result.push(createAutoBlankRow(curY, curM));
     }
     return result;
-  }, [gridRows, filterYear, editingEnabled, currentYear]);
+  }, [
+    gridRows,
+    filterYear,
+    editingEnabled,
+    currentYear,
+    activeColumnFilterCount,
+    columnFilters,
+    columnSort,
+    getCellInfoForFilter,
+    getColFilterKind
+  ]);
 
   const realRowCount = useMemo(() => {
     if (filterYear === "all") return gridRows.length;
     const yr = Number(filterYear);
     return gridRows.filter((r) => r.year === yr).length;
   }, [gridRows, filterYear]);
+
+  const filteredRealRowCount = useMemo(
+    () => visibleRows.filter((r) => !r.isAuto).length,
+    [visibleRows]
+  );
 
   // Normalized selected range bounds in visibleRows / visibleColumns coordinate space
   const selectionRange = useMemo<CellRange | null>(() => {
@@ -2259,7 +2399,7 @@ export default function UtilityBigDataInput() {
       <div className="space-y-5">
         <PageHeader title="Big Data Konsumsi Utilitas" />
         <div className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-8 shadow-sm max-w-md mx-auto text-center space-y-4">
-          <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center text-rose-600 dark:text-rose-400">
+          <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-100/85 dark:bg-rose-500/15 border border-rose-500/25 flex items-center justify-center text-rose-600 dark:text-rose-400">
             <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
             </svg>
@@ -2530,14 +2670,28 @@ export default function UtilityBigDataInput() {
       {/* Main Excel-Style Interactive INPUT DATA Spreadsheet Table */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
               INPUT DATA
             </span>
             {realRowCount > 0 && (
               <span className="font-mono text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">
-                ({realRowCount})
+                {activeColumnFilterCount > 0
+                  ? `(${filteredRealRowCount} / ${realRowCount})`
+                  : `(${realRowCount})`}
               </span>
+            )}
+            {(activeColumnFilterCount > 0 || columnSort !== null) && (
+              <button
+                type="button"
+                onClick={handleResetAllFilters}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-sky-500/35 bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold hover:bg-sky-200/80 dark:hover:bg-sky-500/25 transition cursor-pointer"
+              >
+                <span>
+                  {activeColumnFilterCount > 0 ? `Filter (${activeColumnFilterCount})` : "Sort aktif"}
+                </span>
+                <span>· Reset ✕</span>
+              </button>
             )}
             {editingEnabled && (
               <span
@@ -2588,10 +2742,10 @@ export default function UtilityBigDataInput() {
           }`}
         >
           <table
-            className="w-full border-collapse text-right font-mono tabular-nums whitespace-nowrap"
+            className="isolate w-full border-collapse text-right font-mono tabular-nums whitespace-nowrap"
             style={{ fontSize: `${fontSize}px`, lineHeight: 1.4 }}
           >
-            <thead className="sticky top-0 z-20 font-sans">
+            <thead className="sticky top-0 z-30 font-sans">
               {/* Row 1: Grouped Colored Category Banners */}
               <tr
                 className="text-center font-extrabold uppercase tracking-wider"
@@ -2609,18 +2763,20 @@ export default function UtilityBigDataInput() {
                 ))}
               </tr>
 
-              {/* Row 2: Exact Excel Column Headers */}
+              {/* Row 2: Exact Excel Column Headers with AutoFilter dropdowns */}
               <tr
                 className="font-bold text-slate-900 dark:text-slate-100"
                 style={{ fontSize: `${sizing.headerFontSize}px` }}
               >
                 {visibleColumns.map((col) => {
                   const stickyPos = sizing.stickyLayout[col.id];
+                  const isFiltered = isColumnRuleActive(columnFilters[col.id]);
+                  const sortDir = columnSort?.colId === col.id ? columnSort.direction : null;
                   return (
                     <th
                       key={col.id}
                       style={{
-                        padding: `${sizing.cellPadY}px ${sizing.cellPadX}px`,
+                        padding: `${sizing.cellPadY}px ${Math.max(6, sizing.cellPadX - 1)}px`,
                         ...(stickyPos
                           ? {
                               left: `${stickyPos.left}px`,
@@ -2628,11 +2784,41 @@ export default function UtilityBigDataInput() {
                               minWidth: `${stickyPos.width}px`,
                               maxWidth: `${stickyPos.width}px`
                             }
-                          : { minWidth: `${sizing.defaultColMinW}px` })
+                          : {
+                              minWidth: `${sizing.defaultColMinW}px`,
+                              maxWidth: `${sizing.defaultColMaxW}px`
+                            })
                       }}
-                      className={`${col.headerClass} border border-slate-300 dark:border-slate-700 box-border`}
+                      className={`${col.headerClass} border border-slate-300 dark:border-slate-700 box-border align-middle`}
                     >
-                      {col.label}
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span className="whitespace-normal break-words leading-tight flex-1 min-w-0">
+                          {col.label}
+                        </span>
+                        <ExcelHeaderFilterButton
+                          active={isFiltered}
+                          sortDirection={sortDir}
+                          title={`Filter & Sort "${col.label}"`}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setFilterPopover((prev) =>
+                              prev?.colId === col.id
+                                ? null
+                                : {
+                                    colId: col.id,
+                                    colLabel: col.label,
+                                    colKind: getColFilterKind(col.id),
+                                    rect: {
+                                      left: rect.left,
+                                      right: rect.right,
+                                      top: rect.top,
+                                      bottom: rect.bottom
+                                    }
+                                  }
+                            );
+                          }}
+                        />
+                      </div>
                     </th>
                   );
                 })}
@@ -2762,6 +2948,17 @@ export default function UtilityBigDataInput() {
                       };
 
                       const useClassSelectionBg = !customStyle?.bg;
+                      const cellZCls = stickyPos
+                        ? isEditing
+                          ? "z-[26]"
+                          : isAnchor || showFillHandle
+                            ? "z-[25]"
+                            : "z-20"
+                        : isEditing
+                          ? "z-[6]"
+                          : isAnchor || showFillHandle
+                            ? "z-[5]"
+                            : "";
 
                       return (
                         <td
@@ -2822,13 +3019,15 @@ export default function UtilityBigDataInput() {
                             if (!editingEnabled || !col.editable) return;
                             startEditingCell({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative box-border border border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${alignCls} ${
+                          className={`${stickyPos ? "sticky" : "relative"} ${cellZCls} box-border border border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${alignCls} ${
                             row.isAuto && col.group !== "id" ? "" : (col.cellClass ?? "")
                           } ${editingEnabled ? "cursor-cell" : ""} ${rangeBorderCls} ${
                             isInFill
                               ? `${useClassSelectionBg ? "!bg-sky-200/70 dark:!bg-sky-800/50" : ""} outline-dashed outline-1 outline-sky-600 -outline-offset-1`
                               : isAnchor
-                                ? `${useClassSelectionBg && !stickyPos ? "!bg-sky-100/85 dark:!bg-sky-900/45" : ""} z-20`
+                                ? useClassSelectionBg && !stickyPos
+                                  ? "!bg-sky-100/85 dark:!bg-sky-900/45"
+                                  : ""
                                 : isInRange && useClassSelectionBg && !stickyPos
                                   ? "!bg-sky-100/60 dark:!bg-sky-900/30"
                                   : ""
@@ -2936,7 +3135,7 @@ export default function UtilityBigDataInput() {
                                 right: `${-Math.floor(sizing.handleSize / 2)}px`,
                                 bottom: `${-Math.floor(sizing.handleSize / 2)}px`
                               }}
-                              className="absolute z-30 bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
+                              className="absolute z-[2] bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-sm hover:scale-125 transition-transform"
                             />
                           )}
                         </td>
@@ -2956,6 +3155,16 @@ export default function UtilityBigDataInput() {
         onClearValues={clearSelectedValues}
         onClearFormat={() => applyStyleToSelection(null)}
         onDeleteRows={deleteSelectedRows}
+      />
+
+      <ExcelColumnFilterPopover
+        anchor={filterPopover}
+        cellInfos={popoverCellInfos}
+        currentRule={filterPopover ? columnFilters[filterPopover.colId] : undefined}
+        currentSort={columnSort}
+        onApplyRule={handleApplyColumnFilter}
+        onApplySort={handleApplyColumnSort}
+        onClose={() => setFilterPopover(null)}
       />
 
       <BigDataUnlockModal

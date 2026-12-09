@@ -832,7 +832,7 @@ export async function parseBigDataExcelFile(file: File): Promise<{
       const costLwbp = pickCol(rawRow, ["costlwbp"]);
       const costWbp = pickCol(rawRow, ["costwbp"]);
       const costPf = pickCol(rawRow, ["costpf"]);
-      const pajakPln = pickCol(rawRow, ["pajakppj", "pajakpju", "pajakpln", "pajak"]);
+      const pajakPln = pickCol(rawRow, ["pajak3", "pajakppj", "pajakpju", "pajakpln", "pajak"]);
 
       const plnKwh =
         pickCol(rawRow, [

@@ -9,6 +9,18 @@ import {
   SpreadsheetFormatBar
 } from "../../components/big-data/SpreadsheetFormatBar";
 import {
+  ExcelColumnFilterPopover,
+  ExcelHeaderFilterButton,
+  applyExcelFiltersAndSort,
+  countActiveColumnFilters,
+  isColumnRuleActive,
+  type ExcelColumnCellInfo,
+  type ExcelColumnFilterRule,
+  type ExcelColumnKind,
+  type ExcelFilterPopoverAnchor,
+  type ExcelSortState
+} from "../../components/big-data/ExcelColumnFilter";
+import {
   downloadStyledBigDataExcelApi,
   fetchProgramCepApi,
   flushProgramCepBatchKeepalive,
@@ -272,6 +284,9 @@ export default function UtilityBigDataCep() {
   const [unlockModalOpen, setUnlockModalOpen] = useState<boolean>(false);
   const [filterYear, setFilterYear] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
+  const [columnFilters, setColumnFilters] = useState<Record<string, ExcelColumnFilterRule>>({});
+  const [columnSort, setColumnSort] = useState<ExcelSortState | null>(null);
+  const [filterPopover, setFilterPopover] = useState<ExcelFilterPopoverAnchor | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [fontSize, setFontSize] = useState<number>(() => readStoredFontSize(CEP_FONT_SIZE_KEY, 15));
   const [contextMenu, setContextMenu] = useState<{
@@ -422,10 +437,62 @@ export default function UtilityBigDataCep() {
     return Array.from(s).sort((a, b) => a - b);
   }, [rows]);
 
-  // Automatic spare blank rows when unlocked (zero manual "+ Tambah Baris" needed)
-  const visibleRows = useMemo<CepGridRow[]>(() => {
+  const activeColumnFilterCount = useMemo(
+    () => countActiveColumnFilters(columnFilters),
+    [columnFilters]
+  );
+
+  const getCepCellInfoForFilter = useCallback((row: CepGridRow, colId: string): ExcelColumnCellInfo => {
+    const field = colId as CepField;
+    const raw = getCepCellStr(row, field).trim();
+    const isBlank = raw === "";
+    const numVal = field === "year" && row.year !== null && Number.isFinite(row.year) ? row.year : null;
+    return {
+      display: raw,
+      isBlank,
+      numVal,
+      style: row.styles?.[field]
+    };
+  }, []);
+
+  const getCepColKind = useCallback((colId: string): ExcelColumnKind => {
+    return colId === "year" ? "number" : "text";
+  }, []);
+
+  const handleApplyColumnFilter = useCallback(
+    (colId: string, nextRule: ExcelColumnFilterRule | null) => {
+      setColumnFilters((prev) => {
+        const copy = { ...prev };
+        if (!nextRule || !isColumnRuleActive(nextRule)) delete copy[colId];
+        else copy[colId] = nextRule;
+        return copy;
+      });
+      setAnchor(null);
+      setFocusCell(null);
+      setEditingCell(null);
+    },
+    []
+  );
+
+  const handleApplyColumnSort = useCallback((nextSort: ExcelSortState | null) => {
+    setColumnSort(nextSort);
+    setAnchor(null);
+    setFocusCell(null);
+    setEditingCell(null);
+  }, []);
+
+  const handleResetAllFilters = useCallback(() => {
+    setColumnFilters({});
+    setColumnSort(null);
+    setFilterPopover(null);
+    setAnchor(null);
+    setFocusCell(null);
+    setEditingCell(null);
+  }, []);
+
+  const baseCepFilteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const filtered = rows.filter((row) => {
+    return rows.filter((row) => {
       if (filterYear !== "all") {
         if (filterYear === "none") {
           if (row.year !== null) return false;
@@ -442,15 +509,52 @@ export default function UtilityBigDataCep() {
         row.resultText.toLowerCase().includes(q)
       );
     });
+  }, [rows, filterYear, search]);
 
-    if (!isUnlocked || q) return filtered;
+  const popoverCellInfos = useMemo<ExcelColumnCellInfo[]>(() => {
+    if (!filterPopover) return [];
+    const otherFilters: Record<string, ExcelColumnFilterRule> = {};
+    for (const [k, v] of Object.entries(columnFilters)) {
+      if (k !== filterPopover.colId && isColumnRuleActive(v)) otherFilters[k] = v;
+    }
+    const candidates = applyExcelFiltersAndSort(
+      baseCepFilteredRows,
+      otherFilters,
+      null,
+      getCepCellInfoForFilter,
+      getCepColKind
+    );
+    return candidates.map((r) => getCepCellInfoForFilter(r, filterPopover.colId));
+  }, [filterPopover, baseCepFilteredRows, columnFilters, getCepCellInfoForFilter, getCepColKind]);
+
+  // Automatic spare blank rows when unlocked (zero manual "+ Tambah Baris" needed)
+  const visibleRows = useMemo<CepGridRow[]>(() => {
+    const filtered = applyExcelFiltersAndSort(
+      baseCepFilteredRows,
+      columnFilters,
+      columnSort,
+      getCepCellInfoForFilter,
+      getCepColKind
+    );
+
+    if (!isUnlocked || search.trim() || activeColumnFilterCount > 0) return filtered;
 
     const defaultYr =
       filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : null;
     const spareCount = filtered.length === 0 ? 10 : Math.max(4, 10 - filtered.length);
     const extras = Array.from({ length: spareCount }, (_, i) => createAutoCepRow(i, defaultYr));
     return [...filtered, ...extras];
-  }, [rows, filterYear, search, isUnlocked]);
+  }, [
+    baseCepFilteredRows,
+    columnFilters,
+    columnSort,
+    getCepCellInfoForFilter,
+    getCepColKind,
+    isUnlocked,
+    search,
+    activeColumnFilterCount,
+    filterYear
+  ]);
 
   const realVisibleCount = useMemo(
     () => visibleRows.filter((r) => !r.isAuto).length,
@@ -1452,14 +1556,28 @@ export default function UtilityBigDataCep() {
       {/* Main Inline Excel-like PROGRAM CEP Table */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
               PROGRAM CEP
             </h3>
-            {realVisibleCount > 0 && (
+            {baseCepFilteredRows.length > 0 && (
               <span className="font-mono text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">
-                ({realVisibleCount})
+                {activeColumnFilterCount > 0
+                  ? `(${realVisibleCount} / ${baseCepFilteredRows.length})`
+                  : `(${realVisibleCount})`}
               </span>
+            )}
+            {(activeColumnFilterCount > 0 || columnSort !== null) && (
+              <button
+                type="button"
+                onClick={handleResetAllFilters}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-sky-500/35 bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold hover:bg-sky-200/80 dark:hover:bg-sky-500/25 transition cursor-pointer"
+              >
+                <span>
+                  {activeColumnFilterCount > 0 ? `Filter (${activeColumnFilterCount})` : "Sort aktif"}
+                </span>
+                <span>· Reset ✕</span>
+              </button>
             )}
             {isUnlocked && (
               <span
@@ -1527,7 +1645,7 @@ export default function UtilityBigDataCep() {
           }`}
         >
           <table
-            className="w-full border-collapse text-left"
+            className="isolate w-full border-collapse text-left"
             style={{ minWidth: `${sizing.tableMinW}px`, fontSize: `${fontSize}px`, lineHeight: 1.45 }}
           >
             <thead>
@@ -1537,6 +1655,8 @@ export default function UtilityBigDataCep() {
               >
                 {CEP_COLS.map((col) => {
                   const w = Math.round(col.baseWidth * sizing.scale);
+                  const isFiltered = isColumnRuleActive(columnFilters[col.field]);
+                  const sortDir = columnSort?.colId === col.field ? columnSort.direction : null;
                   return (
                     <th
                       key={col.field}
@@ -1547,7 +1667,32 @@ export default function UtilityBigDataCep() {
                       }}
                       className="border border-slate-400/80 dark:border-slate-600"
                     >
-                      {col.label}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex-1 text-center">{col.label}</span>
+                        <ExcelHeaderFilterButton
+                          active={isFiltered}
+                          sortDirection={sortDir}
+                          title={`Filter & Sort "${col.label}"`}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setFilterPopover((prev) =>
+                              prev?.colId === col.field
+                                ? null
+                                : {
+                                    colId: col.field,
+                                    colLabel: col.label,
+                                    colKind: getCepColKind(col.field),
+                                    rect: {
+                                      left: rect.left,
+                                      right: rect.right,
+                                      top: rect.top,
+                                      bottom: rect.bottom
+                                    }
+                                  }
+                            );
+                          }}
+                        />
+                      </div>
                     </th>
                   );
                 })}
@@ -1707,7 +1852,9 @@ export default function UtilityBigDataCep() {
                             if (!isUnlocked) return;
                             startEditing({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative border border-slate-300/85 dark:border-slate-700 ${cellStyle} ${
+                          className={`relative ${
+                            isEditing ? "z-[6]" : isAnchor || showHandle ? "z-[5]" : ""
+                          } border border-slate-300/85 dark:border-slate-700 ${cellStyle} ${
                             isUnlocked ? "cursor-cell" : ""
                           } ${rangeBorderCls} ${
                             isInFill
@@ -1857,7 +2004,7 @@ export default function UtilityBigDataCep() {
                                 right: `${-Math.floor(sizing.handleSize / 2)}px`,
                                 bottom: `${-Math.floor(sizing.handleSize / 2)}px`
                               }}
-                              className="absolute z-30 bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
+                              className="absolute z-[2] bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-sm hover:scale-125 transition-transform"
                             />
                           )}
                         </td>
@@ -1877,6 +2024,16 @@ export default function UtilityBigDataCep() {
         onClearValues={clearSelectedValues}
         onClearFormat={() => applyStyleToSelection(null)}
         onDeleteRows={deleteSelectedRows}
+      />
+
+      <ExcelColumnFilterPopover
+        anchor={filterPopover}
+        cellInfos={popoverCellInfos}
+        currentRule={filterPopover ? columnFilters[filterPopover.colId] : undefined}
+        currentSort={columnSort}
+        onApplyRule={handleApplyColumnFilter}
+        onApplySort={handleApplyColumnSort}
+        onClose={() => setFilterPopover(null)}
       />
 
       {canEdit && (

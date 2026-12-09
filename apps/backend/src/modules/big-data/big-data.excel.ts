@@ -761,100 +761,108 @@ export async function buildBigDataExcelWorkbook(requestedYear?: number): Promise
   };
 
   const groups: Array<{ title: string; span: number; bg: string; fg: string }> = [
-    { title: "IDENTITAS & PRODUKSI", span: 4, bg: "FFFFC000", fg: "FF000000" },
+    { title: "", span: 4, bg: "FFFFFFFF", fg: "FF000000" },
     { title: "ELECTRICITY PLN", span: 12, bg: "FF0070C0", fg: "FFFFFFFF" },
     { title: "ELECTRICITY PV", span: 10, bg: "FF2F75B5", fg: "FFFFFFFF" },
-    { title: "TOTAL LISTRIK", span: 2, bg: "FF1F4E78", fg: "FFFFFFFF" },
+    { title: "", span: 2, bg: "FFFFFFFF", fg: "FF000000" },
     { title: "NATURAL GAS", span: 10, bg: "FFBF8F00", fg: "FFFFFFFF" },
     { title: "WATER (DEEPWELL)", span: 10, bg: "FF375623", fg: "FFFFFFFF" },
     { title: "INDEX", span: 3, bg: "FF808080", fg: "FFFFFFFF" },
     { title: "GJ", span: 7, bg: "FF00B0F0", fg: "FFFFFFFF" },
-    { title: "COST", span: 5, bg: "FFF4B084", fg: "FF000000" },
-    { title: "Ton CO2e & PV SAVING", span: 8, bg: "FF70AD47", fg: "FFFFFFFF" }
+    { title: "COST", span: 5, bg: "FFFFF2CC", fg: "FF000000" },
+    { title: "Ton CO2e", span: 6, bg: "FFE2EFDA", fg: "FF000000" },
+    { title: "", span: 2, bg: "FFFFFFFF", fg: "FF000000" }
   ];
+
+  const FMT_INT = '#,##0;(#,##0);"-"';
+  const FMT_DEC2 = '#,##0.00;(#,##0.00);"-"';
+  const FMT_DEC3 = '#,##0.000;(#,##0.000);"-"';
+  const FMT_DEC4 = '#,##0.0000;(#,##0.0000);"-"';
+  const FMT_DEC5 = '#,##0.00000;(#,##0.00000);"-"';
+  const FMT_DEC6 = '#,##0.000000;(#,##0.000000);"-"';
 
   const cols: ColSpec[] = [
     // Identitas (1..4)
     { header: "Year", bg: "FFFFC000", width: 8, fmt: "0", bold: true, align: "center" },
-    { header: "Month_No", bg: "FFFFC000", width: 9, fmt: "0", align: "center" },
+    { header: "Month_No", bg: "FFFFC000", width: 10, fmt: "0", align: "center" },
     { header: "Month", bg: "FFFFC000", width: 12, align: "left" },
-    { header: "Production_Bottle", bg: "FFFFC000", width: 16, fmt: "#,##0", bold: true },
+    { header: "Production_Bottle", bg: "FFFFC000", width: 16, fmt: FMT_INT, bold: true },
     // ELECTRICITY PLN (5..16)
-    { header: "Electricity_LWBP_kWh", bg: "FFBDD7EE", width: 15, fmt: "#,##0" },
-    { header: "Electricity_WBP_kWh", bg: "FFBDD7EE", width: 15, fmt: "#,##0" },
-    { header: "Electricity_PLN_Total_kWh", bg: "FFFF0000", fg: "FFFFFFFF", width: 16, fmt: "#,##0", bold: true },
-    { header: "PF_Penalty_kVArh", bg: "FFBDD7EE", width: 14, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Tarif_LWBP", bg: "FFDDEBF7", width: 12, fmt: "#,##0.00", redFont: true },
-    { header: "Tarif_WBP", bg: "FFDDEBF7", width: 12, fmt: "#,##0.00", redFont: true },
-    { header: "Tarif_kVArh", bg: "FFDDEBF7", width: 12, fmt: "#,##0.00", redFont: true },
-    { header: "Cost_LWBP", bg: "FFBDD7EE", width: 17, fmt: "#,##0" },
-    { header: "Cost_WBP", bg: "FFBDD7EE", width: 17, fmt: "#,##0" },
-    { header: "Cost_PF", bg: "FFBDD7EE", width: 14, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Pajak_PPJ", bg: "FFBDD7EE", width: 16, fmt: "#,##0" },
-    { header: "Electricity_PLN_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 19, fmt: "#,##0", bold: true },
+    { header: "Electricity_LWBP_kWh", bg: "FFBDD7EE", width: 15, fmt: FMT_INT },
+    { header: "Electricity_WBP_kWh", bg: "FFBDD7EE", width: 15, fmt: FMT_INT },
+    { header: "Electricity_PLN_Total_kWh", bg: "FFFF0000", fg: "FFFFFFFF", width: 16, fmt: FMT_INT, bold: true },
+    { header: "PF_Penalty_kVArh", bg: "FFBDD7EE", width: 14, fmt: FMT_INT },
+    { header: "Tarif_LWBP", bg: "FFDDEBF7", width: 12, fmt: FMT_DEC2, redFont: true },
+    { header: "Tarif_WBP", bg: "FFDDEBF7", width: 12, fmt: FMT_DEC2, redFont: true },
+    { header: "Tarif_kVArh", bg: "FFDDEBF7", width: 12, fmt: FMT_DEC2, redFont: true },
+    { header: "Cost_LWBP", bg: "FFBDD7EE", width: 17, fmt: FMT_INT },
+    { header: "Cost_WBP", bg: "FFBDD7EE", width: 17, fmt: FMT_INT },
+    { header: "Cost_PF", bg: "FFBDD7EE", width: 14, fmt: FMT_INT },
+    { header: "Pajak_3%", bg: "FFBDD7EE", width: 16, fmt: FMT_INT },
+    { header: "Electricity_PLN_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 19, fmt: FMT_INT, bold: true },
     // ELECTRICITY PV (17..26)
-    { header: "PV_POI1_kWh", bg: "FFD9E1F2", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "PV_POI2_kWh", bg: "FFD9E1F2", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Electricity_PV_Total_kWh", bg: "FFFF0000", fg: "FFFFFFFF", width: 15, fmt: '#,##0;(#,##0);"-"', bold: true },
-    { header: "Lama Pemakaian (Jam)", bg: "FF92D050", width: 13, fmt: '#,##0.0;(#,##0.0);"-"' },
-    { header: "Tarif_PV", bg: "FFD9E1F2", width: 10, fmt: "#,##0", redFont: true },
-    { header: "Cost_PV_POI1", bg: "FFD9E1F2", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Cost_PV_POI2", bg: "FFD9E1F2", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Total_PV_Cost", bg: "FFD9E1F2", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "pph 2%", bg: "FFD9E1F2", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Electricity_PV_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 17, fmt: '#,##0;(#,##0);"-"', bold: true },
+    { header: "PV_POI1_kWh", bg: "FFD9E1F2", width: 13, fmt: FMT_INT },
+    { header: "PV_POI2_kWh", bg: "FFD9E1F2", width: 13, fmt: FMT_INT },
+    { header: "Electricity_PV_Total_kWh", bg: "FFFF0000", fg: "FFFFFFFF", width: 16, fmt: FMT_DEC2, bold: true },
+    { header: "Lama Pemakaian\n(Jam)", bg: "FF92D050", width: 14, fmt: FMT_DEC3 },
+    { header: "Tarif_PV", bg: "FFD9E1F2", width: 10, fmt: FMT_INT, redFont: true },
+    { header: "Cost_PV_POI1", bg: "FFD9E1F2", width: 15, fmt: FMT_INT },
+    { header: "Cost_PV_POI2", bg: "FFD9E1F2", width: 15, fmt: FMT_INT },
+    { header: "Total_PV_Cost", bg: "FFD9E1F2", width: 15, fmt: FMT_INT },
+    { header: "pph 2%", bg: "FFD9E1F2", width: 13, fmt: FMT_INT },
+    { header: "Electricity_PV_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 17, fmt: FMT_INT, bold: true },
     // TOTAL LISTRIK (27..28)
-    { header: "Total_kWh", bg: "FFED7D31", fg: "FFFFFFFF", width: 15, fmt: "#,##0", bold: true },
-    { header: "Electricity_Total_Cost", bg: "FF4472C4", fg: "FFFFFFFF", width: 19, fmt: "#,##0", bold: true },
+    { header: "Total_kWh", bg: "FFED7D31", fg: "FFFFFFFF", width: 15, fmt: FMT_INT, bold: true },
+    { header: "Electricity_Total_Cost", bg: "FF4472C4", fg: "FFFFFFFF", width: 19, fmt: FMT_INT, bold: true },
     // NATURAL GAS (29..38)
-    { header: "Gas_MMBTu_PGN", bg: "FFFFF2CC", width: 14, fmt: "#,##0.00" },
-    { header: "Gas_MMBTu_CNG", bg: "FFFFF2CC", width: 14, fmt: '#,##0.00;(#,##0.00);"-"' },
-    { header: "Gas_Total_MMBTu", bg: "FFFF0000", fg: "FFFFFFFF", width: 15, fmt: "#,##0.00", bold: true },
-    { header: "Penalty_MMBTu_PGN", bg: "FFFFF2CC", width: 14, fmt: '#,##0.00;(#,##0.00);"-"' },
-    { header: "Cost_$_MMBTu_PGN", bg: "FFFFE699", width: 13, fmt: "#,##0.00" },
-    { header: "Cost_$_Penalty_MMBTu_PGN", bg: "FFFFE699", width: 13, fmt: '#,##0.00;(#,##0.00);"-"' },
-    { header: "Cost_$_MMBTu_CNG", bg: "FFFFE699", width: 13, fmt: '#,##0.00;(#,##0.00);"-"' },
-    { header: "Gas_Cost_$", bg: "FFFFF2CC", width: 15, fmt: "#,##0.00" },
-    { header: "Gas_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 19, fmt: "#,##0", bold: true },
-    { header: "Exchange_Rate_$_to_IDR", bg: "FFFFD966", width: 14, fmt: "#,##0" },
+    { header: "Gas_MMBTu_PGN", bg: "FFFFF2CC", width: 15, fmt: FMT_DEC4 },
+    { header: "Gas_MMBTu_CNG", bg: "FFFFF2CC", width: 15, fmt: FMT_DEC4 },
+    { header: "Gas_Total_MMBTu", bg: "FFFF0000", fg: "FFFFFFFF", width: 15, fmt: FMT_DEC4, bold: true },
+    { header: "Penalty_MMBTu_PGN", bg: "FFFFF2CC", width: 15, fmt: FMT_DEC4 },
+    { header: "Cost_$_MMBTu_PGN", bg: "FFFFE699", width: 14, fmt: FMT_DEC2 },
+    { header: "Cost_$_Penalty_MMBTu_PGN", bg: "FFFFE699", width: 15, fmt: FMT_DEC2 },
+    { header: "Cost_$_MMBTu_CNG", bg: "FFFFE699", width: 14, fmt: FMT_DEC2 },
+    { header: "Gas_Cost_$", bg: "FFFFF2CC", width: 15, fmt: FMT_DEC2 },
+    { header: "Gas_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 19, fmt: FMT_INT, bold: true },
+    { header: "Exchange_Rate_$_to_IDR", bg: "FFFFD966", width: 15, fmt: FMT_DEC2 },
     // WATER DEEPWELL (39..48)
-    { header: "Water_m3_DW1", bg: "FFE2EFDA", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Water_m3_DW2", bg: "FFE2EFDA", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Water_m3_DW3", bg: "FFE2EFDA", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Water_m3_DW4", bg: "FFE2EFDA", width: 13, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Water_Total_m3", bg: "FFFF0000", fg: "FFFFFFFF", width: 14, fmt: "#,##0", bold: true },
-    { header: "Cost_DW1", bg: "FFE2EFDA", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Cost_DW2", bg: "FFE2EFDA", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Cost_DW3", bg: "FFE2EFDA", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Cost_DW4", bg: "FFE2EFDA", width: 15, fmt: '#,##0;(#,##0);"-"' },
-    { header: "Water_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 17, fmt: "#,##0", bold: true },
+    { header: "Water_m3_DW1", bg: "FFE2EFDA", width: 13, fmt: FMT_INT },
+    { header: "Water_m3_DW2", bg: "FFE2EFDA", width: 13, fmt: FMT_INT },
+    { header: "Water_m3_DW3", bg: "FFE2EFDA", width: 13, fmt: FMT_INT },
+    { header: "Water_m3_DW4", bg: "FFE2EFDA", width: 13, fmt: FMT_INT },
+    { header: "Water_Total_m3", bg: "FFFF0000", fg: "FFFFFFFF", width: 14, fmt: FMT_INT, bold: true },
+    { header: "Cost_DW1", bg: "FFE2EFDA", width: 15, fmt: FMT_INT },
+    { header: "Cost_DW2", bg: "FFE2EFDA", width: 15, fmt: FMT_INT },
+    { header: "Cost_DW3", bg: "FFE2EFDA", width: 15, fmt: FMT_INT },
+    { header: "Cost_DW4", bg: "FFE2EFDA", width: 15, fmt: FMT_INT },
+    { header: "Water_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 17, fmt: FMT_INT, bold: true },
     // INDEX (49..51)
-    { header: "Index_kWh_per_Bottle", bg: "FF9BC2E6", width: 13, fmt: "0.000" },
-    { header: "Index_MMBTu_per_Bottle", bg: "FFFFE699", width: 14, fmt: "0.00000" },
-    { header: "Index_m3_per_Bottle", bg: "FFA9D08E", width: 13, fmt: "0.00000" },
+    { header: "Index_kWh_per_Bottle", bg: "FF9BC2E6", width: 14, fmt: FMT_DEC2 },
+    { header: "Index_MMBTu_per_Bottle", bg: "FFFFE699", width: 14, fmt: FMT_DEC4 },
+    { header: "Index_m3_per_Bottle", bg: "FFA9D08E", width: 14, fmt: FMT_DEC4 },
     // GJ (52..58)
-    { header: "Faktor_Electricity_GJ", bg: "FFEDEDED", width: 12, fmt: "0.0000", redFont: true },
-    { header: "GJ_Energy_Electricity", bg: "FF00B0F0", fg: "FFFFFFFF", width: 14, fmt: "#,##0.00" },
-    { header: "Factor_Gas_GJ", bg: "FFEDEDED", width: 12, fmt: "0.000000", redFont: true },
-    { header: "GJ_Energy_Gas", bg: "FFFFD966", width: 14, fmt: "#,##0.00" },
-    { header: "GJ_Total", bg: "FFFF0000", fg: "FFFFFFFF", width: 14, fmt: "#,##0.00", bold: true },
-    { header: "GJ_per_Bottle", bg: "FFEDEDED", width: 13, fmt: "0.00000" },
-    { header: "GJ_per_Juta_Bottle", bg: "FFEDEDED", width: 14, fmt: "#,##0.00" },
+    { header: "Faktor_Electricity_GJ", bg: "FFEDEDED", width: 13, fmt: FMT_DEC4, redFont: true },
+    { header: "GJ_Energy_Electricity", bg: "FF00B0F0", fg: "FFFFFFFF", width: 15, fmt: FMT_DEC2 },
+    { header: "Factor_Gas_GJ", bg: "FFEDEDED", width: 13, fmt: FMT_DEC6, redFont: true },
+    { header: "GJ_Energy_Gas", bg: "FFFFD966", width: 15, fmt: FMT_DEC2 },
+    { header: "GJ_Total", bg: "FFFF0000", fg: "FFFFFFFF", width: 14, fmt: FMT_DEC2, bold: true },
+    { header: "GJ_per_Bottle", bg: "FFEDEDED", width: 13, fmt: FMT_DEC4 },
+    { header: "GJ_per_1juta_Bottle", bg: "FFEDEDED", width: 14, fmt: FMT_DEC2 },
     // COST (59..63)
-    { header: "Cost_Electricity_per_Bottle", bg: "FF9BC2E6", width: 14, fmt: "#,##0.00" },
-    { header: "Cost_GAS_per_Bottle", bg: "FFFFE699", width: 13, fmt: "#,##0.00" },
-    { header: "Cost_Water_per_Bottle", bg: "FFA9D08E", width: 13, fmt: "#,##0.00" },
-    { header: "Cost_Total_per_Bottle", bg: "FFBDD7EE", width: 14, fmt: "#,##0.00", bold: true },
-    { header: "Total_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 19, fmt: "#,##0", bold: true },
-    // Ton CO2e & PV SAVING (64..71)
-    { header: "Factor_Emisi_Electricity_JAMALI", bg: "FFDDEBF7", width: 13, fmt: "0.00000", redFont: true },
-    { header: "Ton_CO2e_Electricity", bg: "FF5B9BD5", fg: "FFFFFFFF", width: 14, fmt: "#,##0.00" },
-    { header: "Factor_Emisi_Gas_MMBTu", bg: "FFFFF2CC", width: 13, fmt: "0.0000", redFont: true },
-    { header: "Ton_CO2e_Gas", bg: "FFFFD966", width: 14, fmt: "#,##0.00" },
-    { header: "Total_tCO2e", bg: "FFFF0000", fg: "FFFFFFFF", width: 14, fmt: "#,##0.00", bold: true },
-    { header: "Reduce_ton_CO2", bg: "FFD9D9D9", width: 13, fmt: '#,##0.00;(#,##0.00);"-"' },
-    { header: "Tarif_Saving_PV", bg: "FFEDEDED", width: 12, fmt: "#,##0.00", redFont: true },
-    { header: "Est_Saving_Cost_PV", bg: "FF00B0F0", fg: "FFFFFFFF", width: 17, fmt: '#,##0;(#,##0);"-"' }
+    { header: "Cost_Electricity_per_Bottle2", bg: "FF9BC2E6", width: 15, fmt: FMT_DEC2 },
+    { header: "Cost_GAS_per_Bottle", bg: "FFFFE699", width: 14, fmt: FMT_DEC2 },
+    { header: "Cost_Water_per_Bottle", bg: "FFA9D08E", width: 14, fmt: FMT_DEC2 },
+    { header: "Cost_Total_per_Bottle", bg: "FFBDD7EE", width: 14, fmt: FMT_DEC2, bold: true },
+    { header: "Total_Cost_IDR", bg: "FFFF0000", fg: "FFFFFFFF", width: 19, fmt: FMT_INT, bold: true },
+    // Ton CO2e (64..69) & PV Saving (70..71)
+    { header: "Factor_Emisi_Electricity_JAMALI", bg: "FFDDEBF7", width: 15, fmt: FMT_DEC5, redFont: true },
+    { header: "Ton_CO2e_Electricity", bg: "FF5B9BD5", fg: "FFFFFFFF", width: 14, fmt: FMT_DEC2 },
+    { header: "Factor_Emisi_Gas_MMBTu", bg: "FFFFF2CC", width: 14, fmt: FMT_DEC5, redFont: true },
+    { header: "Ton_CO2e_Gas", bg: "FFFFD966", width: 14, fmt: FMT_DEC2 },
+    { header: "Total_tCO2e", bg: "FFFF0000", fg: "FFFFFFFF", width: 14, fmt: FMT_DEC2, bold: true },
+    { header: "Reduce_tonCO2", bg: "FFD9D9D9", width: 14, fmt: FMT_DEC2 },
+    { header: "Tarif_Saving_PV", bg: "FFEDEDED", width: 13, fmt: FMT_DEC2, redFont: true },
+    { header: "Est_Saving_Cost_PV", bg: "FF00B0F0", fg: "FFFFFFFF", width: 17, fmt: FMT_DEC2 }
   ];
 
   // Row 1: Group Banners
@@ -896,7 +904,7 @@ export async function buildBigDataExcelWorkbook(requestedYear?: number): Promise
     const fElecGj = ex.faktorElectricityGj ?? 0.0036;
     const fGasGj = ex.factorGasGj ?? 1.055056;
     const fEmElec = ex.factorEmisiElectricity ?? 0.00087;
-    const fEmGas = ex.factorEmisiGas ?? 0.0561;
+    const fEmGas = ex.factorEmisiGas ?? 0.05919;
 
     const plnTotalVal =
       ex.plnLwbpKwh != null || ex.plnWbpKwh != null

@@ -310,7 +310,7 @@ export async function getBigDataDashboardPayload() {
     const gasPgn = toNum(raw.gas_mmbtu_pgn);
     const gasCng = toNum(raw.gas_mmbtu_cng);
     const totalMmbtu =
-      gasPgn !== null || gasCng !== null ? +((gasPgn ?? 0) + (gasCng ?? 0)).toFixed(2) : null;
+      gasPgn !== null || gasCng !== null ? +((gasPgn ?? 0) + (gasCng ?? 0)).toFixed(4) : null;
 
     const dw1 = toNum(raw.water_m3_dw1);
     const dw2 = toNum(raw.water_m3_dw2);
