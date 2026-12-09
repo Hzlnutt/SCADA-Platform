@@ -13,6 +13,13 @@ import {
 import { useAuthStore } from "../../store/auth.store";
 import { useBigDataEditStore } from "../../store/bigDataEdit.store";
 import { isSeniorUnitHeadOrAdmin } from "../../utils/roles";
+import {
+  copyTextSafe,
+  extractClipboardMatrix,
+  formatTsvMatrix,
+  isExternalEditableTarget,
+  resolvePasteDimensions
+} from "../../utils/excelClipboard";
 
 type CepField = "year" | "machine" | "beforeText" | "afterText" | "resultText";
 
@@ -20,6 +27,7 @@ interface CepGridRow {
   uid: string;
   id: number | null;
   dirty: boolean;
+  isAuto?: boolean;
   year: number | null;
   machine: string;
   beforeText: string;
@@ -30,6 +38,13 @@ interface CepGridRow {
 interface CellCoord {
   r: number;
   c: number;
+}
+
+interface CellRange {
+  r1: number;
+  r2: number;
+  c1: number;
+  c2: number;
 }
 
 const CEP_COLS: Array<{
@@ -59,6 +74,39 @@ function toCepGridRow(item: BigDataCepItem): CepGridRow {
   };
 }
 
+function createAutoCepRow(index: number, defaultYear: number | null): CepGridRow {
+  return {
+    uid: `auto_cep_${index}`,
+    id: null,
+    dirty: false,
+    isAuto: true,
+    year: defaultYear,
+    machine: "",
+    beforeText: "",
+    afterText: "",
+    resultText: ""
+  };
+}
+
+function cepRowHasData(r: CepGridRow): boolean {
+  return Boolean(
+    r.year !== null ||
+      r.machine.trim() ||
+      r.beforeText.trim() ||
+      r.afterText.trim() ||
+      r.resultText.trim()
+  );
+}
+
+function cepRowHasText(r: CepGridRow): boolean {
+  return Boolean(
+    r.machine.trim() ||
+      r.beforeText.trim() ||
+      r.afterText.trim() ||
+      r.resultText.trim()
+  );
+}
+
 function getCepCellStr(row: CepGridRow, field: CepField): string {
   if (field === "year") return row.year !== null && Number.isFinite(row.year) ? String(row.year) : "";
   return row[field] ?? "";
@@ -66,15 +114,55 @@ function getCepCellStr(row: CepGridRow, field: CepField): string {
 
 function applyCepField(row: CepGridRow, field: CepField, raw: string): CepGridRow {
   if (field === "year") {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed === "-") return { ...row, year: null, dirty: true };
+    const trimmed = raw.replace(/[\u00A0\u200B\uFEFF]/g, " ").trim();
+    if (!trimmed || trimmed === "-") return { ...row, year: null, dirty: true, isAuto: false };
     const n = Number(trimmed);
     if (Number.isFinite(n) && n >= 2000 && n <= 2100) {
-      return { ...row, year: Math.round(n), dirty: true };
+      return { ...row, year: Math.round(n), dirty: true, isAuto: false };
     }
     return row;
   }
-  return { ...row, [field]: raw, dirty: true };
+  return { ...row, [field]: raw, dirty: true, isAuto: false };
+}
+
+function applyCepOps(
+  prev: CepGridRow[],
+  opsByUid: Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>,
+  seqRef: React.MutableRefObject<number>
+): CepGridRow[] {
+  const updated: CepGridRow[] = [];
+  const handled = new Set<string>();
+
+  for (const row of prev) {
+    const entry = opsByUid.get(row.uid);
+    if (!entry) {
+      updated.push(row);
+      continue;
+    }
+    handled.add(row.uid);
+    const next = entry.ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), row);
+    if (next.id === null && !cepRowHasData(next)) {
+      continue;
+    }
+    updated.push(next);
+  }
+
+  for (const [uid, entry] of opsByUid.entries()) {
+    if (handled.has(uid)) continue;
+    const materialized: CepGridRow = {
+      ...entry.template,
+      uid: `new_${seqRef.current++}`,
+      id: null,
+      dirty: true,
+      isAuto: false
+    };
+    const next = entry.ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), materialized);
+    if (cepRowHasData(next)) {
+      updated.push(next);
+    }
+  }
+
+  return updated;
 }
 
 export default function UtilityBigDataCep() {
@@ -87,8 +175,9 @@ export default function UtilityBigDataCep() {
   const setCepDraft = useBigDataEditStore((s) => s.setCepDraft);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const gridRef = useRef<HTMLDivElement | null>(null);
+  const clipboardProxyRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const skipBlurRef = useRef<boolean>(false);
   const seqRef = useRef(1);
 
   const [serverItems, setServerItems] = useState<BigDataCepItem[]>([]);
@@ -110,15 +199,25 @@ export default function UtilityBigDataCep() {
   const [editingCell, setEditingCell] = useState<CellCoord | null>(null);
   const [draftVal, setDraftVal] = useState<string>("");
   const [isSelectingRange, setIsSelectingRange] = useState(false);
-  const [fillSource, setFillSource] = useState<CellCoord | null>(null);
+  const [fillSourceRange, setFillSourceRange] = useState<CellRange | null>(null);
   const [fillTarget, setFillTarget] = useState<CellCoord | null>(null);
+
+  const focusProxy = useCallback(() => {
+    const el = clipboardProxyRef.current;
+    if (el && document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+    }
+  }, []);
 
   const hydrate = useCallback(
     (items: BigDataCepItem[], preserveActiveDraft = false) => {
       setServerItems(items);
       const savedDraft = preserveActiveDraft ? useBigDataEditStore.getState().cepDraft : null;
       if (preserveActiveDraft && useBigDataEditStore.getState().editingEnabled && savedDraft) {
-        setRows(savedDraft.rows as CepGridRow[]);
+        const cleaned = (savedDraft.rows as CepGridRow[]).filter(
+          (r) => !r.isAuto && (r.id !== null || cepRowHasData(r))
+        );
+        setRows(cleaned);
         setDeletedIds(savedDraft.deletedIds);
       } else {
         setRows(items.map(toCepGridRow));
@@ -141,10 +240,7 @@ export default function UtilityBigDataCep() {
       .catch((err: any) => {
         if (!active) return;
         hydrate([], true);
-        setFeedback({
-          type: "error",
-          text: err?.message || "Gagal memuat data Program CEP dari database."
-        });
+        setFeedback({ type: "error", text: err?.message || "Gagal memuat data." });
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -155,26 +251,27 @@ export default function UtilityBigDataCep() {
   }, [hydrate]);
 
   const isUnlocked = canEdit && editingEnabled;
+
   const dirtyCount = useMemo(
-    () => rows.filter((r) => r.dirty).length + deletedIds.length,
+    () => rows.filter((r) => !r.isAuto && r.dirty && (r.id !== null || cepRowHasText(r))).length + deletedIds.length,
     [rows, deletedIds]
   );
 
   useEffect(() => {
     if (!isUnlocked || loading) return;
-    if (dirtyCount > 0) {
+    if (rows.some((r) => r.dirty) || deletedIds.length > 0) {
       setCepDraft({ rows, deletedIds });
     } else {
       setCepDraft(null);
     }
-  }, [isUnlocked, loading, dirtyCount, rows, deletedIds, setCepDraft]);
+  }, [isUnlocked, loading, rows, deletedIds, setCepDraft]);
 
   useEffect(() => {
     if (!isUnlocked) {
       setEditingCell(null);
       setAnchor(null);
       setFocusCell(null);
-      setFillSource(null);
+      setFillSourceRange(null);
       setFillTarget(null);
     }
   }, [isUnlocked]);
@@ -185,6 +282,12 @@ export default function UtilityBigDataCep() {
     }
   }, [editingCell]);
 
+  useEffect(() => {
+    if (!feedback || feedback.type !== "success") return;
+    const t = window.setTimeout(() => setFeedback(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [feedback]);
+
   const availableYears = useMemo(() => {
     const s = new Set<number>();
     for (const r of rows) {
@@ -193,9 +296,10 @@ export default function UtilityBigDataCep() {
     return Array.from(s).sort((a, b) => a - b);
   }, [rows]);
 
-  const visibleRows = useMemo(() => {
+  // Automatic spare blank rows when unlocked (zero manual "+ Tambah Baris" needed)
+  const visibleRows = useMemo<CepGridRow[]>(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((row) => {
+    const filtered = rows.filter((row) => {
       if (filterYear !== "all") {
         if (filterYear === "none") {
           if (row.year !== null) return false;
@@ -212,9 +316,22 @@ export default function UtilityBigDataCep() {
         row.resultText.toLowerCase().includes(q)
       );
     });
-  }, [rows, filterYear, search]);
 
-  const selectionRange = useMemo(() => {
+    if (!isUnlocked || q) return filtered;
+
+    const defaultYr =
+      filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : null;
+    const spareCount = filtered.length === 0 ? 10 : Math.max(4, 10 - filtered.length);
+    const extras = Array.from({ length: spareCount }, (_, i) => createAutoCepRow(i, defaultYr));
+    return [...filtered, ...extras];
+  }, [rows, filterYear, search, isUnlocked]);
+
+  const realVisibleCount = useMemo(
+    () => visibleRows.filter((r) => !r.isAuto).length,
+    [visibleRows]
+  );
+
+  const selectionRange = useMemo<CellRange | null>(() => {
     if (!anchor) return null;
     const end = focusCell ?? anchor;
     return {
@@ -226,14 +343,21 @@ export default function UtilityBigDataCep() {
   }, [anchor, focusCell]);
 
   const fillPreviewRange = useMemo(() => {
-    if (!fillSource || !fillTarget) return null;
-    if (fillTarget.r === fillSource.r) return null;
+    if (!fillSourceRange || !fillTarget) return null;
+    const vDist =
+      fillTarget.r > fillSourceRange.r2
+        ? fillTarget.r - fillSourceRange.r2
+        : fillTarget.r < fillSourceRange.r1
+          ? fillSourceRange.r1 - fillTarget.r
+          : 0;
+    if (vDist === 0) return null;
     return {
-      r1: Math.min(fillSource.r, fillTarget.r),
-      r2: Math.max(fillSource.r, fillTarget.r),
-      c: fillSource.c
+      r1: Math.min(fillSourceRange.r1, fillTarget.r),
+      r2: Math.max(fillSourceRange.r2, fillTarget.r),
+      c1: fillSourceRange.c1,
+      c2: fillSourceRange.c2
     };
-  }, [fillSource, fillTarget]);
+  }, [fillSourceRange, fillTarget]);
 
   const pushUndo = useCallback((snap: CepGridRow[]) => {
     setUndoStack((prev) => [...prev.slice(-39), snap.map((r) => ({ ...r }))]);
@@ -255,229 +379,381 @@ export default function UtilityBigDataCep() {
       if (!target || !col) return;
       if (val === getCepCellStr(target, col.field)) return;
       pushUndo(rows);
-      setRows((prev) => prev.map((r) => (r.uid === target.uid ? applyCepField(r, col.field, val) : r)));
+      const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+      opsByUid.set(target.uid, { template: target, ops: [{ field: col.field, val }] });
+      setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
     },
     [visibleRows, rows, pushUndo]
   );
 
-  // Finalize drag selection or fill-handle copy-down
+  const buildSelectedTsv = useCallback((): string | null => {
+    if (!selectionRange) return null;
+    const matrix: string[][] = [];
+    for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+      const row = visibleRows[r];
+      if (!row) continue;
+      const vals: string[] = [];
+      for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+        vals.push(getCepCellStr(row, CEP_COLS[c].field));
+      }
+      matrix.push(vals);
+    }
+    return matrix.length > 0 ? formatTsvMatrix(matrix) : null;
+  }, [selectionRange, visibleRows]);
+
+  const applyPastedMatrix = useCallback(
+    (rawMatrix: string[][], overrideStart?: CellCoord) => {
+      if (!isUnlocked || rawMatrix.length === 0) return;
+
+      const startR = overrideStart ? overrideStart.r : (selectionRange?.r1 ?? 0);
+      const startC = overrideStart ? overrideStart.c : (selectionRange?.c1 ?? 0);
+      const selRows = overrideStart || !selectionRange ? 1 : selectionRange.r2 - selectionRange.r1 + 1;
+      const selCols = overrideStart || !selectionRange ? 1 : selectionRange.c2 - selectionRange.c1 + 1;
+
+      // Skip accidental Excel header row ("Tahun | Mesin | ...")
+      let matrix = rawMatrix;
+      if (
+        matrix.length > 1 &&
+        startC === 0 &&
+        matrix[0][0]?.trim().toLowerCase() === "tahun" &&
+        matrix[0][1]?.trim().toLowerCase() === "mesin"
+      ) {
+        matrix = matrix.slice(1);
+      }
+
+      if (matrix.length === 0) return;
+      const srcRows = matrix.length;
+      const srcCols = Math.max(...matrix.map((r) => r.length), 1);
+      const { targetRows, targetCols } = resolvePasteDimensions(srcRows, srcCols, selRows, selCols);
+
+      const defaultYr =
+        filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : null;
+
+      const working = rows.map((r) => ({ ...r }));
+      const byUid = new Map<string, CepGridRow>();
+      for (const r of working) byUid.set(r.uid, r);
+
+      let touchedAny = false;
+      let touchedOtherYear = false;
+      const activeFilterYr = filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : null;
+
+      for (let dr = 0; dr < targetRows; dr++) {
+        const srcRow = matrix[dr % srcRows] ?? [];
+        const vRow = visibleRows[startR + dr];
+        let target: CepGridRow | undefined = vRow ? byUid.get(vRow.uid) : undefined;
+        let isNew = false;
+
+        if (!target) {
+          target = {
+            uid: `new_${seqRef.current++}`,
+            id: null,
+            dirty: true,
+            isAuto: false,
+            year: vRow?.year ?? defaultYr,
+            machine: "",
+            beforeText: "",
+            afterText: "",
+            resultText: ""
+          };
+          isNew = true;
+        }
+
+        let updated = target;
+        for (let dc = 0; dc < targetCols; dc++) {
+          const col = CEP_COLS[startC + dc];
+          if (!col) break;
+          const cellVal = srcRow[dc % srcCols] ?? "";
+          updated = applyCepField(updated, col.field, cellVal);
+        }
+
+        if (isNew) {
+          if (cepRowHasData(updated)) {
+            working.push(updated);
+            byUid.set(updated.uid, updated);
+            touchedAny = true;
+          }
+        } else {
+          const idx = working.findIndex((r) => r.uid === target!.uid);
+          if (idx >= 0) {
+            working[idx] = updated;
+            byUid.set(updated.uid, updated);
+            touchedAny = true;
+          }
+        }
+
+        if (activeFilterYr !== null && updated.year !== activeFilterYr) {
+          touchedOtherYear = true;
+        }
+      }
+
+      if (!touchedAny) return;
+      pushUndo(rows);
+      setRows(working.filter((r) => r.id !== null || cepRowHasData(r)));
+      if (touchedOtherYear) setFilterYear("all");
+      if (search.trim()) setSearch("");
+      setAnchor({ r: startR, c: startC });
+      setFocusCell({
+        r: startR + targetRows - 1,
+        c: Math.min(CEP_COLS.length - 1, startC + targetCols - 1)
+      });
+    },
+    [isUnlocked, selectionRange, filterYear, rows, visibleRows, search, pushUndo]
+  );
+
+  // Finalize drag selection or multi-cell fill-handle copy-down
   useEffect(() => {
-    if (!isSelectingRange && !fillSource) return;
+    if (!isSelectingRange && !fillSourceRange) return;
     const onUp = () => {
-      if (fillSource && fillPreviewRange) {
-        const srcRow = visibleRows[fillSource.r];
-        const col = CEP_COLS[fillSource.c];
-        if (srcRow && col) {
-          const srcStr = getCepCellStr(srcRow, col.field);
-          const targetUids = new Set<string>();
-          for (let r = fillPreviewRange.r1; r <= fillPreviewRange.r2; r++) {
-            if (r === fillSource.r) continue;
-            if (visibleRows[r]) targetUids.add(visibleRows[r].uid);
+      if (fillSourceRange && fillPreviewRange) {
+        const srcHeight = fillSourceRange.r2 - fillSourceRange.r1 + 1;
+        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+
+        for (let r = fillPreviewRange.r1; r <= fillPreviewRange.r2; r++) {
+          if (r >= fillSourceRange.r1 && r <= fillSourceRange.r2) continue;
+          const targetRow = visibleRows[r];
+          if (!targetRow) continue;
+          const sr = fillSourceRange.r1 + (((r - fillSourceRange.r1) % srcHeight) + srcHeight) % srcHeight;
+          const srcRow = visibleRows[sr];
+          if (!srcRow) continue;
+          for (let c = fillPreviewRange.c1; c <= fillPreviewRange.c2; c++) {
+            const col = CEP_COLS[c];
+            if (!col) continue;
+            const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [] };
+            entry.ops.push({ field: col.field, val: getCepCellStr(srcRow, col.field) });
+            opsByUid.set(targetRow.uid, entry);
           }
-          if (targetUids.size > 0) {
-            pushUndo(rows);
-            setRows((prev) =>
-              prev.map((row) => (targetUids.has(row.uid) ? applyCepField(row, col.field, srcStr) : row))
-            );
-            setAnchor({ r: fillPreviewRange.r1, c: fillSource.c });
-            setFocusCell({ r: fillPreviewRange.r2, c: fillSource.c });
-          }
+        }
+
+        if (opsByUid.size > 0) {
+          pushUndo(rows);
+          setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
+          setAnchor({ r: fillPreviewRange.r1, c: fillPreviewRange.c1 });
+          setFocusCell({ r: fillPreviewRange.r2, c: fillPreviewRange.c2 });
         }
       }
       setIsSelectingRange(false);
-      setFillSource(null);
+      setFillSourceRange(null);
       setFillTarget(null);
+      focusProxy();
     };
     window.addEventListener("mouseup", onUp);
     return () => window.removeEventListener("mouseup", onUp);
-  }, [isSelectingRange, fillSource, fillPreviewRange, visibleRows, rows, pushUndo]);
+  }, [isSelectingRange, fillSourceRange, fillPreviewRange, visibleRows, rows, pushUndo, focusProxy]);
 
-  const handleAutoFillDownToEnd = (coord: CellCoord) => {
-    const srcRow = visibleRows[coord.r];
-    const col = CEP_COLS[coord.c];
-    if (!srcRow || !col || coord.r >= visibleRows.length - 1) return;
-    const srcStr = getCepCellStr(srcRow, col.field);
-    const uids = new Set<string>();
-    for (let r = coord.r + 1; r < visibleRows.length; r++) uids.add(visibleRows[r].uid);
-    pushUndo(rows);
-    setRows((prev) => prev.map((row) => (uids.has(row.uid) ? applyCepField(row, col.field, srcStr) : row)));
-    setAnchor(coord);
-    setFocusCell({ r: visibleRows.length - 1, c: coord.c });
-  };
-
-  const handleKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!isUnlocked || editingCell || !anchor) return;
-    const isCtrl = e.ctrlKey || e.metaKey;
-
-    if (isCtrl && e.key.toLowerCase() === "z") {
-      e.preventDefault();
-      handleUndo();
-      return;
-    }
-
-    if (isCtrl && e.key.toLowerCase() === "c" && selectionRange) {
-      e.preventDefault();
-      const lines: string[] = [];
-      for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-        const row = visibleRows[r];
-        if (!row) continue;
-        const vals: string[] = [];
-        for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-          const raw = getCepCellStr(row, CEP_COLS[c].field);
-          vals.push(raw.includes("\n") || raw.includes("\t") ? `"${raw.replace(/"/g, '""')}"` : raw);
+  const handleAutoFillDownToEnd = useCallback(
+    (range: CellRange) => {
+      let endRow = -1;
+      for (let i = visibleRows.length - 1; i >= 0; i--) {
+        if (!visibleRows[i].isAuto) {
+          endRow = i;
+          break;
         }
-        lines.push(vals.join("\t"));
       }
-      try {
-        await navigator.clipboard.writeText(lines.join("\n"));
-      } catch {
-        // ignore
-      }
-      return;
-    }
+      if (endRow <= range.r2) endRow = visibleRows.length - 1;
+      if (range.r2 >= endRow) return;
 
-    if (isCtrl && e.key.toLowerCase() === "d" && selectionRange && selectionRange.r2 > selectionRange.r1) {
-      e.preventDefault();
-      const topRow = visibleRows[selectionRange.r1];
-      if (!topRow) return;
-      const opsByUid = new Map<string, Array<{ field: CepField; val: string }>>();
-      for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-        const field = CEP_COLS[c].field;
-        const val = getCepCellStr(topRow, field);
-        for (let r = selectionRange.r1 + 1; r <= selectionRange.r2; r++) {
-          const target = visibleRows[r];
-          if (!target) continue;
-          const arr = opsByUid.get(target.uid) ?? [];
-          arr.push({ field, val });
-          opsByUid.set(target.uid, arr);
+      const srcHeight = range.r2 - range.r1 + 1;
+      const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+
+      for (let r = range.r2 + 1; r <= endRow; r++) {
+        const target = visibleRows[r];
+        if (!target) continue;
+        const sr = range.r1 + ((r - range.r1) % srcHeight);
+        const srcRow = visibleRows[sr];
+        if (!srcRow) continue;
+        for (let c = range.c1; c <= range.c2; c++) {
+          const col = CEP_COLS[c];
+          if (!col) continue;
+          const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
+          entry.ops.push({ field: col.field, val: getCepCellStr(srcRow, col.field) });
+          opsByUid.set(target.uid, entry);
         }
       }
       if (opsByUid.size > 0) {
         pushUndo(rows);
-        setRows((prev) =>
-          prev.map((row) => {
-            const ops = opsByUid.get(row.uid);
-            return ops ? ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), row) : row;
-          })
-        );
+        setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
+        setAnchor({ r: range.r1, c: range.c1 });
+        setFocusCell({ r: endRow, c: range.c2 });
       }
-      return;
-    }
+    },
+    [visibleRows, rows, pushUndo]
+  );
 
-    if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+  const startEditing = useCallback(
+    (coord: CellCoord, initial?: string) => {
+      if (!isUnlocked) return;
+      const target = visibleRows[coord.r];
+      const col = CEP_COLS[coord.c];
+      if (!target || !col) return;
+      skipBlurRef.current = false;
+      setAnchor(coord);
+      setFocusCell(coord);
+      setEditingCell(coord);
+      setDraftVal(initial !== undefined ? initial : getCepCellStr(target, col.field));
+    },
+    [isUnlocked, visibleRows]
+  );
+
+  // Global window keyboard + copy + paste listeners
+  useEffect(() => {
+    if (!isUnlocked || editingCell) return;
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (isExternalEditableTarget(e.target, clipboardProxyRef.current)) return;
+      const matrix = extractClipboardMatrix(e.clipboardData);
+      if (matrix.length === 0) return;
       e.preventDefault();
-      const base = e.shiftKey ? (focusCell ?? anchor) : anchor;
-      const nr = Math.max(0, Math.min(visibleRows.length - 1, base.r + (e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0)));
-      const nc = Math.max(0, Math.min(CEP_COLS.length - 1, base.c + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0)));
-      if (e.shiftKey) setFocusCell({ r: nr, c: nc });
-      else {
+      applyPastedMatrix(matrix);
+    };
+
+    const onCopy = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (isExternalEditableTarget(e.target, clipboardProxyRef.current)) return;
+      const tsv = buildSelectedTsv();
+      if (tsv === null) return;
+      e.preventDefault();
+      if (e.clipboardData) {
+        e.clipboardData.setData("text/plain", tsv);
+      } else {
+        void copyTextSafe(tsv);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isExternalEditableTarget(e.target, clipboardProxyRef.current)) return;
+      if (!anchor) return;
+      const isCtrl = e.ctrlKey || e.metaKey;
+      const lowerKey = e.key.toLowerCase();
+
+      if (isCtrl && (lowerKey === "v" || lowerKey === "c")) return;
+
+      if (isCtrl && lowerKey === "z") {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+
+      if (isCtrl && lowerKey === "a" && visibleRows.length > 0) {
+        e.preventDefault();
+        setAnchor({ r: 0, c: 0 });
+        setFocusCell({ r: visibleRows.length - 1, c: CEP_COLS.length - 1 });
+        return;
+      }
+
+      if (isCtrl && lowerKey === "d" && selectionRange && selectionRange.r2 > selectionRange.r1) {
+        e.preventDefault();
+        const topRow = visibleRows[selectionRange.r1];
+        if (!topRow) return;
+        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+        for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+          const field = CEP_COLS[c].field;
+          const val = getCepCellStr(topRow, field);
+          for (let r = selectionRange.r1 + 1; r <= selectionRange.r2; r++) {
+            const target = visibleRows[r];
+            if (!target) continue;
+            const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
+            entry.ops.push({ field, val });
+            opsByUid.set(target.uid, entry);
+          }
+        }
+        if (opsByUid.size > 0) {
+          pushUndo(rows);
+          setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
+        }
+        return;
+      }
+
+      if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const base = e.shiftKey ? (focusCell ?? anchor) : anchor;
+        const nr = Math.max(0, Math.min(visibleRows.length - 1, base.r + (e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0)));
+        const nc = Math.max(0, Math.min(CEP_COLS.length - 1, base.c + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0)));
+        if (e.shiftKey) setFocusCell({ r: nr, c: nc });
+        else {
+          setAnchor({ r: nr, c: nc });
+          setFocusCell({ r: nr, c: nc });
+        }
+        return;
+      }
+
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const dir = e.shiftKey ? -1 : 1;
+        let nc = anchor.c + dir;
+        let nr = anchor.r;
+        if (nc >= CEP_COLS.length) {
+          nc = 0;
+          nr = Math.min(visibleRows.length - 1, nr + 1);
+        } else if (nc < 0) {
+          nc = CEP_COLS.length - 1;
+          nr = Math.max(0, nr - 1);
+        }
         setAnchor({ r: nr, c: nc });
         setFocusCell({ r: nr, c: nc });
+        return;
       }
-      return;
-    }
 
-    if (e.key === "Enter" || e.key === "F2") {
-      e.preventDefault();
-      const target = visibleRows[anchor.r];
-      if (!target) return;
-      setEditingCell(anchor);
-      setDraftVal(getCepCellStr(target, CEP_COLS[anchor.c].field));
-      return;
-    }
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        startEditing(anchor);
+        return;
+      }
 
-    if (e.key === "Delete" || e.key === "Backspace") {
-      e.preventDefault();
-      if (!selectionRange) return;
-      const opsByUid = new Map<string, CepField[]>();
-      for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-        const target = visibleRows[r];
-        if (!target) continue;
-        for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-          const arr = opsByUid.get(target.uid) ?? [];
-          arr.push(CEP_COLS[c].field);
-          opsByUid.set(target.uid, arr);
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        if (!selectionRange) return;
+        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+        for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+          const target = visibleRows[r];
+          if (!target || target.isAuto) continue;
+          for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+            const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
+            entry.ops.push({ field: CEP_COLS[c].field, val: "" });
+            opsByUid.set(target.uid, entry);
+          }
         }
-      }
-      if (opsByUid.size > 0) {
-        pushUndo(rows);
-        setRows((prev) =>
-          prev.map((row) => {
-            const fields = opsByUid.get(row.uid);
-            return fields ? fields.reduce((acc, f) => applyCepField(acc, f, ""), row) : row;
-          })
-        );
-      }
-    }
-  };
-
-  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (!isUnlocked || editingCell || !anchor) return;
-    const text = e.clipboardData.getData("text/plain");
-    if (!text) return;
-    e.preventDefault();
-    const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n$/, "").split("\n");
-    const matrix = lines.map((l) => l.split("\t"));
-    const isSingle = matrix.length === 1 && matrix[0].length === 1;
-    const opsByUid = new Map<string, Array<{ field: CepField; val: string }>>();
-
-    if (isSingle && selectionRange) {
-      for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-        const target = visibleRows[r];
-        if (!target) continue;
-        for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-          const arr = opsByUid.get(target.uid) ?? [];
-          arr.push({ field: CEP_COLS[c].field, val: matrix[0][0] });
-          opsByUid.set(target.uid, arr);
+        if (opsByUid.size > 0) {
+          pushUndo(rows);
+          setRows((prev) => applyCepOps(prev, opsByUid, seqRef));
         }
+        return;
       }
-    } else {
-      for (let dr = 0; dr < matrix.length; dr++) {
-        const target = visibleRows[anchor.r + dr];
-        if (!target) break;
-        for (let dc = 0; dc < matrix[dr].length; dc++) {
-          const col = CEP_COLS[anchor.c + dc];
-          if (!col) break;
-          const arr = opsByUid.get(target.uid) ?? [];
-          arr.push({ field: col.field, val: matrix[dr][dc] });
-          opsByUid.set(target.uid, arr);
-        }
-      }
-    }
-    if (opsByUid.size > 0) {
-      pushUndo(rows);
-      setRows((prev) =>
-        prev.map((row) => {
-          const ops = opsByUid.get(row.uid);
-          return ops ? ops.reduce((acc, op) => applyCepField(acc, op.field, op.val), row) : row;
-        })
-      );
-    }
-  };
 
-  const handleAddRow = () => {
-    pushUndo(rows);
-    const defaultYr =
-      filterYear !== "all" && filterYear !== "none"
-        ? Number(filterYear)
-        : rows.length > 0 && rows[rows.length - 1].year
-          ? rows[rows.length - 1].year
-          : new Date().getFullYear();
-    const created: CepGridRow = {
-      uid: `new_${seqRef.current++}`,
-      id: null,
-      dirty: true,
-      year: defaultYr,
-      machine: "",
-      beforeText: "",
-      afterText: "",
-      resultText: ""
+      // Direct typing starts inline editing immediately
+      if (!isCtrl && !e.altKey && e.key.length === 1) {
+        const col = CEP_COLS[anchor.c];
+        if (col?.field === "year" && !/[0-9]/.test(e.key)) return;
+        e.preventDefault();
+        startEditing(anchor, e.key);
+      }
     };
-    setRows((prev) => [...prev, created]);
-    setSearch("");
-  };
+
+    window.addEventListener("paste", onPaste);
+    window.addEventListener("copy", onCopy);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("copy", onCopy);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    isUnlocked,
+    editingCell,
+    anchor,
+    focusCell,
+    selectionRange,
+    visibleRows,
+    rows,
+    pushUndo,
+    handleUndo,
+    startEditing,
+    applyPastedMatrix,
+    buildSelectedTsv
+  ]);
 
   const handleDeleteRow = (row: CepGridRow) => {
+    if (row.isAuto) return;
     pushUndo(rows);
     setRows((prev) => prev.filter((r) => r.uid !== row.uid));
     if (row.id !== null) {
@@ -492,21 +768,23 @@ export default function UtilityBigDataCep() {
       const target = visibleRows[editingCell.r];
       const col = CEP_COLS[editingCell.c];
       if (target && col && draftVal !== getCepCellStr(target, col.field)) {
-        working = working.map((r) => (r.uid === target.uid ? applyCepField(r, col.field, draftVal) : r));
+        const opsByUid = new Map<string, { template: CepGridRow; ops: Array<{ field: CepField; val: string }> }>();
+        opsByUid.set(target.uid, { template: target, ops: [{ field: col.field, val: draftVal }] });
+        working = applyCepOps(working, opsByUid, seqRef);
         setRows(working);
       }
+      skipBlurRef.current = true;
       setEditingCell(null);
     }
 
     const dirtyItems = working
       .map((r, idx) => ({ row: r, sortOrder: idx + 1 }))
-      .filter(({ row }) => row.dirty && (row.machine.trim() || row.beforeText.trim() || row.afterText.trim() || row.resultText.trim()));
+      .filter(({ row }) => !row.isAuto && row.dirty && cepRowHasText(row));
 
     if (dirtyItems.length === 0 && deletedIds.length === 0) {
       if (lockAfterSave) {
         hydrate(serverItems);
         lockEditing();
-        setFeedback({ type: "success", text: "Mode edit dikunci kembali." });
       }
       return;
     }
@@ -528,22 +806,19 @@ export default function UtilityBigDataCep() {
       });
       hydrate(res.items);
       if (lockAfterSave) lockEditing();
-      setFeedback({
-        type: "success",
-        text: `Perubahan Program CEP tersimpan (${res.savedCount} disimpan, ${res.deletedCount} dihapus).${lockAfterSave ? " Mode edit telah dikunci." : ""}`
-      });
+      const parts: string[] = [];
+      if (res.savedCount > 0) parts.push(`${res.savedCount} disimpan`);
+      if (res.deletedCount > 0) parts.push(`${res.deletedCount} dihapus`);
+      setFeedback({ type: "success", text: `Tersimpan (${parts.join(", ")}).` });
     } catch (err: any) {
-      setFeedback({
-        type: "error",
-        text: err?.message || "Gagal menyimpan perubahan Program CEP ke database."
-      });
+      setFeedback({ type: "error", text: err?.message || "Gagal menyimpan." });
     } finally {
       setSaving(false);
     }
   };
 
   const handleCancelAndLock = () => {
-    if (dirtyCount > 0 && !window.confirm(`Buang ${dirtyCount} perubahan Program CEP yang belum disimpan dan kunci mode edit?`)) {
+    if (dirtyCount > 0 && !window.confirm(`Buang ${dirtyCount} perubahan belum disimpan?`)) {
       return;
     }
     hydrate(serverItems);
@@ -559,10 +834,7 @@ export default function UtilityBigDataCep() {
       setFeedback(null);
       const parsed = await parseProgramCepExcelFile(file);
       if (parsed.items.length === 0) {
-        setFeedback({
-          type: "error",
-          text: `Tidak ditemukan baris valid pada "${file.name}". Pastikan terdapat sheet "PROGRAM CEP" dengan kolom Tahun, Mesin, Before, After, dan Hasil.`
-        });
+        setFeedback({ type: "error", text: `Data tidak ditemukan pada "${file.name}".` });
         return;
       }
       const res = await importProgramCepApi({
@@ -570,15 +842,9 @@ export default function UtilityBigDataCep() {
         items: parsed.items
       });
       hydrate(res.items);
-      setFeedback({
-        type: "success",
-        text: `Berhasil import ${res.importedCount} baris Program CEP dari "${file.name}" (sheet: ${parsed.sheetName}) ke database.`
-      });
+      setFeedback({ type: "success", text: `Import selesai (${res.importedCount} baris).` });
     } catch (err: any) {
-      setFeedback({
-        type: "error",
-        text: err?.message || "Gagal mengimpor file Excel Program CEP."
-      });
+      setFeedback({ type: "error", text: err?.message || "Gagal import Excel." });
     } finally {
       setImporting(false);
     }
@@ -591,23 +857,55 @@ export default function UtilityBigDataCep() {
         filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : undefined
       );
     } catch (err: any) {
-      setFeedback({
-        type: "error",
-        text: err?.message || "Gagal mengekspor file Excel."
-      });
+      setFeedback({ type: "error", text: err?.message || "Gagal export Excel." });
     } finally {
       setExporting(false);
     }
   };
 
+  const selectedCellCount = selectionRange
+    ? (selectionRange.r2 - selectionRange.r1 + 1) * (selectionRange.c2 - selectionRange.c1 + 1)
+    : 0;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {/* Off-screen focus proxy textarea for reliable Excel paste/copy */}
+      <textarea
+        ref={clipboardProxyRef}
+        aria-hidden="true"
+        tabIndex={-1}
+        inputMode="none"
+        value=""
+        onChange={() => {}}
+        onPaste={(e) => {
+          if (!isUnlocked || editingCell) return;
+          const matrix = extractClipboardMatrix(e.clipboardData);
+          if (matrix.length === 0) return;
+          e.preventDefault();
+          applyPastedMatrix(matrix);
+        }}
+        onCopy={(e) => {
+          if (!isUnlocked || editingCell) return;
+          const tsv = buildSelectedTsv();
+          if (tsv === null) return;
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", tsv);
+        }}
+        style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          width: 1,
+          height: 1,
+          opacity: 0,
+          pointerEvents: "none",
+          zIndex: -1
+        }}
+      />
+
       {/* Header + Action Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <PageHeader
-          title="Big Data Konsumsi Utilitas"
-          description="Program CEP — Catatan Program Efisiensi Energi & Utilitas (Before, After & Hasil)"
-        />
+        <PageHeader title="Big Data Konsumsi Utilitas" />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {canEdit && (
@@ -638,7 +936,7 @@ export default function UtilityBigDataCep() {
                     onClick={() => fileInputRef.current?.click()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[13px] font-bold shadow-sm disabled:opacity-50 transition cursor-pointer"
                   >
-                    <span>{importing ? "Mengimpor..." : "Import Excel (.xlsx)"}</span>
+                    <span>{importing ? "Mengimpor..." : "Import Excel"}</span>
                   </button>
 
                   {dirtyCount > 0 && (
@@ -693,15 +991,15 @@ export default function UtilityBigDataCep() {
 
       {feedback && (
         <div
-          className={`rounded-2xl border px-4 py-3 text-sm font-semibold flex flex-wrap items-center justify-between gap-2 ${
+          className={`rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 ${
             feedback.type === "success"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
               : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
           }`}
         >
           <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="underline font-bold cursor-pointer">
-            Tutup
+          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup" className="font-extrabold cursor-pointer px-1">
+            ×
           </button>
         </div>
       )}
@@ -710,28 +1008,28 @@ export default function UtilityBigDataCep() {
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <BigDataSubNav active="program-cep" canEditBigData={canEdit} />
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari mesin / before / after / hasil..."
-            className="w-56 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+            placeholder="Cari..."
+            className="w-44 sm:w-52 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40"
           />
 
           <label
             htmlFor="cep-year-filter"
-            className="text-xs sm:text-[13px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+            className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
           >
-            Tahun:
+            Tahun
           </label>
           <select
             id="cep-year-filter"
             value={filterYear}
             onChange={(e) => setFilterYear(e.target.value)}
-            className="rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50/70 dark:bg-slate-800 px-3.5 py-2 font-mono text-sm font-extrabold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40 cursor-pointer"
+            className="rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50/70 dark:bg-slate-800 px-3.5 py-1.5 font-mono text-sm font-extrabold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40 cursor-pointer"
           >
-            <option value="all">Semua ({rows.length})</option>
+            <option value="all">Semua{rows.length > 0 ? ` (${rows.length})` : ""}</option>
             {availableYears.map((yr) => (
               <option key={yr} value={String(yr)}>
                 {yr} ({rows.filter((i) => i.year === yr).length})
@@ -745,110 +1043,80 @@ export default function UtilityBigDataCep() {
       </section>
 
       {/* Main Inline Excel-like PROGRAM CEP Table */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm space-y-3">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-              Daftar <span className="text-amber-600 dark:text-amber-400">PROGRAM CEP</span> ({visibleRows.length} item)
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+              PROGRAM CEP
             </h3>
-            {canEdit &&
-              (isUnlocked ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  Editing Aktif{dirtyCount > 0 ? ` • ${dirtyCount} belum disimpan` : ""}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  Terkunci (Read-Only)
-                </span>
-              ))}
+            {realVisibleCount > 0 && (
+              <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400">
+                ({realVisibleCount})
+              </span>
+            )}
+            {isUnlocked && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                Editing{dirtyCount > 0 ? ` • ${dirtyCount}` : ""}
+              </span>
+            )}
           </div>
 
-          {isUnlocked ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleAddRow}
-                className="px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300 text-xs font-bold transition cursor-pointer"
-              >
-                + Tambah Baris
-              </button>
+          {isUnlocked && (
+            <div className="flex items-center gap-2">
+              {selectedCellCount > 1 && (
+                <span className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 px-2.5 py-1 rounded-lg">
+                  {selectedCellCount} sel
+                </span>
+              )}
               {undoStack.length > 0 && (
                 <button
                   type="button"
                   onClick={handleUndo}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  title="Undo (Ctrl+Z)"
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   ↺ Undo
                 </button>
               )}
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Klik 2× untuk edit • Tarik kotak biru untuk copy ke bawah • Ctrl+Enter selesai edit multi-baris
-              </span>
             </div>
-          ) : !canEdit ? (
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Mode baca (perubahan khusus Senior Unit Head &amp; Admin)
-            </span>
-          ) : (
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              Klik Enable Editing untuk mengubah / menambah baris langsung di tabel
-            </span>
           )}
         </div>
 
         <div
-          ref={gridRef}
-          tabIndex={isUnlocked ? 0 : -1}
-          onKeyDown={(e) => void handleKeyDown(e)}
-          onPaste={handlePaste}
-          className={`overflow-x-auto scrollbar-thin rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-none ${
+          className={`overflow-x-auto scrollbar-thin rounded-xl border border-slate-300 dark:border-slate-700 ${
             isUnlocked ? "select-none" : ""
           }`}
         >
           <table className="w-full min-w-[880px] border-collapse text-left text-[13px] sm:text-sm">
             <thead>
-              <tr className="bg-[#f4b084] dark:bg-amber-900/70 text-slate-950 dark:text-amber-50 font-extrabold text-center border-b border-slate-400 dark:border-slate-600">
+              <tr className="bg-[#f4b084] dark:bg-amber-900/70 text-slate-950 dark:text-amber-50 font-extrabold text-center">
                 {CEP_COLS.map((col) => (
                   <th
                     key={col.field}
-                    className={`${col.widthClass} px-3.5 py-3 border-r border-slate-400/70 dark:border-slate-600 last:border-r-0`}
+                    className={`${col.widthClass} px-3.5 py-2.5 border border-slate-400/80 dark:border-slate-600`}
                   >
                     {col.label}
                   </th>
                 ))}
-                {isUnlocked && <th className="w-[82px] px-2.5 py-3">Hapus</th>}
+                {isUnlocked && (
+                  <th className="w-[82px] px-2.5 py-2.5 border border-slate-400/80 dark:border-slate-600">
+                    Hapus
+                  </th>
+                )}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
+            <tbody className="text-slate-800 dark:text-slate-200">
               {loading ? (
                 <tr>
-                  <td colSpan={CEP_COLS.length + (isUnlocked ? 1 : 0)} className="p-10 text-center text-slate-500 dark:text-slate-400 font-semibold">
-                    Memuat data Program CEP dari database...
+                  <td colSpan={CEP_COLS.length + (isUnlocked ? 1 : 0)} className="p-10 text-center text-slate-400 font-semibold">
+                    Memuat...
                   </td>
                 </tr>
               ) : visibleRows.length === 0 ? (
                 <tr>
-                  <td colSpan={CEP_COLS.length + (isUnlocked ? 1 : 0)} className="p-10 text-center text-slate-500 dark:text-slate-400 space-y-1.5">
-                    <div className="font-bold text-slate-700 dark:text-slate-200">
-                      {rows.length === 0
-                        ? "Belum ada data Program CEP di database."
-                        : "Tidak ada data Program CEP yang cocok dengan filter."}
-                    </div>
-                    {rows.length === 0 && canEdit && (
-                      <div className="text-xs sm:text-sm">
-                        {isUnlocked ? (
-                          <>
-                            Klik <strong>+ Tambah Baris</strong> untuk mengetik langsung di tabel atau{" "}
-                            <strong>Import Excel (.xlsx)</strong>.
-                          </>
-                        ) : (
-                          <>
-                            Klik <strong>Enable Editing</strong> di kanan atas untuk mulai mengisi data langsung di tabel atau import Excel.
-                          </>
-                        )}
-                      </div>
-                    )}
+                  <td colSpan={CEP_COLS.length + (isUnlocked ? 1 : 0)} className="p-10 text-center text-slate-400 font-semibold">
+                    Belum ada data
                   </td>
                 </tr>
               ) : (
@@ -856,9 +1124,11 @@ export default function UtilityBigDataCep() {
                   <tr
                     key={row.uid}
                     className={`align-middle transition ${
-                      row.dirty
-                        ? "bg-amber-50/40 dark:bg-amber-950/15"
-                        : "hover:bg-sky-50/40 dark:hover:bg-slate-800/40"
+                      row.isAuto
+                        ? "bg-white dark:bg-slate-900"
+                        : row.dirty
+                          ? "bg-amber-50/40 dark:bg-amber-950/15"
+                          : "hover:bg-sky-50/40 dark:hover:bg-slate-800/40"
                     }`}
                   >
                     {CEP_COLS.map((col, cIdx) => {
@@ -874,18 +1144,23 @@ export default function UtilityBigDataCep() {
                       const isInFill =
                         isUnlocked &&
                         fillPreviewRange !== null &&
-                        fillPreviewRange.c === cIdx &&
+                        cIdx >= fillPreviewRange.c1 &&
+                        cIdx <= fillPreviewRange.c2 &&
                         rIdx >= fillPreviewRange.r1 &&
                         rIdx <= fillPreviewRange.r2 &&
-                        fillSource?.r !== rIdx;
+                        !(
+                          fillSourceRange &&
+                          rIdx >= fillSourceRange.r1 &&
+                          rIdx <= fillSourceRange.r2 &&
+                          cIdx >= fillSourceRange.c1 &&
+                          cIdx <= fillSourceRange.c2
+                        );
                       const showHandle =
                         isUnlocked &&
                         !isEditing &&
                         selectionRange !== null &&
-                        selectionRange.r1 === selectionRange.r2 &&
-                        selectionRange.c1 === selectionRange.c2 &&
-                        selectionRange.r1 === rIdx &&
-                        selectionRange.c1 === cIdx;
+                        selectionRange.r2 === rIdx &&
+                        selectionRange.c2 === cIdx;
 
                       const displayVal = getCepCellStr(row, col.field);
                       const cellStyle =
@@ -897,41 +1172,51 @@ export default function UtilityBigDataCep() {
                               ? "text-center font-semibold text-emerald-700 dark:text-emerald-300 whitespace-pre-line leading-snug"
                               : "text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed";
 
+                      const rangeBorderCls = isInRange
+                        ? [
+                            rIdx === selectionRange!.r1 ? "!border-t-sky-600" : "",
+                            rIdx === selectionRange!.r2 ? "!border-b-sky-600" : "",
+                            cIdx === selectionRange!.c1 ? "!border-l-sky-600" : "",
+                            cIdx === selectionRange!.c2 ? "!border-r-sky-600" : ""
+                          ].join(" ")
+                        : "";
+
                       return (
                         <td
                           key={col.field}
                           onMouseDown={(e) => {
                             if (!isUnlocked || isEditing || e.button !== 0) return;
-                            if (editingCell) commitEditor(editingCell, draftVal);
+                            e.preventDefault();
+                            if (editingCell) {
+                              skipBlurRef.current = true;
+                              commitEditor(editingCell, draftVal);
+                            }
                             if (e.shiftKey && anchor) setFocusCell({ r: rIdx, c: cIdx });
                             else {
                               setAnchor({ r: rIdx, c: cIdx });
                               setFocusCell({ r: rIdx, c: cIdx });
                               setIsSelectingRange(true);
                             }
-                            gridRef.current?.focus({ preventScroll: true });
+                            focusProxy();
                           }}
                           onMouseEnter={() => {
                             if (!isUnlocked) return;
-                            if (fillSource) setFillTarget({ r: rIdx, c: cIdx });
+                            if (fillSourceRange) setFillTarget({ r: rIdx, c: cIdx });
                             else if (isSelectingRange) setFocusCell({ r: rIdx, c: cIdx });
                           }}
                           onDoubleClick={() => {
                             if (!isUnlocked) return;
-                            setAnchor({ r: rIdx, c: cIdx });
-                            setFocusCell({ r: rIdx, c: cIdx });
-                            setEditingCell({ r: rIdx, c: cIdx });
-                            setDraftVal(displayVal);
+                            startEditing({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative border-r border-slate-200 dark:border-slate-800 last:border-r-0 ${
-                            isEditing ? "p-1" : "px-3.5 py-3"
-                          } ${cellStyle} ${isUnlocked ? "cursor-cell" : ""} ${
+                          className={`relative border border-slate-300/85 dark:border-slate-700 ${
+                            isEditing ? "p-1" : "px-3 py-2.5"
+                          } ${cellStyle} ${isUnlocked ? "cursor-cell" : ""} ${rangeBorderCls} ${
                             isInFill
                               ? "!bg-sky-200/70 dark:!bg-sky-800/50 outline-dashed outline-1 outline-sky-600 -outline-offset-1"
                               : isAnchor
-                                ? "!bg-sky-100/75 dark:!bg-sky-900/40 ring-2 ring-inset ring-sky-600"
+                                ? "!bg-sky-100/80 dark:!bg-sky-900/40 ring-2 ring-inset ring-sky-600"
                                 : isInRange
-                                  ? "!bg-sky-100/50 dark:!bg-sky-900/25"
+                                  ? "!bg-sky-100/55 dark:!bg-sky-900/25"
                                   : ""
                           }`}
                         >
@@ -941,27 +1226,47 @@ export default function UtilityBigDataCep() {
                                 ref={(el) => {
                                   editorRef.current = el;
                                 }}
-                                rows={Math.max(3, displayVal.split("\n").length + 1)}
+                                rows={Math.max(2, displayVal.split("\n").length + 1)}
                                 value={draftVal}
                                 onChange={(e) => setDraftVal(e.target.value)}
-                                onBlur={() => commitEditor({ r: rIdx, c: cIdx }, draftVal)}
+                                onPaste={(e) => {
+                                  const matrix = extractClipboardMatrix(e.clipboardData);
+                                  if (matrix.length > 1 || (matrix[0]?.length ?? 0) > 1) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    skipBlurRef.current = true;
+                                    setEditingCell(null);
+                                    applyPastedMatrix(matrix, { r: rIdx, c: cIdx });
+                                    focusProxy();
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (skipBlurRef.current) {
+                                    skipBlurRef.current = false;
+                                    return;
+                                  }
+                                  commitEditor({ r: rIdx, c: cIdx }, draftVal);
+                                }}
                                 onKeyDown={(e) => {
                                   e.stopPropagation();
                                   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                                     e.preventDefault();
+                                    skipBlurRef.current = true;
                                     commitEditor({ r: rIdx, c: cIdx }, draftVal);
-                                    gridRef.current?.focus({ preventScroll: true });
+                                    focusProxy();
                                   } else if (e.key === "Tab") {
                                     e.preventDefault();
+                                    skipBlurRef.current = true;
                                     commitEditor({ r: rIdx, c: cIdx }, draftVal);
                                     const nextC = Math.max(0, Math.min(CEP_COLS.length - 1, cIdx + (e.shiftKey ? -1 : 1)));
                                     setAnchor({ r: rIdx, c: nextC });
                                     setFocusCell({ r: rIdx, c: nextC });
-                                    gridRef.current?.focus({ preventScroll: true });
+                                    focusProxy();
                                   } else if (e.key === "Escape") {
                                     e.preventDefault();
+                                    skipBlurRef.current = true;
                                     setEditingCell(null);
-                                    gridRef.current?.focus({ preventScroll: true });
+                                    focusProxy();
                                   }
                                 }}
                                 className="w-full rounded-lg border-2 border-sky-600 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm font-normal text-left text-slate-900 dark:text-white focus:outline-none select-text"
@@ -974,17 +1279,47 @@ export default function UtilityBigDataCep() {
                                 type="text"
                                 value={draftVal}
                                 onChange={(e) => setDraftVal(e.target.value)}
-                                onBlur={() => commitEditor({ r: rIdx, c: cIdx }, draftVal)}
+                                onPaste={(e) => {
+                                  const matrix = extractClipboardMatrix(e.clipboardData);
+                                  if (matrix.length > 1 || (matrix[0]?.length ?? 0) > 1) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    skipBlurRef.current = true;
+                                    setEditingCell(null);
+                                    applyPastedMatrix(matrix, { r: rIdx, c: cIdx });
+                                    focusProxy();
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (skipBlurRef.current) {
+                                    skipBlurRef.current = false;
+                                    return;
+                                  }
+                                  commitEditor({ r: rIdx, c: cIdx }, draftVal);
+                                }}
                                 onKeyDown={(e) => {
                                   e.stopPropagation();
                                   if (e.key === "Enter") {
                                     e.preventDefault();
+                                    skipBlurRef.current = true;
                                     commitEditor({ r: rIdx, c: cIdx }, draftVal);
-                                    gridRef.current?.focus({ preventScroll: true });
+                                    const nextR = Math.max(0, Math.min(visibleRows.length - 1, rIdx + (e.shiftKey ? -1 : 1)));
+                                    setAnchor({ r: nextR, c: cIdx });
+                                    setFocusCell({ r: nextR, c: cIdx });
+                                    focusProxy();
+                                  } else if (e.key === "Tab") {
+                                    e.preventDefault();
+                                    skipBlurRef.current = true;
+                                    commitEditor({ r: rIdx, c: cIdx }, draftVal);
+                                    const nextC = Math.max(0, Math.min(CEP_COLS.length - 1, cIdx + (e.shiftKey ? -1 : 1)));
+                                    setAnchor({ r: rIdx, c: nextC });
+                                    setFocusCell({ r: rIdx, c: nextC });
+                                    focusProxy();
                                   } else if (e.key === "Escape") {
                                     e.preventDefault();
+                                    skipBlurRef.current = true;
                                     setEditingCell(null);
-                                    gridRef.current?.focus({ preventScroll: true });
+                                    focusProxy();
                                   }
                                 }}
                                 className="w-full rounded-lg border-2 border-sky-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-mono text-sm font-bold text-center text-slate-900 dark:text-white focus:outline-none select-text"
@@ -992,29 +1327,28 @@ export default function UtilityBigDataCep() {
                             )
                           ) : (
                             <>
-                              {cIdx === 0 && row.dirty && (
+                              {cIdx === 0 && !row.isAuto && row.dirty && (
                                 <span
                                   title="Belum disimpan"
                                   className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mr-1 align-middle"
                                 />
                               )}
-                              {displayVal || <span className="text-slate-400 font-normal">-</span>}
+                              {displayVal || <span className="text-slate-300 dark:text-slate-600 font-normal">&nbsp;</span>}
                             </>
                           )}
 
-                          {showHandle && (
+                          {showHandle && selectionRange && (
                             <span
-                              title="Tarik ke bawah/atas untuk copy-paste nilai, atau klik 2× untuk isi sampai akhir"
                               onMouseDown={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setFillSource({ r: rIdx, c: cIdx });
+                                setFillSourceRange(selectionRange);
                                 setFillTarget({ r: rIdx, c: cIdx });
                               }}
                               onDoubleClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                handleAutoFillDownToEnd({ r: rIdx, c: cIdx });
+                                handleAutoFillDownToEnd(selectionRange);
                               }}
                               className="absolute -right-[4px] -bottom-[4px] z-30 w-[9px] h-[9px] bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
                             />
@@ -1024,14 +1358,16 @@ export default function UtilityBigDataCep() {
                     })}
 
                     {isUnlocked && (
-                      <td className="px-2 py-2 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRow(row)}
-                          className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-bold transition cursor-pointer"
-                        >
-                          Hapus
-                        </button>
+                      <td className="border border-slate-300/85 dark:border-slate-700 px-2 py-2 text-center">
+                        {!row.isAuto && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRow(row)}
+                            className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-bold transition cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        )}
                       </td>
                     )}
                   </tr>
@@ -1048,10 +1384,6 @@ export default function UtilityBigDataCep() {
           onClose={() => setUnlockModalOpen(false)}
           onUnlocked={(actor) => {
             unlockEditing(actor);
-            setFeedback({
-              type: "success",
-              text: "Mode edit aktif. Klik 2× sel untuk edit, tarik kotak biru pojok kanan bawah sel untuk copy ke bawah, lalu klik Done / Konfirmasi saat selesai."
-            });
           }}
         />
       )}

@@ -18,23 +18,34 @@ import {
 import { useAuthStore } from "../../store/auth.store";
 import { useBigDataEditStore } from "../../store/bigDataEdit.store";
 import { isSeniorUnitHeadOrAdmin } from "../../utils/roles";
+import {
+  copyTextSafe,
+  detectBatchNumberLocale,
+  extractClipboardMatrix,
+  formatTsvMatrix,
+  isExternalEditableTarget,
+  parseExcelNumber,
+  parseMonthValue,
+  resolvePasteDimensions
+} from "../../utils/excelClipboard";
 
 type ColumnGroupKey = "all" | "pln" | "pv" | "gas" | "water" | "index_gj" | "cost_co2";
 
 const COLUMN_GROUP_TABS: Array<{ id: ColumnGroupKey; label: string }> = [
-  { id: "all", label: "Semua Kolom (Excel)" },
+  { id: "all", label: "Semua Kolom" },
   { id: "pln", label: "Electricity PLN" },
   { id: "pv", label: "Electricity PV" },
   { id: "gas", label: "Natural Gas" },
-  { id: "water", label: "Water (Deepwell)" },
+  { id: "water", label: "Water" },
   { id: "index_gj", label: "Index & GJ" },
-  { id: "cost_co2", label: "Cost & Ton CO₂e" }
+  { id: "cost_co2", label: "Cost & CO₂e" }
 ];
 
 interface GridRow {
   uid: string;
   origKey: string | null; // "YYYY-M" if loaded from DB, null if newly added
   dirty: boolean;
+  isAuto?: boolean; // virtual blank spreadsheet row (never saved until edited with data)
   year: number;
   monthIndex: number; // 1..12
   productionBottle: number | null;
@@ -111,6 +122,27 @@ type CellField =
   | "tarifSavingPv"
   | "estimatedSavingCostIdr";
 
+/** Editable fields that also have auto-formula cascades from sibling columns. */
+const AUTO_COMPUTED_EDITABLE_FIELDS = new Set<CellField>([
+  "plnKwh",
+  "costLwbp",
+  "costWbp",
+  "costPf",
+  "plnCostIdr",
+  "pvKwh",
+  "costPvPoi1",
+  "costPvPoi2",
+  "totalPvCostBeforeTax",
+  "pvCostIdr",
+  "gasCostUsd",
+  "gasCostIdr",
+  "waterM3",
+  "waterCostIdr",
+  "tonCo2",
+  "reduceTonCo2",
+  "estimatedSavingCostIdr"
+]);
+
 type ColDef = {
   id: string;
   label: string;
@@ -133,6 +165,13 @@ interface CellCoord {
   c: number;
 }
 
+interface CellRange {
+  r1: number;
+  r2: number;
+  c1: number;
+  c2: number;
+}
+
 function fInt(v: number | null | undefined, dashZero = false): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "-";
   const r = Math.round(v);
@@ -144,14 +183,6 @@ function fDec(v: number | null | undefined, d = 2, dashZero = false): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "-";
   if (dashZero && v === 0) return "-";
   return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-}
-
-function parseCellNumber(raw: string): number | null {
-  const s = raw.trim();
-  if (!s || s === "-") return null;
-  const cleaned = s.replace(/rp|idr|usd|\s/gi, "").replace(/,/g, "");
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
 }
 
 function monthlyRowToGridRow(m: BigDataMonthlyRow): GridRow {
@@ -183,11 +214,12 @@ function monthlyRowToGridRow(m: BigDataMonthlyRow): GridRow {
   };
 }
 
-function createBlankGridRow(year: number, monthIndex: number, seq: number): GridRow {
+function createAutoBlankRow(year: number, monthIndex: number): GridRow {
   return {
-    uid: `new_${year}_${monthIndex}_${seq}`,
+    uid: `auto_${year}_${monthIndex}`,
     origKey: null,
-    dirty: true,
+    dirty: false,
+    isAuto: true,
     year,
     monthIndex,
     productionBottle: null,
@@ -211,8 +243,54 @@ function createBlankGridRow(year: number, monthIndex: number, seq: number): Grid
   };
 }
 
+function rowHasAnyData(r: GridRow): boolean {
+  if (
+    r.productionBottle != null ||
+    r.plnKwh != null ||
+    r.pvKwh != null ||
+    r.gasMmbtuPgn != null ||
+    r.gasMmbtuCng != null ||
+    r.waterM3Dw1 != null ||
+    r.waterM3Dw2 != null ||
+    r.waterM3Dw3 != null ||
+    r.waterM3Dw4 != null ||
+    r.waterM3 != null ||
+    r.plnCostIdr != null ||
+    r.pvCostIdr != null ||
+    r.gasCostIdr != null ||
+    r.waterCostIdr != null ||
+    r.estimatedSavingCostIdr != null ||
+    r.tonCo2 != null ||
+    (r.notes != null && r.notes.trim() !== "")
+  ) {
+    return true;
+  }
+  for (const v of Object.values(r.extra)) {
+    if (v != null) return true;
+  }
+  return false;
+}
+
+function sortRows(rows: GridRow[]): GridRow[] {
+  return [...rows].sort((a, b) => (a.year !== b.year ? a.year - b.year : a.monthIndex - b.monthIndex));
+}
+
 function cloneGridRows(rows: GridRow[]): GridRow[] {
   return rows.map((r) => ({ ...r, extra: { ...r.extra } }));
+}
+
+function advanceYearMonth(year: number, month: number, used: Set<string>): { year: number; month: number } {
+  let y = year;
+  let m = month;
+  for (let guard = 0; guard < 1200; guard++) {
+    m++;
+    if (m > 12) {
+      m = 1;
+      y++;
+    }
+    if (!used.has(`${y}-${m}`)) return { year: y, month: m };
+  }
+  return { year: y, month: m };
 }
 
 function getFieldVal(row: GridRow, field: CellField): number | null {
@@ -243,7 +321,7 @@ function getFieldVal(row: GridRow, field: CellField): number | null {
  * Sets a single editable field on a GridRow and recalculates dependent Excel formulas automatically.
  */
 function applyFieldUpdate(row: GridRow, field: CellField, value: number | null): GridRow {
-  const next: GridRow = { ...row, extra: { ...row.extra }, dirty: true };
+  const next: GridRow = { ...row, extra: { ...row.extra }, dirty: true, isAuto: false };
   const ex = next.extra;
 
   switch (field) {
@@ -320,6 +398,8 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
       next.plnCostIdr = Math.round(
         (ex.costLwbp ?? 0) + (ex.costWbp ?? 0) + (ex.costPf ?? 0) + (ex.pajakPln ?? 0)
       );
+    } else if (field === "costLwbp" || field === "costWbp" || field === "costPf" || field === "pajakPln") {
+      next.plnCostIdr = null;
     }
   }
 
@@ -353,6 +433,8 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
   ) {
     if (ex.costPvPoi1 != null || ex.costPvPoi2 != null) {
       ex.totalPvCostBeforeTax = (ex.costPvPoi1 ?? 0) + (ex.costPvPoi2 ?? 0);
+    } else if (field === "costPvPoi1" || field === "costPvPoi2") {
+      ex.totalPvCostBeforeTax = null;
     }
   }
   if (
@@ -366,6 +448,8 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
   ) {
     if (ex.totalPvCostBeforeTax != null || ex.pvTaxIdr != null) {
       next.pvCostIdr = (ex.totalPvCostBeforeTax ?? 0) + (ex.pvTaxIdr ?? 0);
+    } else if (field === "totalPvCostBeforeTax" || field === "pvTaxIdr") {
+      next.pvCostIdr = null;
     }
   }
 
@@ -458,6 +542,8 @@ function applyFieldUpdate(row: GridRow, field: CellField, value: number | null):
   if (field === "pvPoi1Kwh" || field === "pvPoi2Kwh" || field === "pvKwh" || field === "tarifSavingPv") {
     if (next.pvKwh != null && ex.tarifSavingPv != null) {
       next.estimatedSavingCostIdr = Math.round(next.pvKwh * ex.tarifSavingPv);
+    } else if (next.pvKwh == null) {
+      next.estimatedSavingCostIdr = null;
     }
   }
 
@@ -646,6 +732,53 @@ function getRawCopyCell(row: GridRow, col: ColDef): string {
   return String(raw);
 }
 
+/**
+ * Merges cell updates across both persisted `gridRows` and virtual auto-blank rows (`isAuto: true`),
+ * pruning newly created rows if all of their values are cleared back to null.
+ */
+function applyOpsToRows(
+  prev: GridRow[],
+  opsByUid: Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>,
+  seqRef: React.MutableRefObject<number>
+): GridRow[] {
+  const updated: GridRow[] = [];
+  const handled = new Set<string>();
+
+  for (const row of prev) {
+    const entry = opsByUid.get(row.uid);
+    if (!entry) {
+      updated.push(row);
+      continue;
+    }
+    handled.add(row.uid);
+    const next = entry.ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), row);
+    if (next.origKey === null && !rowHasAnyData(next)) {
+      // Revert cleared brand-new row back to virtual auto-blank row
+      continue;
+    }
+    updated.push(next);
+  }
+
+  for (const [uid, entry] of opsByUid.entries()) {
+    if (handled.has(uid)) continue;
+    const materialized: GridRow = {
+      ...entry.template,
+      uid: `new_${entry.template.year}_${entry.template.monthIndex}_${seqRef.current++}`,
+      origKey: null,
+      dirty: true,
+      isAuto: false,
+      extra: { ...entry.template.extra }
+    };
+    const next = entry.ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), materialized);
+    const touchedIdentity = entry.ops.some((op) => op.field === "year" || op.field === "monthIndex");
+    if (rowHasAnyData(next) || touchedIdentity) {
+      updated.push(next);
+    }
+  }
+
+  return sortRows(updated);
+}
+
 export default function UtilityBigDataInput() {
   const role = useAuthStore((s) => s.user?.role ?? "user");
   const canAccess = isSeniorUnitHeadOrAdmin(role);
@@ -656,8 +789,9 @@ export default function UtilityBigDataInput() {
   const setMonthlyDraft = useBigDataEditStore((s) => s.setMonthlyDraft);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const clipboardProxyRef = useRef<HTMLTextAreaElement | null>(null);
   const editorInputRef = useRef<HTMLInputElement | null>(null);
+  const skipBlurRef = useRef<boolean>(false);
   const seqRef = useRef(1);
 
   const [dataset, setDataset] = useState<BigDataDataset>(EMPTY_BIG_DATA_DATASET);
@@ -672,25 +806,34 @@ export default function UtilityBigDataInput() {
   const [unlockModalOpen, setUnlockModalOpen] = useState<boolean>(false);
   const [filterYear, setFilterYear] = useState<string>("all");
   const [colGroup, setColGroup] = useState<ColumnGroupKey>("all");
-  const [addYearInput, setAddYearInput] = useState<number>(() => new Date().getFullYear());
   const [showLogs, setShowLogs] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  // Excel-like selection, range drag, fill-handle drag, inline editor state
+  // Excel-like selection, range drag, multi-cell fill-handle drag, inline editor state
   const [anchor, setAnchor] = useState<CellCoord | null>(null);
   const [focusCell, setFocusCell] = useState<CellCoord | null>(null);
   const [editingCell, setEditingCell] = useState<CellCoord | null>(null);
   const [draftInput, setDraftInput] = useState<string>("");
   const [isSelectingRange, setIsSelectingRange] = useState(false);
-  const [fillSource, setFillSource] = useState<CellCoord | null>(null);
+  const [fillSourceRange, setFillSourceRange] = useState<CellRange | null>(null);
   const [fillTarget, setFillTarget] = useState<CellCoord | null>(null);
+
+  const focusProxy = useCallback(() => {
+    const el = clipboardProxyRef.current;
+    if (el && document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+    }
+  }, []);
 
   const hydrateFromServer = useCallback(
     (serverData: BigDataDataset, preserveActiveDraft = false) => {
       setDataset(serverData);
       const savedDraft = preserveActiveDraft ? useBigDataEditStore.getState().monthlyDraft : null;
       if (preserveActiveDraft && useBigDataEditStore.getState().editingEnabled && savedDraft) {
-        setGridRows(savedDraft.rows as GridRow[]);
+        const cleaned = (savedDraft.rows as GridRow[]).filter(
+          (r) => !r.isAuto && (r.origKey !== null || rowHasAnyData(r))
+        );
+        setGridRows(cleaned);
         setDeletedKeys(savedDraft.deletedKeys);
       } else {
         const flat = Object.values(serverData.monthlyByYear)
@@ -717,10 +860,7 @@ export default function UtilityBigDataInput() {
       .catch((err: any) => {
         if (!active) return;
         hydrateFromServer(EMPTY_BIG_DATA_DATASET, true);
-        setFeedback({
-          type: "error",
-          text: err?.message || "Gagal memuat data dari database PostgreSQL."
-        });
+        setFeedback({ type: "error", text: err?.message || "Gagal memuat data." });
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -730,10 +870,12 @@ export default function UtilityBigDataInput() {
     };
   }, [canAccess, hydrateFromServer]);
 
-  const dirtyCount = useMemo(
-    () => gridRows.filter((r) => r.dirty).length + deletedKeys.length,
-    [gridRows, deletedKeys]
+  const dirtyRowsOnly = useMemo(
+    () => gridRows.filter((r) => !r.isAuto && r.dirty && (r.origKey !== null || rowHasAnyData(r))),
+    [gridRows]
   );
+
+  const dirtyCount = dirtyRowsOnly.length + deletedKeys.length;
 
   // Keep unsaved inline edits alive when switching between /big-data* tabs while unlocked
   useEffect(() => {
@@ -762,7 +904,7 @@ export default function UtilityBigDataInput() {
       setEditingCell(null);
       setAnchor(null);
       setFocusCell(null);
-      setFillSource(null);
+      setFillSourceRange(null);
       setFillTarget(null);
     }
   }, [editingEnabled]);
@@ -773,11 +915,23 @@ export default function UtilityBigDataInput() {
     }
   }, [editingCell]);
 
+  // Auto-dismiss brief success feedback
+  useEffect(() => {
+    if (!feedback || feedback.type !== "success") return;
+    const t = window.setTimeout(() => setFeedback(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [feedback]);
+
+  const currentYear = useMemo(() => new Date().getFullYear(), []);
+
   const availableYears = useMemo(() => {
     const s = new Set<number>(dataset.yearly.map((y) => y.year));
     for (const r of gridRows) s.add(r.year);
+    if (editingEnabled) {
+      for (let y = 2017; y <= currentYear + 1; y++) s.add(y);
+    }
     return Array.from(s).sort((a, b) => a - b);
-  }, [dataset.yearly, gridRows]);
+  }, [dataset.yearly, gridRows, editingEnabled, currentYear]);
 
   const visibleColumns = useMemo<ColDef[]>(() => {
     return ALL_COLUMNS.filter((col) => {
@@ -807,14 +961,68 @@ export default function UtilityBigDataInput() {
     return spans;
   }, [visibleColumns]);
 
-  const visibleRows = useMemo(() => {
-    if (filterYear === "all") return gridRows;
+  // Automatic Excel-like rows: when editing is enabled, virtual blank rows appear automatically
+  // with zero manual "+ Tambah Baris" needed (untouched virtual rows stay dirty=false & unsaved).
+  const visibleRows = useMemo<GridRow[]>(() => {
+    if (!editingEnabled) {
+      if (filterYear === "all") return gridRows;
+      const yr = Number(filterYear);
+      return gridRows.filter((r) => r.year === yr);
+    }
+
+    if (filterYear !== "all") {
+      const yr = Number(filterYear);
+      const matching = gridRows.filter((r) => r.year === yr);
+      const byMonth = new Map<number, GridRow[]>();
+      for (const r of matching) {
+        const list = byMonth.get(r.monthIndex) ?? [];
+        list.push(r);
+        byMonth.set(r.monthIndex, list);
+      }
+      const result: GridRow[] = [];
+      for (let m = 1; m <= 12; m++) {
+        const existing = byMonth.get(m);
+        if (existing && existing.length > 0) {
+          result.push(...existing);
+        } else {
+          result.push(createAutoBlankRow(yr, m));
+        }
+      }
+      return result;
+    }
+
+    // "Semua" in edit mode: real rows + automatic trailing blank rows
+    if (gridRows.length === 0) {
+      return Array.from({ length: 12 }, (_, idx) => createAutoBlankRow(currentYear, idx + 1));
+    }
+
+    const used = new Set(gridRows.map((r) => `${r.year}-${r.monthIndex}`));
+    const result = [...gridRows];
+    const last = gridRows[gridRows.length - 1];
+    let curY = last.year;
+    let curM = last.monthIndex;
+
+    // Complete remaining months of the last year, and always keep at least 4 spare blank rows at bottom
+    const remainingInYear = Math.max(0, 12 - curM);
+    const spareCount = Math.max(4, remainingInYear);
+    for (let i = 0; i < spareCount; i++) {
+      const next = advanceYearMonth(curY, curM, used);
+      curY = next.year;
+      curM = next.month;
+      used.add(`${curY}-${curM}`);
+      result.push(createAutoBlankRow(curY, curM));
+    }
+    return result;
+  }, [gridRows, filterYear, editingEnabled, currentYear]);
+
+  const realRowCount = useMemo(() => {
+    if (filterYear === "all") return gridRows.length;
     const yr = Number(filterYear);
-    return gridRows.filter((r) => r.year === yr);
+    return gridRows.filter((r) => r.year === yr).length;
   }, [gridRows, filterYear]);
 
   // Normalized selected range bounds in visibleRows / visibleColumns coordinate space
-  const selectionRange = useMemo(() => {
+  const selectionRange = useMemo<CellRange | null>(() => {
     if (!anchor) return null;
     const end = focusCell ?? anchor;
     return {
@@ -825,29 +1033,39 @@ export default function UtilityBigDataInput() {
     };
   }, [anchor, focusCell]);
 
-  // Fill-handle preview bounds (snaps to vertical OR horizontal drag axis like Excel)
+  // Fill-handle preview bounds (supports both single-cell & multi-cell vertical/horizontal drag)
   const fillPreviewRange = useMemo(() => {
-    if (!fillSource || !fillTarget) return null;
-    const dr = Math.abs(fillTarget.r - fillSource.r);
-    const dc = Math.abs(fillTarget.c - fillSource.c);
-    if (dr === 0 && dc === 0) return null;
-    if (dr >= dc) {
+    if (!fillSourceRange || !fillTarget) return null;
+    const vDist =
+      fillTarget.r > fillSourceRange.r2
+        ? fillTarget.r - fillSourceRange.r2
+        : fillTarget.r < fillSourceRange.r1
+          ? fillSourceRange.r1 - fillTarget.r
+          : 0;
+    const hDist =
+      fillTarget.c > fillSourceRange.c2
+        ? fillTarget.c - fillSourceRange.c2
+        : fillTarget.c < fillSourceRange.c1
+          ? fillSourceRange.c1 - fillTarget.c
+          : 0;
+    if (vDist === 0 && hDist === 0) return null;
+    if (vDist >= hDist) {
       return {
         axis: "vertical" as const,
-        r1: Math.min(fillSource.r, fillTarget.r),
-        r2: Math.max(fillSource.r, fillTarget.r),
-        c1: fillSource.c,
-        c2: fillSource.c
+        r1: Math.min(fillSourceRange.r1, fillTarget.r),
+        r2: Math.max(fillSourceRange.r2, fillTarget.r),
+        c1: fillSourceRange.c1,
+        c2: fillSourceRange.c2
       };
     }
     return {
       axis: "horizontal" as const,
-      r1: fillSource.r,
-      r2: fillSource.r,
-      c1: Math.min(fillSource.c, fillTarget.c),
-      c2: Math.max(fillSource.c, fillTarget.c)
+      r1: fillSourceRange.r1,
+      r2: fillSourceRange.r2,
+      c1: Math.min(fillSourceRange.c1, fillTarget.c),
+      c2: Math.max(fillSourceRange.c2, fillTarget.c)
     };
-  }, [fillSource, fillTarget]);
+  }, [fillSourceRange, fillTarget]);
 
   const pushUndo = useCallback((snapshot: GridRow[]) => {
     setUndoStack((prev) => [...prev.slice(-39), cloneGridRows(snapshot)]);
@@ -869,7 +1087,10 @@ export default function UtilityBigDataInput() {
       setEditingCell(null);
       if (!vRow || !col || !col.editable || !col.field) return;
 
-      const parsed = parseCellNumber(rawText);
+      const parsed =
+        col.field === "monthIndex"
+          ? parseMonthValue(rawText)
+          : parseExcelNumber(rawText, { isInteger: col.isInteger, decimals: col.decimals });
       const currentVal = getFieldVal(vRow, col.field);
       if (parsed === currentVal) return;
 
@@ -877,85 +1098,361 @@ export default function UtilityBigDataInput() {
       if (col.field === "monthIndex" && (parsed === null || parsed < 1 || parsed > 12)) return;
 
       pushUndo(gridRows);
-      const targetUid = vRow.uid;
-      const field = col.field;
-      setGridRows((prev) =>
-        prev.map((row) => (row.uid === targetUid ? applyFieldUpdate(row, field, parsed) : row))
-      );
+      const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+      opsByUid.set(vRow.uid, { template: vRow, ops: [{ field: col.field, val: parsed }] });
+      setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
     },
     [visibleRows, visibleColumns, gridRows, pushUndo]
   );
 
-  // Finalize drag selection or drag fill-handle on mouseup anywhere in window
-  useEffect(() => {
-    if (!isSelectingRange && !fillSource) return;
-    const onMouseUp = () => {
-      if (fillSource && fillPreviewRange) {
-        const srcRow = visibleRows[fillSource.r];
-        const srcCol = visibleColumns[fillSource.c];
-        if (srcRow && srcCol?.editable && srcCol.field) {
-          const srcVal = getFieldVal(srcRow, srcCol.field);
-          const updatesByUid = new Map<string, Array<{ field: CellField; val: number | null }>>();
+  // Build TSV text for currently selected range
+  const buildSelectedTsv = useCallback((): string | null => {
+    if (!selectionRange) return null;
+    const matrix: string[][] = [];
+    for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
+      const row = visibleRows[r];
+      if (!row) continue;
+      const cells: string[] = [];
+      for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
+        const col = visibleColumns[c];
+        cells.push(col ? getRawCopyCell(row, col) : "");
+      }
+      matrix.push(cells);
+    }
+    return matrix.length > 0 ? formatTsvMatrix(matrix) : null;
+  }, [selectionRange, visibleRows, visibleColumns]);
 
-          for (let r = fillPreviewRange.r1; r <= fillPreviewRange.r2; r++) {
-            const targetRow = visibleRows[r];
-            if (!targetRow) continue;
-            for (let c = fillPreviewRange.c1; c <= fillPreviewRange.c2; c++) {
-              if (r === fillSource.r && c === fillSource.c) continue;
-              const targetCol = visibleColumns[c];
-              if (!targetCol?.editable || !targetCol.field) continue;
-              if (targetCol.field === "monthIndex" && fillPreviewRange.axis === "vertical") continue;
-              const list = updatesByUid.get(targetRow.uid) ?? [];
-              list.push({ field: targetCol.field, val: srcVal });
-              updatesByUid.set(targetRow.uid, list);
-            }
-          }
+  // Core Excel matrix paste handler — supports single-cell fill, tiling, multi-row×col blocks,
+  // auto row expansion, ID/EN locale numbers, month names, and accidental header row skip.
+  const applyPastedMatrix = useCallback(
+    (rawMatrix: string[][], overrideStart?: CellCoord) => {
+      if (!editingEnabled || rawMatrix.length === 0) return;
 
-          if (updatesByUid.size > 0) {
-            pushUndo(gridRows);
-            setGridRows((prev) =>
-              prev.map((row) => {
-                const ops = updatesByUid.get(row.uid);
-                if (!ops) return row;
-                return ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), row);
-              })
-            );
-            setAnchor({ r: fillPreviewRange.r1, c: fillPreviewRange.c1 });
-            setFocusCell({ r: fillPreviewRange.r2, c: fillPreviewRange.c2 });
+      const startR = overrideStart ? overrideStart.r : (selectionRange?.r1 ?? 0);
+      const startC = overrideStart ? overrideStart.c : (selectionRange?.c1 ?? 0);
+      const selRows = overrideStart || !selectionRange ? 1 : selectionRange.r2 - selectionRange.r1 + 1;
+      const selCols = overrideStart || !selectionRange ? 1 : selectionRange.c2 - selectionRange.c1 + 1;
+
+      // Normalize optional accidental header row (e.g. user copied "Year | No | Month | ...")
+      let matrix = rawMatrix;
+      const firstCol = visibleColumns[startC];
+      if (
+        matrix.length > 1 &&
+        firstCol &&
+        ((firstCol.id === "year" && matrix[0][0]?.trim().toLowerCase() === "year") ||
+          matrix[0][0]?.trim().toLowerCase() === firstCol.label.toLowerCase())
+      ) {
+        matrix = matrix.slice(1);
+      }
+
+      if (matrix.length === 0) return;
+      const srcRows = matrix.length;
+      const srcCols = Math.max(...matrix.map((r) => r.length), 1);
+
+      // Detect EN vs ID thousand/decimal formatting across the whole pasted block
+      const numericSamples: string[] = [];
+      for (const line of matrix) {
+        for (let dc = 0; dc < line.length; dc++) {
+          const col = visibleColumns[startC + dc];
+          if (col && col.id !== "year" && col.id !== "monthIndex" && col.id !== "monthLabel") {
+            numericSamples.push(line[dc] ?? "");
           }
         }
       }
+      const batchLocale = detectBatchNumberLocale(numericSamples);
+      const { targetRows, targetCols } = resolvePasteDimensions(srcRows, srcCols, selRows, selCols);
+
+      // Check whether pasted columns explicitly include Year (+ Month) for smart key upsert
+      let yearDc = -1;
+      let monthNoDc = -1;
+      let monthNameDc = -1;
+      for (let dc = 0; dc < targetCols; dc++) {
+        const col = visibleColumns[startC + dc];
+        if (!col) break;
+        if (col.id === "year") yearDc = dc;
+        if (col.id === "monthIndex") monthNoDc = dc;
+        if (col.id === "monthLabel") monthNameDc = dc;
+      }
+      const hasExplicitYear = yearDc >= 0 && srcRows > 0;
+      const isMultiCol = targetCols > 1;
+
+      const working = cloneGridRows(gridRows);
+      const byUid = new Map<string, GridRow>();
+      const byYm = new Map<string, GridRow>();
+      const usedYm = new Set<string>();
+      for (const r of working) {
+        byUid.set(r.uid, r);
+        const k = `${r.year}-${r.monthIndex}`;
+        byYm.set(k, r);
+        usedYm.add(k);
+      }
+
+      const lastVisible = visibleRows[visibleRows.length - 1];
+      let cursorY = lastVisible ? lastVisible.year : filterYear !== "all" ? Number(filterYear) : currentYear;
+      let cursorM = lastVisible ? lastVisible.monthIndex : 0;
+
+      let touchedAny = false;
+      let touchedOtherYear = false;
+      const activeFilterYr = filterYear !== "all" ? Number(filterYear) : null;
+      let lastExplicitYear: number | null = null;
+
+      for (let dr = 0; dr < targetRows; dr++) {
+        const srcRow = matrix[dr % srcRows] ?? [];
+        const getCellText = (dc: number) => srcRow[dc % srcCols] ?? "";
+
+        let explicitYear: number | null = null;
+        let explicitMonth: number | null = null;
+        if (hasExplicitYear) {
+          const rawY = getCellText(yearDc).trim();
+          const parsedY = parseExcelNumber(rawY, { isInteger: true });
+          if (parsedY !== null && parsedY >= 2000 && parsedY <= 2100) {
+            explicitYear = Math.round(parsedY);
+            lastExplicitYear = explicitYear;
+          } else if (!rawY && lastExplicitYear !== null) {
+            explicitYear = lastExplicitYear;
+          }
+          if (monthNoDc >= 0) explicitMonth = parseMonthValue(getCellText(monthNoDc));
+          if (explicitMonth === null && monthNameDc >= 0) explicitMonth = parseMonthValue(getCellText(monthNameDc));
+        }
+
+        let targetRow: GridRow | undefined;
+
+        if (explicitYear !== null && explicitMonth !== null) {
+          const key = `${explicitYear}-${explicitMonth}`;
+          targetRow = byYm.get(key);
+          if (!targetRow) {
+            targetRow = {
+              ...createAutoBlankRow(explicitYear, explicitMonth),
+              uid: `new_${explicitYear}_${explicitMonth}_${seqRef.current++}`,
+              dirty: true,
+              isAuto: false
+            };
+            working.push(targetRow);
+            byUid.set(targetRow.uid, targetRow);
+            byYm.set(key, targetRow);
+            usedYm.add(key);
+          }
+        } else {
+          const vRow = visibleRows[startR + dr];
+          if (vRow) {
+            targetRow = byUid.get(vRow.uid) ?? byYm.get(`${vRow.year}-${vRow.monthIndex}`);
+            if (!targetRow) {
+              targetRow = {
+                ...vRow,
+                uid: `new_${vRow.year}_${vRow.monthIndex}_${seqRef.current++}`,
+                origKey: null,
+                dirty: true,
+                isAuto: false,
+                extra: { ...vRow.extra }
+              };
+              working.push(targetRow);
+              byUid.set(targetRow.uid, targetRow);
+              byYm.set(`${targetRow.year}-${targetRow.monthIndex}`, targetRow);
+              usedYm.add(`${targetRow.year}-${targetRow.monthIndex}`);
+            }
+          } else {
+            // Auto-expand new row beyond current table length!
+            const nextYm = advanceYearMonth(cursorY, cursorM, usedYm);
+            cursorY = explicitYear ?? nextYm.year;
+            cursorM = explicitMonth ?? nextYm.month;
+            const key = `${cursorY}-${cursorM}`;
+            targetRow = {
+              ...createAutoBlankRow(cursorY, cursorM),
+              uid: `new_${cursorY}_${cursorM}_${seqRef.current++}`,
+              dirty: true,
+              isAuto: false
+            };
+            working.push(targetRow);
+            byUid.set(targetRow.uid, targetRow);
+            byYm.set(key, targetRow);
+            usedYm.add(key);
+          }
+        }
+
+        const idxInWorking = working.indexOf(targetRow);
+        let updatedRow = targetRow;
+        let rowChanged = false;
+
+        for (let dc = 0; dc < targetCols; dc++) {
+          const col = visibleColumns[startC + dc];
+          if (!col) break;
+          const rawStr = getCellText(dc);
+
+          // Allow pasting month names into the Month column to set monthIndex
+          if (col.id === "monthLabel") {
+            const m = parseMonthValue(rawStr);
+            if (m !== null && m !== updatedRow.monthIndex) {
+              updatedRow = applyFieldUpdate(updatedRow, "monthIndex", m);
+              rowChanged = true;
+            }
+            continue;
+          }
+
+          if (!col.editable || !col.field) continue;
+
+          if (col.field === "monthIndex") {
+            const m = parseMonthValue(rawStr);
+            if (m !== null) {
+              updatedRow = applyFieldUpdate(updatedRow, "monthIndex", m);
+              rowChanged = true;
+            }
+            continue;
+          }
+
+          if (col.field === "year") {
+            const y = parseExcelNumber(rawStr, { isInteger: true });
+            if (y !== null && y >= 2000 && y <= 2100) {
+              updatedRow = applyFieldUpdate(updatedRow, "year", Math.round(y));
+              rowChanged = true;
+            }
+            continue;
+          }
+
+          const val = parseExcelNumber(rawStr, {
+            locale: batchLocale,
+            isInteger: col.isInteger,
+            decimals: col.decimals
+          });
+
+          // When pasting a wide multi-column row, don't overwrite a freshly auto-calculated
+          // total/cost column with null if the clipboard cell was blank.
+          if (isMultiCol && val === null && AUTO_COMPUTED_EDITABLE_FIELDS.has(col.field) && getFieldVal(updatedRow, col.field) !== null) {
+            continue;
+          }
+
+          updatedRow = applyFieldUpdate(updatedRow, col.field, val);
+          rowChanged = true;
+        }
+
+        if (rowChanged && idxInWorking >= 0) {
+          working[idxInWorking] = updatedRow;
+          byUid.set(updatedRow.uid, updatedRow);
+          byYm.set(`${updatedRow.year}-${updatedRow.monthIndex}`, updatedRow);
+          touchedAny = true;
+          if (activeFilterYr !== null && updatedRow.year !== activeFilterYr) {
+            touchedOtherYear = true;
+          }
+        }
+      }
+
+      if (!touchedAny) return;
+
+      pushUndo(gridRows);
+      const cleaned = sortRows(working.filter((r) => r.origKey !== null || rowHasAnyData(r)));
+      setGridRows(cleaned);
+      if (touchedOtherYear) {
+        setFilterYear("all");
+      }
+      setAnchor({ r: startR, c: startC });
+      setFocusCell({
+        r: startR + targetRows - 1,
+        c: Math.min(visibleColumns.length - 1, startC + targetCols - 1)
+      });
+    },
+    [editingEnabled, selectionRange, visibleColumns, visibleRows, gridRows, filterYear, currentYear, pushUndo]
+  );
+
+  // Finalize drag selection or multi-cell drag fill-handle on mouseup anywhere in window
+  useEffect(() => {
+    if (!isSelectingRange && !fillSourceRange) return;
+    const onMouseUp = () => {
+      if (fillSourceRange && fillPreviewRange) {
+        const srcHeight = fillSourceRange.r2 - fillSourceRange.r1 + 1;
+        const srcWidth = fillSourceRange.c2 - fillSourceRange.c1 + 1;
+        const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+
+        for (let r = fillPreviewRange.r1; r <= fillPreviewRange.r2; r++) {
+          const targetRow = visibleRows[r];
+          if (!targetRow) continue;
+          for (let c = fillPreviewRange.c1; c <= fillPreviewRange.c2; c++) {
+            const insideSource =
+              r >= fillSourceRange.r1 &&
+              r <= fillSourceRange.r2 &&
+              c >= fillSourceRange.c1 &&
+              c <= fillSourceRange.c2;
+            if (insideSource) continue;
+
+            const targetCol = visibleColumns[c];
+            if (!targetCol?.editable || !targetCol.field) continue;
+            if (targetCol.field === "monthIndex" && fillPreviewRange.axis === "vertical") continue;
+
+            const sr =
+              fillPreviewRange.axis === "vertical"
+                ? fillSourceRange.r1 + (((r - fillSourceRange.r1) % srcHeight) + srcHeight) % srcHeight
+                : r;
+            const sc =
+              fillPreviewRange.axis === "horizontal"
+                ? fillSourceRange.c1 + (((c - fillSourceRange.c1) % srcWidth) + srcWidth) % srcWidth
+                : c;
+            const srcRow = visibleRows[sr];
+            const srcCol = visibleColumns[sc];
+            if (!srcRow || !srcCol?.field) continue;
+
+            const srcVal = getFieldVal(srcRow, srcCol.field);
+            const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [] };
+            entry.ops.push({ field: targetCol.field, val: srcVal });
+            opsByUid.set(targetRow.uid, entry);
+          }
+        }
+
+        if (opsByUid.size > 0) {
+          pushUndo(gridRows);
+          setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
+          setAnchor({ r: fillPreviewRange.r1, c: fillPreviewRange.c1 });
+          setFocusCell({ r: fillPreviewRange.r2, c: fillPreviewRange.c2 });
+        }
+      }
       setIsSelectingRange(false);
-      setFillSource(null);
+      setFillSourceRange(null);
       setFillTarget(null);
+      focusProxy();
     };
     window.addEventListener("mouseup", onMouseUp);
     return () => window.removeEventListener("mouseup", onMouseUp);
-  }, [isSelectingRange, fillSource, fillPreviewRange, visibleRows, visibleColumns, gridRows, pushUndo]);
+  }, [isSelectingRange, fillSourceRange, fillPreviewRange, visibleRows, visibleColumns, gridRows, pushUndo, focusProxy]);
 
   const handleAutoFillDownToEnd = useCallback(
-    (coord: CellCoord) => {
-      const srcRow = visibleRows[coord.r];
-      const srcCol = visibleColumns[coord.c];
-      if (!srcRow || !srcCol?.editable || !srcCol.field) return;
-      if (srcCol.field === "monthIndex") return;
-      if (coord.r >= visibleRows.length - 1) return;
-
-      const srcVal = getFieldVal(srcRow, srcCol.field);
-      const targetUids = new Set<string>();
-      for (let r = coord.r + 1; r < visibleRows.length; r++) {
-        targetUids.add(visibleRows[r].uid);
+    (range: CellRange) => {
+      // Fill to end of current year (12 rows) when filtered, or to last filled row in "Semua" mode
+      let endRowIdx = visibleRows.length - 1;
+      if (filterYear === "all") {
+        let lastReal = -1;
+        for (let i = visibleRows.length - 1; i >= 0; i--) {
+          if (!visibleRows[i].isAuto) {
+            lastReal = i;
+            break;
+          }
+        }
+        if (lastReal > range.r2) endRowIdx = lastReal;
       }
-      if (targetUids.size === 0) return;
-      pushUndo(gridRows);
-      const field = srcCol.field;
-      setGridRows((prev) =>
-        prev.map((row) => (targetUids.has(row.uid) ? applyFieldUpdate(row, field, srcVal) : row))
-      );
-      setAnchor(coord);
-      setFocusCell({ r: visibleRows.length - 1, c: coord.c });
+      if (range.r2 >= endRowIdx) return;
+
+      const srcHeight = range.r2 - range.r1 + 1;
+      const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+
+      for (let r = range.r2 + 1; r <= endRowIdx; r++) {
+        const targetRow = visibleRows[r];
+        if (!targetRow) continue;
+        const sr = range.r1 + ((r - range.r1) % srcHeight);
+        const srcRow = visibleRows[sr];
+        if (!srcRow) continue;
+        for (let c = range.c1; c <= range.c2; c++) {
+          const col = visibleColumns[c];
+          if (!col?.editable || !col.field || col.field === "monthIndex") continue;
+          const entry = opsByUid.get(targetRow.uid) ?? { template: targetRow, ops: [] };
+          entry.ops.push({ field: col.field, val: getFieldVal(srcRow, col.field) });
+          opsByUid.set(targetRow.uid, entry);
+        }
+      }
+
+      if (opsByUid.size > 0) {
+        pushUndo(gridRows);
+        setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
+        setAnchor({ r: range.r1, c: range.c1 });
+        setFocusCell({ r: endRowIdx, c: range.c2 });
+      }
     },
-    [visibleRows, visibleColumns, gridRows, pushUndo]
+    [visibleRows, visibleColumns, filterYear, gridRows, pushUndo]
   );
 
   const startEditingCell = useCallback(
@@ -965,6 +1462,7 @@ export default function UtilityBigDataInput() {
       const col = visibleColumns[coord.c];
       if (!vRow || !col || !col.editable || !col.field) return;
       const current = getFieldVal(vRow, col.field);
+      skipBlurRef.current = false;
       setAnchor(coord);
       setFocusCell(coord);
       setEditingCell(coord);
@@ -973,49 +1471,64 @@ export default function UtilityBigDataInput() {
     [editingEnabled, visibleRows, visibleColumns]
   );
 
-  const handleGridKeyDown = useCallback(
-    async (e: React.KeyboardEvent<HTMLDivElement>) => {
-      if (!editingEnabled) return;
-      if (editingCell) return; // Inline <input> handles its own keys
+  // Global window keyboard + copy + paste listeners so Ctrl+C / Ctrl+V from Excel work reliably
+  // even after Alt+Tab switching back to the browser and on self-signed HTTPS ("Not secure").
+  useEffect(() => {
+    if (!editingEnabled || editingCell) return;
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (isExternalEditableTarget(e.target, clipboardProxyRef.current)) return;
+      const matrix = extractClipboardMatrix(e.clipboardData);
+      if (matrix.length === 0) return;
+      e.preventDefault();
+      applyPastedMatrix(matrix);
+    };
+
+    const onCopy = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (isExternalEditableTarget(e.target, clipboardProxyRef.current)) return;
+      const tsv = buildSelectedTsv();
+      if (tsv === null) return;
+      e.preventDefault();
+      if (e.clipboardData) {
+        e.clipboardData.setData("text/plain", tsv);
+      } else {
+        void copyTextSafe(tsv);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isExternalEditableTarget(e.target, clipboardProxyRef.current)) return;
       if (!anchor) return;
 
       const isCtrl = e.ctrlKey || e.metaKey;
+      const lowerKey = e.key.toLowerCase();
+
+      // Let native Ctrl+V & Ctrl+C fire paste/copy events naturally!
+      if (isCtrl && (lowerKey === "v" || lowerKey === "c")) return;
 
       // Undo: Ctrl+Z
-      if (isCtrl && e.key.toLowerCase() === "z") {
+      if (isCtrl && lowerKey === "z") {
         e.preventDefault();
         handleUndo();
         return;
       }
 
-      // Copy: Ctrl+C (TSV compatible with Excel)
-      if (isCtrl && e.key.toLowerCase() === "c" && selectionRange) {
+      // Select All visible cells: Ctrl+A
+      if (isCtrl && lowerKey === "a" && visibleRows.length > 0 && visibleColumns.length > 0) {
         e.preventDefault();
-        const lines: string[] = [];
-        for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-          const row = visibleRows[r];
-          if (!row) continue;
-          const cells: string[] = [];
-          for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-            const col = visibleColumns[c];
-            cells.push(col ? getRawCopyCell(row, col) : "");
-          }
-          lines.push(cells.join("\t"));
-        }
-        try {
-          await navigator.clipboard.writeText(lines.join("\n"));
-        } catch {
-          // Clipboard permission denied — ignore silently
-        }
+        setAnchor({ r: 0, c: 0 });
+        setFocusCell({ r: visibleRows.length - 1, c: visibleColumns.length - 1 });
         return;
       }
 
       // Fill Down: Ctrl+D
-      if (isCtrl && e.key.toLowerCase() === "d" && selectionRange && selectionRange.r2 > selectionRange.r1) {
+      if (isCtrl && lowerKey === "d" && selectionRange && selectionRange.r2 > selectionRange.r1) {
         e.preventDefault();
         const topRow = visibleRows[selectionRange.r1];
         if (!topRow) return;
-        const updatesByUid = new Map<string, Array<{ field: CellField; val: number | null }>>();
+        const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
         for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
           const col = visibleColumns[c];
           if (!col?.editable || !col.field || col.field === "monthIndex") continue;
@@ -1023,19 +1536,14 @@ export default function UtilityBigDataInput() {
           for (let r = selectionRange.r1 + 1; r <= selectionRange.r2; r++) {
             const target = visibleRows[r];
             if (!target) continue;
-            const list = updatesByUid.get(target.uid) ?? [];
-            list.push({ field: col.field, val });
-            updatesByUid.set(target.uid, list);
+            const entry = opsByUid.get(target.uid) ?? { template: target, ops: [] };
+            entry.ops.push({ field: col.field, val });
+            opsByUid.set(target.uid, entry);
           }
         }
-        if (updatesByUid.size > 0) {
+        if (opsByUid.size > 0) {
           pushUndo(gridRows);
-          setGridRows((prev) =>
-            prev.map((row) => {
-              const ops = updatesByUid.get(row.uid);
-              return ops ? ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), row) : row;
-            })
-          );
+          setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
         }
         return;
       }
@@ -1090,182 +1598,58 @@ export default function UtilityBigDataInput() {
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         if (!selectionRange) return;
-        const updatesByUid = new Map<string, CellField[]>();
+        const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
         for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
           const row = visibleRows[r];
-          if (!row) continue;
+          if (!row || row.isAuto) continue;
           for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
             const col = visibleColumns[c];
             if (!col?.editable || !col.field || col.field === "year" || col.field === "monthIndex") continue;
-            const list = updatesByUid.get(row.uid) ?? [];
-            list.push(col.field);
-            updatesByUid.set(row.uid, list);
+            const entry = opsByUid.get(row.uid) ?? { template: row, ops: [] };
+            entry.ops.push({ field: col.field, val: null });
+            opsByUid.set(row.uid, entry);
           }
         }
-        if (updatesByUid.size > 0) {
+        if (opsByUid.size > 0) {
           pushUndo(gridRows);
-          setGridRows((prev) =>
-            prev.map((row) => {
-              const fields = updatesByUid.get(row.uid);
-              return fields ? fields.reduce((acc, f) => applyFieldUpdate(acc, f, null), row) : row;
-            })
-          );
+          setGridRows((prev) => applyOpsToRows(prev, opsByUid, seqRef));
         }
         return;
       }
 
-      // Direct typing starts inline editing immediately (just like Excel!)
+      // Direct typing starts inline editing immediately (just like Excel)
       if (!isCtrl && !e.altKey && e.key.length === 1 && /[0-9.,-]/.test(e.key)) {
         e.preventDefault();
         startEditingCell(anchor, e.key);
       }
-    },
-    [
-      editingEnabled,
-      editingCell,
-      anchor,
-      focusCell,
-      selectionRange,
-      visibleRows,
-      visibleColumns,
-      gridRows,
-      pushUndo,
-      handleUndo,
-      startEditingCell
-    ]
-  );
+    };
 
-  // Paste handler (supports single-cell paste into range AND multi-row×col TSV from Microsoft Excel!)
-  const handleGridPaste = useCallback(
-    (e: React.ClipboardEvent<HTMLDivElement>) => {
-      if (!editingEnabled || editingCell || !anchor) return;
-      const text = e.clipboardData.getData("text/plain");
-      if (!text) return;
-      e.preventDefault();
-
-      const matrix = text
-        .replace(/\r\n/g, "\n")
-        .replace(/\r/g, "\n")
-        .replace(/\n$/, "")
-        .split("\n")
-        .map((line) => line.split("\t"));
-
-      if (matrix.length === 0) return;
-
-      const isSingleValue = matrix.length === 1 && matrix[0].length === 1;
-      const updatesByUid = new Map<string, Array<{ field: CellField; val: number | null }>>();
-
-      if (isSingleValue && selectionRange) {
-        const val = parseCellNumber(matrix[0][0]);
-        for (let r = selectionRange.r1; r <= selectionRange.r2; r++) {
-          const row = visibleRows[r];
-          if (!row) continue;
-          for (let c = selectionRange.c1; c <= selectionRange.c2; c++) {
-            const col = visibleColumns[c];
-            if (!col?.editable || !col.field) continue;
-            if ((col.field === "year" || col.field === "monthIndex") && val === null) continue;
-            const list = updatesByUid.get(row.uid) ?? [];
-            list.push({ field: col.field, val });
-            updatesByUid.set(row.uid, list);
-          }
-        }
-      } else {
-        for (let dr = 0; dr < matrix.length; dr++) {
-          const row = visibleRows[anchor.r + dr];
-          if (!row) break;
-          for (let dc = 0; dc < matrix[dr].length; dc++) {
-            const col = visibleColumns[anchor.c + dc];
-            if (!col?.editable || !col.field) continue;
-            const val = parseCellNumber(matrix[dr][dc]);
-            if ((col.field === "year" || col.field === "monthIndex") && val === null) continue;
-            const list = updatesByUid.get(row.uid) ?? [];
-            list.push({ field: col.field, val });
-            updatesByUid.set(row.uid, list);
-          }
-        }
-      }
-
-      if (updatesByUid.size > 0) {
-        pushUndo(gridRows);
-        setGridRows((prev) =>
-          prev.map((row) => {
-            const ops = updatesByUid.get(row.uid);
-            return ops ? ops.reduce((acc, op) => applyFieldUpdate(acc, op.field, op.val), row) : row;
-          })
-        );
-        if (!isSingleValue) {
-          setFocusCell({
-            r: Math.min(visibleRows.length - 1, anchor.r + matrix.length - 1),
-            c: Math.min(visibleColumns.length - 1, anchor.c + (matrix[0]?.length ?? 1) - 1)
-          });
-        }
-      }
-    },
-    [editingEnabled, editingCell, anchor, selectionRange, visibleRows, visibleColumns, gridRows, pushUndo]
-  );
-
-  const handleAddSingleRow = () => {
-    const existingSet = new Set(gridRows.map((r) => `${r.year}-${r.monthIndex}`));
-    let nextYear =
-      filterYear !== "all"
-        ? Number(filterYear)
-        : gridRows.length > 0
-          ? gridRows[gridRows.length - 1].year
-          : addYearInput;
-    let nextMonth =
-      gridRows.length > 0
-        ? (gridRows.filter((r) => r.year === nextYear).reduce((mx, r) => Math.max(mx, r.monthIndex), 0) % 12) + 1
-        : 1;
-
-    // Advance to first unused (year, month) slot
-    for (let guard = 0; guard < 120; guard++) {
-      if (!existingSet.has(`${nextYear}-${nextMonth}`)) break;
-      nextMonth++;
-      if (nextMonth > 12) {
-        nextMonth = 1;
-        nextYear++;
-      }
-    }
-
-    pushUndo(gridRows);
-    const created = createBlankGridRow(nextYear, nextMonth, seqRef.current++);
-    setGridRows((prev) =>
-      [...prev, created].sort((a, b) => (a.year !== b.year ? a.year - b.year : a.monthIndex - b.monthIndex))
-    );
-    if (filterYear !== "all" && Number(filterYear) !== nextYear) {
-      setFilterYear("all");
-    }
-  };
-
-  const handleAddFullYear = () => {
-    const yr = Math.round(Number(addYearInput));
-    if (!Number.isFinite(yr) || yr < 2000 || yr > 2100) {
-      setFeedback({ type: "error", text: "Tahun tidak valid (harus 2000–2100)." });
-      return;
-    }
-    const existingSet = new Set(gridRows.map((r) => `${r.year}-${r.monthIndex}`));
-    const toAdd: GridRow[] = [];
-    for (let m = 1; m <= 12; m++) {
-      if (!existingSet.has(`${yr}-${m}`)) {
-        toAdd.push(createBlankGridRow(yr, m, seqRef.current++));
-      }
-    }
-    if (toAdd.length === 0) {
-      setFeedback({ type: "error", text: `Semua 12 bulan untuk tahun ${yr} sudah ada di tabel.` });
-      return;
-    }
-    pushUndo(gridRows);
-    setGridRows((prev) =>
-      [...prev, ...toAdd].sort((a, b) => (a.year !== b.year ? a.year - b.year : a.monthIndex - b.monthIndex))
-    );
-    setFilterYear(String(yr));
-    setFeedback({
-      type: "success",
-      text: `Menambahkan ${toAdd.length} baris kosong untuk tahun ${yr}. Silakan isi langsung di sel (tarik pojok kanan bawah sel untuk copy ke bawah), lalu klik Done / Konfirmasi.`
-    });
-  };
+    window.addEventListener("paste", onPaste);
+    window.addEventListener("copy", onCopy);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("copy", onCopy);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    editingEnabled,
+    editingCell,
+    anchor,
+    focusCell,
+    selectionRange,
+    visibleRows,
+    visibleColumns,
+    gridRows,
+    pushUndo,
+    handleUndo,
+    startEditingCell,
+    applyPastedMatrix,
+    buildSelectedTsv
+  ]);
 
   const handleRemoveRow = (row: GridRow) => {
+    if (row.isAuto) return;
     pushUndo(gridRows);
     setGridRows((prev) => prev.filter((r) => r.uid !== row.uid));
     if (row.origKey) {
@@ -1286,29 +1670,35 @@ export default function UtilityBigDataInput() {
       const vRow = visibleRows[editingCell.r];
       const col = visibleColumns[editingCell.c];
       if (vRow && col?.editable && col.field) {
-        const parsed = parseCellNumber(draftInput);
+        const parsed =
+          col.field === "monthIndex"
+            ? parseMonthValue(draftInput)
+            : parseExcelNumber(draftInput, { isInteger: col.isInteger, decimals: col.decimals });
         if (
           !(col.field === "year" && (parsed === null || parsed < 2000 || parsed > 2100)) &&
           !(col.field === "monthIndex" && (parsed === null || parsed < 1 || parsed > 12)) &&
           parsed !== getFieldVal(vRow, col.field)
         ) {
-          workingRows = workingRows.map((r) =>
-            r.uid === vRow.uid ? applyFieldUpdate(r, col.field!, parsed) : r
-          );
+          const opsByUid = new Map<string, { template: GridRow; ops: Array<{ field: CellField; val: number | null }> }>();
+          opsByUid.set(vRow.uid, { template: vRow, ops: [{ field: col.field, val: parsed }] });
+          workingRows = applyOpsToRows(workingRows, opsByUid, seqRef);
           setGridRows(workingRows);
         }
       }
+      skipBlurRef.current = true;
       setEditingCell(null);
     }
 
+    const savableRows = workingRows.filter((r) => !r.isAuto && (r.origKey !== null || rowHasAnyData(r)));
+
     // Validate no duplicate (year, monthIndex)
     const seen = new Set<string>();
-    for (const r of workingRows) {
+    for (const r of savableRows) {
       const k = `${r.year}-${r.monthIndex}`;
       if (seen.has(k)) {
         setFeedback({
           type: "error",
-          text: `Terdapat baris duplikat untuk ${MONTH_NAMES_EN[r.monthIndex - 1]} ${r.year}. Perbaiki atau hapus salah satu sebelum menyimpan.`
+          text: `Duplikat: ${MONTH_NAMES_EN[r.monthIndex - 1]} ${r.year}.`
         });
         return;
       }
@@ -1317,22 +1707,21 @@ export default function UtilityBigDataInput() {
 
     // Detect renamed keys (origKey != current key) so old DB key gets removed cleanly
     const extraDeletes: Array<{ year: number; month: number }> = [];
-    for (const r of workingRows) {
+    for (const r of savableRows) {
       if (r.origKey && r.origKey !== `${r.year}-${r.monthIndex}`) {
         const [oy, om] = r.origKey.split("-").map(Number);
-        if (!workingRows.some((other) => other.year === oy && other.monthIndex === om)) {
+        if (!savableRows.some((other) => other.year === oy && other.monthIndex === om)) {
           extraDeletes.push({ year: oy, month: om });
         }
       }
     }
 
-    const dirtyRows = workingRows.filter((r) => r.dirty);
+    const dirtyRows = savableRows.filter((r) => r.dirty);
     const allDeletes = [...deletedKeys, ...extraDeletes];
 
     if (dirtyRows.length === 0 && allDeletes.length === 0) {
       if (lockAfterSave) {
         lockEditing();
-        setFeedback({ type: "success", text: "Mode edit dikunci kembali." });
       }
       return;
     }
@@ -1374,24 +1763,18 @@ export default function UtilityBigDataInput() {
         lockEditing();
       }
       const parts: string[] = [];
-      if (res.savedCount > 0) parts.push(`${res.savedCount} baris disimpan`);
-      if (res.deletedCount > 0) parts.push(`${res.deletedCount} baris dihapus`);
-      setFeedback({
-        type: "success",
-        text: `${parts.join(", ")} ke database. Dashboard 1 & Dashboard 2 otomatis terbarui.${lockAfterSave ? " Mode edit telah dikunci." : ""}`
-      });
+      if (res.savedCount > 0) parts.push(`${res.savedCount} disimpan`);
+      if (res.deletedCount > 0) parts.push(`${res.deletedCount} dihapus`);
+      setFeedback({ type: "success", text: `Tersimpan (${parts.join(", ")}).` });
     } catch (err: any) {
-      setFeedback({
-        type: "error",
-        text: err?.message || "Gagal menyimpan perubahan ke database PostgreSQL."
-      });
+      setFeedback({ type: "error", text: err?.message || "Gagal menyimpan." });
     } finally {
       setSaving(false);
     }
   };
 
   const handleCancelAndLock = () => {
-    if (dirtyCount > 0 && !window.confirm(`Buang ${dirtyCount} perubahan yang belum disimpan dan kunci mode edit?`)) {
+    if (dirtyCount > 0 && !window.confirm(`Buang ${dirtyCount} perubahan belum disimpan?`)) {
       return;
     }
     hydrateFromServer(dataset);
@@ -1407,10 +1790,7 @@ export default function UtilityBigDataInput() {
       setFeedback(null);
       const parsed = await parseBigDataExcelFile(file);
       if (parsed.importedMonths === 0 && parsed.parsedYearly.length === 0 && parsed.parsedCep.length === 0) {
-        setFeedback({
-          type: "error",
-          text: `Tidak ditemukan data pada "${file.name}". Pastikan terdapat sheet "INPUT DATA" dengan kolom Year, Month_No/Month, Production_Bottle, Electricity_*, Gas_*, dan Water_*.`
-        });
+        setFeedback({ type: "error", text: `Data tidak ditemukan pada "${file.name}".` });
         return;
       }
       const saved = await importBigDataToApi({
@@ -1421,16 +1801,9 @@ export default function UtilityBigDataInput() {
         cepItems: parsed.parsedCep
       });
       hydrateFromServer(saved.dataset);
-      const cepNote = saved.cepCount > 0 ? ` & ${saved.cepCount} baris Program CEP` : "";
-      setFeedback({
-        type: "success",
-        text: `Berhasil import "${file.name}" (sheet: ${parsed.sheetName}) — ${saved.monthlyCount} baris bulanan, ${saved.yearlyCount} tahun${cepNote} tersimpan ke database. Dashboard 1 & 2 otomatis terbarui.`
-      });
+      setFeedback({ type: "success", text: `Import selesai (${saved.monthlyCount} baris).` });
     } catch (err: any) {
-      setFeedback({
-        type: "error",
-        text: `Gagal import Excel ke database: ${err?.message || "Format tidak dikenali atau backend tidak terhubung"}`
-      });
+      setFeedback({ type: "error", text: err?.message || "Gagal import Excel." });
     } finally {
       setImporting(false);
     }
@@ -1441,10 +1814,7 @@ export default function UtilityBigDataInput() {
       setExporting(true);
       await downloadStyledBigDataExcelApi(filterYear !== "all" ? Number(filterYear) : undefined);
     } catch (err: any) {
-      setFeedback({
-        type: "error",
-        text: err?.message || "Gagal mengekspor file Excel."
-      });
+      setFeedback({ type: "error", text: err?.message || "Gagal export Excel." });
     } finally {
       setExporting(false);
     }
@@ -1454,31 +1824,26 @@ export default function UtilityBigDataInput() {
   if (!canAccess) {
     return (
       <div className="space-y-5">
-        <PageHeader
-          title="Big Data Konsumsi Utilitas"
-          description="Akses Terbatas — Halaman Input Data Big Data"
-        />
-        <div className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-8 shadow-sm max-w-xl mx-auto text-center space-y-4">
-          <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center text-rose-600 dark:text-rose-400">
-            <svg className="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+        <PageHeader title="Big Data Konsumsi Utilitas" />
+        <div className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-8 shadow-sm max-w-md mx-auto text-center space-y-4">
+          <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center text-rose-600 dark:text-rose-400">
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
             </svg>
           </div>
-          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
-            Akses Ditolak (Khusus Senior Unit Head &amp; Admin)
-          </h2>
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">Akses Terbatas</h2>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Halaman <strong>Input Data</strong> dan Import Excel Big Data hanya dapat diakses oleh akun dengan role <strong>Senior Unit Head</strong> atau <strong>Admin</strong>. Anda tetap dapat melihat Dashboard 1, Dashboard 2, dan Program CEP.
+            Khusus <strong>Senior Unit Head</strong> &amp; <strong>Admin</strong>.
           </p>
-          <div className="flex flex-wrap justify-center gap-2 pt-2">
-            <Link to="/big-data" className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold transition">
-              Buka Dashboard 1
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            <Link to="/big-data" className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold transition">
+              Dashboard 1
             </Link>
-            <Link to="/big-data/dashboard-2" className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-bold transition">
-              Buka Dashboard 2
+            <Link to="/big-data/dashboard-2" className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-bold transition">
+              Dashboard 2
             </Link>
-            <Link to="/big-data/program-cep" className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-bold transition">
-              Buka Program CEP
+            <Link to="/big-data/program-cep" className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-bold transition">
+              Program CEP
             </Link>
           </div>
         </div>
@@ -1486,22 +1851,49 @@ export default function UtilityBigDataInput() {
     );
   }
 
-  const activeCellInfo =
-    editingEnabled && anchor && visibleRows[anchor.r] && visibleColumns[anchor.c]
-      ? {
-          row: visibleRows[anchor.r],
-          col: visibleColumns[anchor.c]
-        }
-      : null;
+  const selectedCellCount = selectionRange
+    ? (selectionRange.r2 - selectionRange.r1 + 1) * (selectionRange.c2 - selectionRange.c1 + 1)
+    : 0;
 
   return (
-    <div className="space-y-5">
-      {/* Header + Lock / Action Controls */}
+    <div className="space-y-4">
+      {/* Off-screen focus proxy textarea so Chromium always enables native paste/copy events */}
+      <textarea
+        ref={clipboardProxyRef}
+        aria-hidden="true"
+        tabIndex={-1}
+        inputMode="none"
+        value=""
+        onChange={() => {}}
+        onPaste={(e) => {
+          if (!editingEnabled || editingCell) return;
+          const matrix = extractClipboardMatrix(e.clipboardData);
+          if (matrix.length === 0) return;
+          e.preventDefault();
+          applyPastedMatrix(matrix);
+        }}
+        onCopy={(e) => {
+          if (!editingEnabled || editingCell) return;
+          const tsv = buildSelectedTsv();
+          if (tsv === null) return;
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", tsv);
+        }}
+        style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          width: 1,
+          height: 1,
+          opacity: 0,
+          pointerEvents: "none",
+          zIndex: -1
+        }}
+      />
+
+      {/* Header + Action Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <PageHeader
-          title="Big Data Konsumsi Utilitas"
-          description="Input Data — Spreadsheet Langsung seperti Excel (Khusus Senior Unit Head & Admin)"
-        />
+        <PageHeader title="Big Data Konsumsi Utilitas" />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => void handleUploadExcel(e)} />
@@ -1525,7 +1917,7 @@ export default function UtilityBigDataInput() {
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[13px] font-bold shadow-sm disabled:opacity-50 transition cursor-pointer"
               >
-                <span>{importing ? "Mengimpor..." : "Import Excel (.xlsx)"}</span>
+                <span>{importing ? "Mengimpor..." : "Import Excel"}</span>
               </button>
 
               {dirtyCount > 0 && (
@@ -1579,34 +1971,34 @@ export default function UtilityBigDataInput() {
             onClick={() => setShowLogs((p) => !p)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-800 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13px] font-bold transition cursor-pointer"
           >
-            <span>{showLogs ? "Tutup Riwayat" : "Riwayat Import"}</span>
+            <span>{showLogs ? "Tutup Riwayat" : "Riwayat"}</span>
           </button>
         </div>
       </div>
 
       {feedback && (
         <div
-          className={`rounded-2xl border px-4 py-3 text-sm font-semibold flex flex-wrap items-center justify-between gap-2 ${
+          className={`rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 ${
             feedback.type === "success"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
               : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
           }`}
         >
           <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="underline font-bold cursor-pointer">
-            Tutup
+          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup" className="font-extrabold cursor-pointer px-1">
+            ×
           </button>
         </div>
       )}
 
       {/* Uniform Nav Tabs + Year Filter + Column Group Strip */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-sm space-y-3">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-sm space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <BigDataSubNav active="input-data" canEditBigData={canAccess} />
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label htmlFor="inputdata-year-filter" className="text-xs sm:text-[13px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Tahun:
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="inputdata-year-filter" className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Tahun
             </label>
             <select
               id="inputdata-year-filter"
@@ -1617,14 +2009,17 @@ export default function UtilityBigDataInput() {
                 setFocusCell(null);
                 setEditingCell(null);
               }}
-              className="rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50/70 dark:bg-slate-800 px-3.5 py-2 font-mono text-sm font-extrabold text-slate-900 dark:text-white cursor-pointer"
+              className="rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50/70 dark:bg-slate-800 px-3.5 py-1.5 font-mono text-sm font-extrabold text-slate-900 dark:text-white cursor-pointer"
             >
-              <option value="all">Semua ({gridRows.length} bln)</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={String(yr)}>
-                  {yr} ({gridRows.filter((r) => r.year === yr).length} bln)
-                </option>
-              ))}
+              <option value="all">Semua{gridRows.length > 0 ? ` (${gridRows.length})` : ""}</option>
+              {availableYears.map((yr) => {
+                const count = gridRows.filter((r) => r.year === yr).length;
+                return (
+                  <option key={yr} value={String(yr)}>
+                    {yr}{count > 0 ? ` (${count})` : ""}
+                  </option>
+                );
+              })}
             </select>
           </div>
         </div>
@@ -1657,32 +2052,18 @@ export default function UtilityBigDataInput() {
           </div>
 
           {editingEnabled && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleAddSingleRow}
-                className="px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300 text-xs font-bold transition cursor-pointer"
-              >
-                + Tambah Baris
-              </button>
-              <div className="inline-flex items-center rounded-lg border border-emerald-300 dark:border-emerald-700 overflow-hidden">
-                <input
-                  type="number"
-                  min={2000}
-                  max={2100}
-                  value={addYearInput}
-                  onChange={(e) => setAddYearInput(Number(e.target.value))}
-                  aria-label="Tahun untuk tambah 12 bulan"
-                  className="w-[70px] px-2 py-1.5 font-mono text-xs font-extrabold text-center bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddFullYear}
-                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  + 12 Bulan
-                </button>
-              </div>
+            <div className="flex items-center gap-2">
+              {selectedCellCount > 1 && (
+                <span className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 px-2.5 py-1 rounded-lg">
+                  {selectedCellCount} sel
+                </span>
+              )}
+              {dirtyCount > 0 && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  {dirtyCount} diubah
+                </span>
+              )}
               {undoStack.length > 0 && (
                 <button
                   type="button"
@@ -1702,7 +2083,7 @@ export default function UtilityBigDataInput() {
       {showLogs && (
         <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-2.5">
           <h3 className="text-sm font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-            Riwayat Import Excel &amp; Perubahan Database (15 Terakhir)
+            Riwayat Perubahan
           </h3>
           <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full min-w-[600px] border-collapse text-left text-xs sm:text-sm">
@@ -1711,7 +2092,7 @@ export default function UtilityBigDataInput() {
                   <th className="p-2.5">Waktu</th>
                   <th className="p-2.5">Aksi</th>
                   <th className="p-2.5">File / Periode</th>
-                  <th className="p-2.5 text-right">Baris Bulanan</th>
+                  <th className="p-2.5 text-right">Baris</th>
                   <th className="p-2.5">User</th>
                 </tr>
               </thead>
@@ -1719,7 +2100,7 @@ export default function UtilityBigDataInput() {
                 {(dataset.importLogs ?? []).length === 0 ? (
                   <tr>
                     <td colSpan={5} className="p-4 text-center text-slate-400 font-semibold">
-                      Belum ada riwayat perubahan tercatat.
+                      Belum ada data
                     </td>
                   </tr>
                 ) : (
@@ -1740,67 +2121,28 @@ export default function UtilityBigDataInput() {
       )}
 
       {/* Main Excel-Style Interactive INPUT DATA Spreadsheet Table */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-3">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-              Tabel Master <span className="text-emerald-600 dark:text-emerald-400">INPUT DATA</span> ({visibleRows.length} baris bulanan)
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+              INPUT DATA
             </span>
-            {editingEnabled ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                Editing Aktif{dirtyCount > 0 ? ` • ${dirtyCount} belum disimpan` : ""}
+            {realRowCount > 0 && (
+              <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400">
+                ({realRowCount})
               </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                Terkunci (Read-Only)
+            )}
+            {editingEnabled && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                Editing
               </span>
             )}
           </div>
-
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {editingEnabled
-              ? "Tarik kotak biru pojok kanan bawah sel (atau klik 2×) untuk copy ke bawah • Ctrl+C / Ctrl+V dari Excel • Ctrl+D • Ctrl+Z"
-              : "Klik Enable Editing untuk mengubah / menambah data langsung di tabel"}
-          </div>
         </div>
 
-        {/* Excel-style Active Cell Formula/Status Strip when unlocked */}
-        {editingEnabled && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 px-3 py-1.5 text-xs">
-            <div className="flex items-center gap-2 font-mono">
-              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-sky-200 dark:border-sky-800 font-extrabold text-sky-800 dark:text-sky-300">
-                {activeCellInfo
-                  ? `${activeCellInfo.row.year} ${MONTH_NAMES_EN[activeCellInfo.row.monthIndex - 1]?.slice(0, 3)} • ${activeCellInfo.col.label}`
-                  : "Pilih sel"}
-              </span>
-              {activeCellInfo && (
-                <span className="text-slate-600 dark:text-slate-300">
-                  {activeCellInfo.col.editable ? (
-                    <>
-                      Nilai: <strong>{formatDisplayCell(activeCellInfo.row, activeCellInfo.col)}</strong>{" "}
-                      <span className="text-slate-400 font-sans">(ketik langsung / klik 2× untuk edit)</span>
-                    </>
-                  ) : (
-                    <span className="font-sans italic text-slate-500">
-                      Rumus otomatis: <strong>{formatDisplayCell(activeCellInfo.row, activeCellInfo.col)}</strong>
-                    </span>
-                  )}
-                </span>
-              )}
-            </div>
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              Enter ↓ • Tab → • Panah • Del hapus
-            </span>
-          </div>
-        )}
-
         <div
-          ref={gridContainerRef}
-          tabIndex={editingEnabled ? 0 : -1}
-          onKeyDown={(e) => void handleGridKeyDown(e)}
-          onPaste={handleGridPaste}
-          className={`overflow-x-auto scrollbar-thin rounded-xl border border-slate-300 dark:border-slate-700 max-h-[68vh] overflow-y-auto focus:outline-none ${
+          className={`overflow-x-auto scrollbar-thin rounded-xl border border-slate-300 dark:border-slate-700 max-h-[72vh] overflow-y-auto ${
             editingEnabled ? "select-none" : ""
           }`}
         >
@@ -1842,32 +2184,23 @@ export default function UtilityBigDataInput() {
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
+            <tbody className="text-slate-800 dark:text-slate-200">
               {loading ? (
                 <tr>
                   <td
                     colSpan={visibleColumns.length + (editingEnabled ? 1 : 0)}
-                    className="p-10 text-center font-sans text-sm font-semibold text-slate-500"
+                    className="p-10 text-center font-sans text-sm font-semibold text-slate-400"
                   >
-                    Memuat data bulanan dari database...
+                    Memuat...
                   </td>
                 </tr>
               ) : visibleRows.length === 0 ? (
                 <tr>
                   <td
                     colSpan={visibleColumns.length + (editingEnabled ? 1 : 0)}
-                    className="p-10 text-center font-sans text-sm font-semibold text-slate-500"
+                    className="p-10 text-center font-sans text-sm font-semibold text-slate-400"
                   >
-                    {editingEnabled ? (
-                      <span>
-                        Tabel masih kosong. Klik <strong>+ Tambah Baris</strong>, <strong>+ 12 Bulan</strong>, atau{" "}
-                        <strong>Import Excel (.xlsx)</strong> untuk mulai mengisi data.
-                      </span>
-                    ) : (
-                      <span>
-                        Belum ada data bulanan di database. Klik <strong>Enable Editing</strong> di kanan atas untuk mulai mengisi data langsung di tabel atau import Excel.
-                      </span>
-                    )}
+                    Belum ada data
                   </td>
                 </tr>
               ) : (
@@ -1875,9 +2208,11 @@ export default function UtilityBigDataInput() {
                   <tr
                     key={row.uid}
                     className={
-                      row.dirty
-                        ? "bg-amber-50/40 dark:bg-amber-950/15"
-                        : "hover:bg-sky-50/40 dark:hover:bg-slate-800/40"
+                      row.isAuto
+                        ? "bg-white dark:bg-slate-900 text-slate-400 dark:text-slate-500"
+                        : row.dirty
+                          ? "bg-amber-50/40 dark:bg-amber-950/15"
+                          : "hover:bg-sky-50/40 dark:hover:bg-slate-800/40"
                     }
                   >
                     {visibleColumns.map((col, cIdx) => {
@@ -1897,17 +2232,23 @@ export default function UtilityBigDataInput() {
                         rIdx <= fillPreviewRange.r2 &&
                         cIdx >= fillPreviewRange.c1 &&
                         cIdx <= fillPreviewRange.c2 &&
-                        !(fillSource?.r === rIdx && fillSource?.c === cIdx);
+                        !(
+                          fillSourceRange &&
+                          rIdx >= fillSourceRange.r1 &&
+                          rIdx <= fillSourceRange.r2 &&
+                          cIdx >= fillSourceRange.c1 &&
+                          cIdx <= fillSourceRange.c2
+                        );
 
                       const showFillHandle =
                         editingEnabled &&
                         !isEditing &&
-                        col.editable &&
                         selectionRange !== null &&
                         rIdx === selectionRange.r2 &&
                         cIdx === selectionRange.c2 &&
-                        selectionRange.r1 === selectionRange.r2 &&
-                        selectionRange.c1 === selectionRange.c2;
+                        visibleColumns
+                          .slice(selectionRange.c1, selectionRange.c2 + 1)
+                          .some((vc) => vc.editable);
 
                       const alignCls =
                         col.align === "center"
@@ -1916,14 +2257,24 @@ export default function UtilityBigDataInput() {
                             ? "text-left"
                             : "text-right";
 
+                      // Range outer border accents like Excel
+                      const rangeBorderCls = isInRange
+                        ? [
+                            rIdx === selectionRange!.r1 ? "!border-t-sky-600" : "",
+                            rIdx === selectionRange!.r2 ? "!border-b-sky-600" : "",
+                            cIdx === selectionRange!.c1 ? "!border-l-sky-600" : "",
+                            cIdx === selectionRange!.c2 ? "!border-r-sky-600" : ""
+                          ].join(" ")
+                        : "";
+
                       return (
                         <td
                           key={col.id}
                           onMouseDown={(e) => {
-                            if (!editingEnabled) return;
-                            if (isEditing) return;
-                            if (e.button !== 0) return;
+                            if (!editingEnabled || isEditing || e.button !== 0) return;
+                            e.preventDefault();
                             if (editingCell) {
+                              skipBlurRef.current = true;
                               commitInlineEditor(editingCell, draftInput);
                             }
                             if (e.shiftKey && anchor) {
@@ -1933,11 +2284,11 @@ export default function UtilityBigDataInput() {
                               setFocusCell({ r: rIdx, c: cIdx });
                               setIsSelectingRange(true);
                             }
-                            gridContainerRef.current?.focus({ preventScroll: true });
+                            focusProxy();
                           }}
                           onMouseEnter={() => {
                             if (!editingEnabled) return;
-                            if (fillSource) {
+                            if (fillSourceRange) {
                               setFillTarget({ r: rIdx, c: cIdx });
                             } else if (isSelectingRange) {
                               setFocusCell({ r: rIdx, c: cIdx });
@@ -1947,15 +2298,17 @@ export default function UtilityBigDataInput() {
                             if (!editingEnabled || !col.editable) return;
                             startEditingCell({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative border border-slate-200 dark:border-slate-800 ${col.stickyLeftClass ?? ""} ${col.minWidthClass ?? "min-w-[88px]"} ${alignCls} ${col.cellClass ?? ""} ${
-                            isEditing ? "p-0" : "px-2.5 py-2"
-                          } ${editingEnabled && col.editable ? "cursor-cell" : ""} ${
+                          className={`relative border border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${col.minWidthClass ?? "min-w-[88px]"} ${alignCls} ${
+                            row.isAuto && col.group !== "id" ? "" : (col.cellClass ?? "")
+                          } ${isEditing ? "p-0" : "px-2.5 py-2"} ${
+                            editingEnabled && col.editable ? "cursor-cell" : ""
+                          } ${rangeBorderCls} ${
                             isInFill
                               ? "!bg-sky-200/70 dark:!bg-sky-800/50 outline-dashed outline-1 outline-sky-600 -outline-offset-1"
                               : isAnchor
-                                ? "!bg-sky-100/80 dark:!bg-sky-900/45 ring-2 ring-inset ring-sky-600 z-20"
+                                ? "!bg-sky-100/85 dark:!bg-sky-900/45 ring-2 ring-inset ring-sky-600 z-20 text-slate-900 dark:text-white"
                                 : isInRange
-                                  ? "!bg-sky-100/55 dark:!bg-sky-900/30"
+                                  ? "!bg-sky-100/60 dark:!bg-sky-900/30"
                                   : ""
                           }`}
                         >
@@ -1965,11 +2318,29 @@ export default function UtilityBigDataInput() {
                               type="text"
                               value={draftInput}
                               onChange={(e) => setDraftInput(e.target.value)}
-                              onBlur={() => commitInlineEditor({ r: rIdx, c: cIdx }, draftInput)}
+                              onPaste={(e) => {
+                                const matrix = extractClipboardMatrix(e.clipboardData);
+                                if (matrix.length > 1 || (matrix[0]?.length ?? 0) > 1) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  skipBlurRef.current = true;
+                                  setEditingCell(null);
+                                  applyPastedMatrix(matrix, { r: rIdx, c: cIdx });
+                                  focusProxy();
+                                }
+                              }}
+                              onBlur={() => {
+                                if (skipBlurRef.current) {
+                                  skipBlurRef.current = false;
+                                  return;
+                                }
+                                commitInlineEditor({ r: rIdx, c: cIdx }, draftInput);
+                              }}
                               onKeyDown={(e) => {
                                 e.stopPropagation();
                                 if (e.key === "Enter") {
                                   e.preventDefault();
+                                  skipBlurRef.current = true;
                                   commitInlineEditor({ r: rIdx, c: cIdx }, draftInput);
                                   const nextR = Math.max(
                                     0,
@@ -1977,9 +2348,10 @@ export default function UtilityBigDataInput() {
                                   );
                                   setAnchor({ r: nextR, c: cIdx });
                                   setFocusCell({ r: nextR, c: cIdx });
-                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                  focusProxy();
                                 } else if (e.key === "Tab") {
                                   e.preventDefault();
+                                  skipBlurRef.current = true;
                                   commitInlineEditor({ r: rIdx, c: cIdx }, draftInput);
                                   const nextC = Math.max(
                                     0,
@@ -1987,41 +2359,43 @@ export default function UtilityBigDataInput() {
                                   );
                                   setAnchor({ r: rIdx, c: nextC });
                                   setFocusCell({ r: rIdx, c: nextC });
-                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                  focusProxy();
                                 } else if (e.key === "Escape") {
                                   e.preventDefault();
+                                  skipBlurRef.current = true;
                                   setEditingCell(null);
-                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                  focusProxy();
                                 }
                               }}
                               className={`w-full h-full min-w-[64px] px-2 py-1.5 font-mono text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-white ring-2 ring-inset ring-sky-600 focus:outline-none select-text ${alignCls}`}
                             />
                           ) : (
                             <>
-                              {cIdx === 0 && row.dirty && (
+                              {cIdx === 0 && !row.isAuto && row.dirty && (
                                 <span
                                   title="Belum disimpan"
                                   className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mr-1 align-middle"
                                 />
                               )}
-                              <span>{formatDisplayCell(row, col)}</span>
+                              <span className={row.isAuto && col.group === "id" ? "text-slate-500 dark:text-slate-400" : ""}>
+                                {formatDisplayCell(row, col)}
+                              </span>
                             </>
                           )}
 
-                          {/* Excel-style Bottom-Right Drag Fill Handle */}
-                          {showFillHandle && (
+                          {/* Excel-style Bottom-Right Drag Fill Handle (single & multi-cell) */}
+                          {showFillHandle && selectionRange && (
                             <span
-                              title="Tarik ke bawah/atas untuk copy-paste nilai, atau klik 2× untuk isi sampai akhir"
                               onMouseDown={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setFillSource({ r: rIdx, c: cIdx });
+                                setFillSourceRange(selectionRange);
                                 setFillTarget({ r: rIdx, c: cIdx });
                               }}
                               onDoubleClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                handleAutoFillDownToEnd({ r: rIdx, c: cIdx });
+                                handleAutoFillDownToEnd(selectionRange);
                               }}
                               className="absolute -right-[4px] -bottom-[4px] z-30 w-[9px] h-[9px] bg-sky-600 border border-white rounded-[1px] cursor-crosshair shadow-xs hover:scale-125 transition-transform"
                             />
@@ -2031,14 +2405,16 @@ export default function UtilityBigDataInput() {
                     })}
 
                     {editingEnabled && (
-                      <td className="border border-slate-200 dark:border-slate-800 px-2 py-1 text-center font-sans">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveRow(row)}
-                          className="px-2 py-1 rounded-md bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[11px] font-bold hover:bg-rose-500/25 cursor-pointer"
-                        >
-                          Hapus
-                        </button>
+                      <td className="border border-slate-300/85 dark:border-slate-700 px-2 py-1 text-center font-sans">
+                        {!row.isAuto && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRow(row)}
+                            className="px-2 py-1 rounded-md bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[11px] font-bold hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        )}
                       </td>
                     )}
                   </tr>
@@ -2054,10 +2430,6 @@ export default function UtilityBigDataInput() {
         onClose={() => setUnlockModalOpen(false)}
         onUnlocked={(actor) => {
           unlockEditing(actor);
-          setFeedback({
-            type: "success",
-            text: "Mode edit aktif. Klik langsung sel untuk mengedit, tarik kotak biru pojok kanan bawah sel untuk copy-paste ke bawah, lalu klik Done / Konfirmasi saat selesai."
-          });
         }}
       />
     </div>

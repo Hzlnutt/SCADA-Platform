@@ -444,14 +444,10 @@ export default function UtilityBigData2() {
     return +(Math.max(...vals) * 1.18).toFixed(4);
   }, [monthly12]);
 
-  const emptyMonthlyPrompt = (label: string) => (
+  const emptyMonthlyPrompt = () => (
     <div className="flex-1 min-h-[270px] rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 flex items-center justify-center p-5 text-center">
       <p className="text-xs sm:text-sm font-semibold text-slate-400">
-        {loading
-          ? "Memuat data..."
-          : effectiveYear
-            ? `Belum ada data ${label} (${effectiveYear})`
-            : "Belum ada data"}
+        {loading ? "Memuat..." : "Belum ada data"}
       </p>
     </div>
   );
@@ -460,10 +456,7 @@ export default function UtilityBigData2() {
     <div className="space-y-5">
       {/* Header + Read-Only Action Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <PageHeader
-          title="Big Data Konsumsi Utilitas"
-          description={`Dashboard 2 — Ringkasan Konsumsi, Biaya, Sumber Utilitas & Indeks per Botol${yearRangeLabel ? ` (${yearRangeLabel})` : ""}`}
-        />
+        <PageHeader title="Big Data Konsumsi Utilitas" />
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <button
@@ -513,9 +506,9 @@ export default function UtilityBigData2() {
         <div className="flex flex-wrap items-center gap-2.5">
           <label
             htmlFor="bigdata2-year-select"
-            className="text-xs sm:text-[13px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+            className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
           >
-            Filter Tahun:
+            Tahun
           </label>
           <div className="inline-flex items-center gap-1">
             <button
@@ -571,37 +564,28 @@ export default function UtilityBigData2() {
         <div className="xl:col-span-3 flex flex-col gap-3">
           <div className="flex-1 rounded-2xl border-2 border-sky-200 dark:border-sky-900/60 bg-gradient-to-br from-white to-sky-50/70 dark:from-slate-900 dark:to-sky-950/30 p-5 shadow-sm flex flex-col items-center justify-center text-center">
             <span className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Bottle Finish Good ({effectiveYear ?? "-"})
+              Bottle Finish Good{effectiveYear ? ` (${effectiveYear})` : ""}
             </span>
             <span className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
               {fmtInt(activeYearRow?.productionBottle)}
-            </span>
-            <span className="mt-1 text-xs font-semibold text-sky-600 dark:text-sky-400">
-              Botol Jadi
             </span>
           </div>
 
           <div className="flex-1 rounded-2xl border-2 border-amber-200 dark:border-amber-900/60 bg-gradient-to-br from-white to-amber-50/70 dark:from-slate-900 dark:to-amber-950/30 p-5 shadow-sm flex flex-col items-center justify-center text-center">
             <span className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Cost - Total ({effectiveYear ?? "-"})
+              Cost - Total (IDR)
             </span>
             <span className="mt-2 font-mono tabular-nums text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
               {fmtInt(activeYearRow?.totalCostIdr)}
-            </span>
-            <span className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
-              Total Biaya Utilitas (IDR)
             </span>
           </div>
 
           <div className="flex-1 rounded-2xl border-2 border-slate-200 dark:border-slate-700 bg-gradient-to-br from-white to-slate-50 dark:from-slate-900 dark:to-slate-800/60 p-5 shadow-sm flex flex-col items-center justify-center text-center">
             <span className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Cost per Bottle ({effectiveYear ?? "-"})
+              Cost per Bottle (IDR)
             </span>
             <span className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400">
               {fmtDec(activeYearRow?.costPerBottle, 2)}
-            </span>
-            <span className="mt-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
-              IDR / Botol
             </span>
           </div>
         </div>
@@ -612,9 +596,6 @@ export default function UtilityBigData2() {
             <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
               Ringkasan Konsumsi &amp; Biaya Tahunan{yearRangeLabel ? ` (${yearRangeLabel})` : ""}
             </h3>
-            <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
-              Klik baris tahun untuk memilih filter
-            </span>
           </div>
           <div className="overflow-x-auto scrollbar-thin rounded-xl border border-slate-200 dark:border-slate-800 flex-1">
             <table className="w-full min-w-[1060px] border-collapse text-right text-[13px]">
@@ -637,7 +618,7 @@ export default function UtilityBigData2() {
                 {dataset.yearly.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="px-4 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
-                      {loading ? "Memuat data..." : "Belum ada data di database."}
+                      {loading ? "Memuat..." : "Belum ada data"}
                     </td>
                   </tr>
                 ) : (
@@ -695,14 +676,9 @@ export default function UtilityBigData2() {
         {/* Electricity Monthly (Blue Border) */}
         <section className="min-w-0 rounded-2xl border-2 border-sky-400/70 dark:border-sky-600/60 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div>
-              <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-sky-800 dark:text-sky-300">
-                Konsumsi Listrik Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                PLN kWh, Solar PV kWh &amp; Total kWh
-              </p>
-            </div>
+            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+              Konsumsi Listrik Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
+            </h3>
             <span className="px-2.5 py-0.5 rounded-lg bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-xs font-bold">
               kWh
             </span>
@@ -720,21 +696,16 @@ export default function UtilityBigData2() {
               leftAxisFormatter={(v) => (v === 0 ? "0" : `${(v / 1e6).toFixed(1)}M`)}
             />
           ) : (
-            emptyMonthlyPrompt("Listrik")
+            emptyMonthlyPrompt()
           )}
         </section>
 
         {/* Gas Monthly (Amber Border) */}
         <section className="min-w-0 rounded-2xl border-2 border-amber-400/75 dark:border-amber-600/60 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div>
-              <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300">
-                Konsumsi Gas Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Gas PGN, Gas CNG &amp; Total MMBTu
-              </p>
-            </div>
+            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+              Konsumsi Gas Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
+            </h3>
             <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/12 text-amber-700 dark:text-amber-300 font-mono text-xs font-bold">
               MMBTu
             </span>
@@ -752,21 +723,16 @@ export default function UtilityBigData2() {
               leftAxisFormatter={(v) => fmtInt(v)}
             />
           ) : (
-            emptyMonthlyPrompt("Gas")
+            emptyMonthlyPrompt()
           )}
         </section>
 
         {/* Water Monthly (Emerald Border) */}
         <section className="min-w-0 rounded-2xl border-2 border-emerald-500/70 dark:border-emerald-600/60 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div>
-              <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
-                Konsumsi Air Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                DW1, DW2, DW3, DW4 &amp; Total m³
-              </p>
-            </div>
+            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+              Konsumsi Air Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
+            </h3>
             <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-xs font-bold">
               m³
             </span>
@@ -784,7 +750,7 @@ export default function UtilityBigData2() {
               leftAxisFormatter={(v) => fmtInt(v)}
             />
           ) : (
-            emptyMonthlyPrompt("Air")
+            emptyMonthlyPrompt()
           )}
         </section>
       </div>
@@ -813,7 +779,7 @@ export default function UtilityBigData2() {
                 {dataset.yearly.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-3 py-16 text-center font-sans text-xs sm:text-sm font-semibold text-slate-400">
-                      {loading ? "Memuat data..." : "Belum ada data."}
+                      {loading ? "Memuat..." : "Belum ada data"}
                     </td>
                   </tr>
                 ) : (
@@ -856,14 +822,9 @@ export default function UtilityBigData2() {
         {/* Bottom-Middle: Production Bottle vs index_kWh (Monthly) — fixed width, zero slider */}
         <section className="min-w-0 xl:col-span-4 rounded-2xl border-2 border-sky-300 dark:border-sky-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div>
-              <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-                Index kWh per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Production Bottle vs index_kWh (Jan–Des)
-              </p>
-            </div>
+            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+              Index kWh per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
+            </h3>
             <span className="px-2.5 py-0.5 rounded-lg bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-xs font-bold">
               kWh/btl
             </span>
@@ -882,24 +843,16 @@ export default function UtilityBigData2() {
               leftAxisFormatter={(v) => v.toFixed(3)}
             />
           ) : (
-            emptyMonthlyPrompt("Index kWh")
+            emptyMonthlyPrompt()
           )}
         </section>
 
         {/* Bottom-Right: Production Bottle vs Index_MMBTu & Index_m3 (Monthly) — fixed width, zero slider */}
         <section className="min-w-0 xl:col-span-4 rounded-2xl border-2 border-teal-300 dark:border-teal-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div>
-              <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
-                Index MMBTu &amp; m³ per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Production Bottle vs Index_MMBTu &amp; Index_m3 (Jan–Des)
-              </p>
-            </div>
-            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-xs font-bold">
-              Indeks
-            </span>
+            <h3 className="text-sm sm:text-[15px] font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+              Index MMBTu &amp; m³ per Botol{effectiveYear ? ` (${effectiveYear})` : ""}
+            </h3>
           </div>
           {hasMonthlyConsumption ? (
             <BigDataComboChart
@@ -915,7 +868,7 @@ export default function UtilityBigData2() {
               leftAxisFormatter={(v) => v.toFixed(4)}
             />
           ) : (
-            emptyMonthlyPrompt("Index MMBTu & m³")
+            emptyMonthlyPrompt()
           )}
         </section>
       </div>

@@ -8,8 +8,8 @@ interface BigDataSubNavProps {
 }
 
 const BASE_TABS: Array<{ id: BigDataActiveTab; to: string; label: string; restricted?: boolean }> = [
-  { id: "dashboard-1", to: "/big-data", label: "Dashboard 1 — Tren Biaya & Emisi" },
-  { id: "dashboard-2", to: "/big-data/dashboard-2", label: "Dashboard 2 — Konsumsi & Indeks per Botol" },
+  { id: "dashboard-1", to: "/big-data", label: "Dashboard 1" },
+  { id: "dashboard-2", to: "/big-data/dashboard-2", label: "Dashboard 2" },
   { id: "program-cep", to: "/big-data/program-cep", label: "Program CEP" },
   { id: "input-data", to: "/big-data/input-data", label: "Input Data", restricted: true }
 ];

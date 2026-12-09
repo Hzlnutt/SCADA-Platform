@@ -91,7 +91,7 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!password) {
-      setErrMsg("Masukkan password akun Anda terlebih dahulu.");
+      setErrMsg("Masukkan password terlebih dahulu.");
       return;
     }
     try {
@@ -99,7 +99,7 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
       setErrMsg(null);
       const valid = await verifyAccountPasswordApi(password);
       if (!valid) {
-        setErrMsg("Password salah. Silakan periksa kembali password akun Anda.");
+        setErrMsg("Password salah.");
         inputRef.current?.select();
         return;
       }
@@ -128,7 +128,7 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
                 Enable Editing
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Verifikasi password akun <strong>{user?.name || user?.username || "Anda"}</strong>
+                <strong>{user?.name || user?.username || "Akun"}</strong>
               </p>
             </div>
           </div>
@@ -145,10 +145,6 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
           </button>
         </div>
 
-        <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5">
-          Mode edit akan tetap aktif selama Anda berada di halaman <strong>Big Data</strong> (termasuk saat berpindah ke Dashboard 1, Dashboard 2, Program CEP, atau Input Data) hingga Anda menekan tombol <strong>Done / Konfirmasi</strong> atau pindah ke menu lain.
-        </p>
-
         {errMsg && (
           <div className="rounded-xl border border-rose-500/30 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-300">
             {errMsg}
@@ -158,7 +154,7 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div>
             <label htmlFor="bigdata-unlock-password" className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-              Password Akun
+              Password
             </label>
             <div className="relative">
               <input
@@ -168,7 +164,7 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Masukkan password Anda..."
+                placeholder="Password..."
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 pl-3.5 pr-11 py-2.5 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-500"
                 required
               />
@@ -206,7 +202,7 @@ export function BigDataUnlockModal({ open, onClose, onUnlocked }: UnlockModalPro
               disabled={checking}
               className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold shadow-sm disabled:opacity-50 cursor-pointer"
             >
-              {checking ? "Memverifikasi..." : "Buka Kunci & Edit"}
+              {checking ? "Memverifikasi..." : "Konfirmasi"}
             </button>
           </div>
         </form>
