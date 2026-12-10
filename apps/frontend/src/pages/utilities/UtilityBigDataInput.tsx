@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { BigDataUnlockModal } from "../../components/big-data/BigDataModals";
@@ -789,6 +789,22 @@ const GROUP_BANNERS: Record<ColDef["group"], { title: string; className: string 
 };
 
 const ALL_COLUMNS_BY_ID = new Map<string, ColDef>(ALL_COLUMNS.map((c) => [c.id, c]));
+const STICKY_COL_IDS = ["year", "monthIndex", "monthLabel", "productionBottle"] as const;
+
+/**
+ * Renders exact Excel column names while allowing line wrapping ONLY at spaces or after `_`
+ * (using zero-width `<wbr />`), preventing ugly mid-word breaks like `Cost_I / DR` or `Total_k / Wh`.
+ */
+function renderExcelHeaderLabel(label: string) {
+  if (!label.includes("_")) return label;
+  const parts = label.split("_");
+  return parts.map((part, idx) => (
+    <Fragment key={idx}>
+      {idx < parts.length - 1 ? `${part}_` : part}
+      {idx < parts.length - 1 ? <wbr /> : null}
+    </Fragment>
+  ));
+}
 
 function formatDisplayCell(row: GridRow, col: ColDef): string {
   const raw = col.field ? getFieldVal(row, col.field) : col.compute ? col.compute(row) : null;
@@ -936,10 +952,10 @@ export default function UtilityBigDataInput() {
   // Proportional sizing metrics derived from fontSize (auto-adjusts cells, headers & sticky widths)
   const sizing = useMemo(() => {
     const scale = fontSize / 14;
-    const wYear = Math.round(88 * scale);
-    const wNo = Math.round(108 * scale);
-    const wMonth = Math.round(130 * scale);
-    const wBottle = Math.round(178 * scale);
+    const wYear = Math.round(90 * scale);
+    const wNo = Math.round(116 * scale);
+    const wMonth = Math.round(132 * scale);
+    const wBottle = Math.round(184 * scale);
     return {
       scale,
       cellPadY: Math.max(5, Math.round(fontSize * 0.52)),
@@ -947,8 +963,8 @@ export default function UtilityBigDataInput() {
       headerFontSize: Math.max(11, Math.round(fontSize * 0.84)),
       bannerFontSize: Math.max(11, Math.round(fontSize * 0.9)),
       handleSize: Math.max(9, Math.round(fontSize * 0.65)),
-      defaultColMinW: Math.round(122 * scale),
-      defaultColMaxW: Math.round(178 * scale),
+      defaultColMinW: Math.round(136 * scale),
+      defaultColMaxW: Math.round(208 * scale),
       stickyLayout: {
         year: { width: wYear, left: 0 },
         monthIndex: { width: wNo, left: wYear },
@@ -957,6 +973,49 @@ export default function UtilityBigDataInput() {
       } as Record<string, { width: number; left: number }>
     };
   }, [fontSize]);
+
+  // Measure actual rendered pixel widths of the 4 sticky columns so cumulative `left` offsets
+  // stay 100% flush with zero subpixel gaps across any DPI scale (100%/125%/150%) or font size.
+  const stickyThRefs = useRef<Record<string, HTMLTableCellElement | null>>({});
+  const [measuredStickyLeft, setMeasuredStickyLeft] = useState<Record<string, number> | null>(null);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const widths = STICKY_COL_IDS.map(
+        (id) => stickyThRefs.current[id]?.getBoundingClientRect().width ?? 0
+      );
+      if (widths.every((w) => w > 0)) {
+        const l0 = 0;
+        const l1 = Math.floor(l0 + widths[0]);
+        const l2 = Math.floor(l1 + widths[1]);
+        const l3 = Math.floor(l2 + widths[2]);
+        const next: Record<string, number> = {
+          year: l0,
+          monthIndex: l1,
+          monthLabel: l2,
+          productionBottle: l3
+        };
+        setMeasuredStickyLeft((prev) =>
+          prev &&
+          prev.year === next.year &&
+          prev.monthIndex === next.monthIndex &&
+          prev.monthLabel === next.monthLabel &&
+          prev.productionBottle === next.productionBottle
+            ? prev
+            : next
+        );
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    for (const id of STICKY_COL_IDS) {
+      const el = stickyThRefs.current[id];
+      if (el) ro.observe(el);
+    }
+    return () => ro.disconnect();
+  }, [fontSize, colGroup, loading]);
 
   // Excel-like selection, range drag, multi-cell fill-handle drag, inline editor state
   const [anchor, setAnchor] = useState<CellCoord | null>(null);
@@ -2742,7 +2801,7 @@ export default function UtilityBigDataInput() {
           }`}
         >
           <table
-            className="isolate w-full border-collapse text-right font-mono tabular-nums whitespace-nowrap"
+            className="isolate w-full border-separate border-spacing-0 text-right font-mono tabular-nums whitespace-nowrap"
             style={{ fontSize: `${fontSize}px`, lineHeight: 1.4 }}
           >
             <thead className="sticky top-0 z-30 font-sans">
@@ -2755,10 +2814,20 @@ export default function UtilityBigDataInput() {
                   <th
                     key={g.key}
                     colSpan={g.colSpan}
-                    style={{ padding: `${sizing.cellPadY}px ${sizing.cellPadX}px` }}
-                    className={`${g.className} border border-slate-300 dark:border-slate-700`}
+                    style={{
+                      padding: `${sizing.cellPadY}px ${sizing.cellPadX}px`,
+                      ...(g.key === "id"
+                        ? {
+                            backgroundColor: isDark ? "#0f172a" : "#ffffff",
+                            boxShadow: isDark
+                              ? "-1px 0 0 #0f172a, 0 1px 0 #334155, 2px 0 5px rgba(0, 0, 0, 0.14)"
+                              : "-1px 0 0 #ffffff, 0 1px 0 #cbd5e1, 2px 0 5px rgba(0, 0, 0, 0.08)"
+                          }
+                        : {})
+                    }}
+                    className={`${g.className} border-r border-b border-slate-300 dark:border-slate-700`}
                   >
-                    {g.title}
+                    {g.title || "\u00A0"}
                   </th>
                 ))}
               </tr>
@@ -2770,30 +2839,53 @@ export default function UtilityBigDataInput() {
               >
                 {visibleColumns.map((col) => {
                   const stickyPos = sizing.stickyLayout[col.id];
+                  const stickyLeftPx = stickyPos ? (measuredStickyLeft?.[col.id] ?? stickyPos.left) : 0;
                   const isFiltered = isColumnRuleActive(columnFilters[col.id]);
                   const sortDir = columnSort?.colId === col.id ? columnSort.direction : null;
+                  const stickyBorderCol = isDark ? "#334155" : "#cbd5e1";
+                  const stickyHeaderShadow = stickyPos
+                    ? col.id === "productionBottle"
+                      ? `-1px 0 0 ${stickyBorderCol}, 2px 0 5px rgba(0, 0, 0, 0.10)`
+                      : col.id !== "year"
+                        ? `-1px 0 0 ${stickyBorderCol}`
+                        : "-1px 0 0 #fcd34d"
+                    : undefined;
                   return (
                     <th
                       key={col.id}
+                      ref={
+                        stickyPos
+                          ? (el) => {
+                              stickyThRefs.current[col.id] = el;
+                            }
+                          : undefined
+                      }
                       style={{
                         padding: `${sizing.cellPadY}px ${Math.max(6, sizing.cellPadX - 1)}px`,
                         ...(stickyPos
                           ? {
-                              left: `${stickyPos.left}px`,
+                              left: `${stickyLeftPx}px`,
                               width: `${stickyPos.width}px`,
                               minWidth: `${stickyPos.width}px`,
-                              maxWidth: `${stickyPos.width}px`
+                              maxWidth: `${stickyPos.width}px`,
+                              ...(stickyHeaderShadow ? { boxShadow: stickyHeaderShadow } : {})
                             }
                           : {
                               minWidth: `${sizing.defaultColMinW}px`,
                               maxWidth: `${sizing.defaultColMaxW}px`
                             })
                       }}
-                      className={`${col.headerClass} border border-slate-300 dark:border-slate-700 box-border align-middle`}
+                      className={`${col.headerClass} border-r border-b border-slate-300 dark:border-slate-700 box-border align-middle`}
                     >
                       <div className="flex items-center justify-between gap-1.5 min-w-0">
-                        <span className="whitespace-normal break-words leading-tight flex-1 min-w-0">
-                          {col.label}
+                        <span
+                          className={
+                            stickyPos
+                              ? "whitespace-nowrap leading-snug flex-1 min-w-0"
+                              : "whitespace-normal leading-snug text-center flex-1 min-w-0"
+                          }
+                        >
+                          {stickyPos ? col.label : renderExcelHeaderLabel(col.label)}
                         </span>
                         <ExcelHeaderFilterButton
                           active={isFiltered}
@@ -2895,18 +2987,9 @@ export default function UtilityBigDataInput() {
                             ? "text-left"
                             : "text-right";
 
-                      // Range outer border accents like Excel
-                      const rangeBorderCls = isInRange
-                        ? [
-                            rIdx === selectionRange!.r1 ? "!border-t-sky-600" : "",
-                            rIdx === selectionRange!.r2 ? "!border-b-sky-600" : "",
-                            cIdx === selectionRange!.c1 ? "!border-l-sky-600" : "",
-                            cIdx === selectionRange!.c2 ? "!border-r-sky-600" : ""
-                          ].join(" ")
-                        : "";
-
                       const customStyle = row.styles?.[col.id];
                       const stickyPos = sizing.stickyLayout[col.id];
+                      const stickyLeftPx = stickyPos ? (measuredStickyLeft?.[col.id] ?? stickyPos.left) : 0;
                       const defaultStickyBg = stickyPos
                         ? col.id === "monthLabel"
                           ? isDark
@@ -2919,8 +3002,25 @@ export default function UtilityBigDataInput() {
                       const resolvedBg = customStyle?.bg ?? defaultStickyBg;
 
                       const overlayShadows: string[] = [];
+                      // 1px opaque left-seam border shield on sticky cols seals any subpixel gap at 125%/150% DPI
+                      if (stickyPos) {
+                        const seamColor =
+                          col.id === "year"
+                            ? (resolvedBg ?? (isDark ? "#0f172a" : "#ffffff"))
+                            : isDark
+                              ? "#334155"
+                              : "#cbd5e1";
+                        overlayShadows.push(`-1px 0 0 ${seamColor}`);
+                      }
                       if (col.id === "productionBottle") {
                         overlayShadows.push("2px 0 5px rgba(0, 0, 0, 0.08)");
+                      }
+                      // Crisp Excel-style range outer borders via inset shadows (works cleanly with border-separate)
+                      if (isInRange && selectionRange) {
+                        if (rIdx === selectionRange.r1) overlayShadows.push("inset 0 2px 0 0 #0284c7");
+                        if (rIdx === selectionRange.r2) overlayShadows.push("inset 0 -2px 0 0 #0284c7");
+                        if (cIdx === selectionRange.c1) overlayShadows.push("inset 2px 0 0 0 #0284c7");
+                        if (cIdx === selectionRange.c2) overlayShadows.push("inset -2px 0 0 0 #0284c7");
                       }
                       if (isInFill) {
                         overlayShadows.push("inset 0 0 0 9999px rgba(14, 165, 233, 0.28)");
@@ -2935,7 +3035,7 @@ export default function UtilityBigDataInput() {
                         ...(isEditing ? { padding: 0 } : { padding: `${sizing.cellPadY}px ${sizing.cellPadX}px` }),
                         ...(stickyPos
                           ? {
-                              left: `${stickyPos.left}px`,
+                              left: `${stickyLeftPx}px`,
                               width: `${stickyPos.width}px`,
                               minWidth: `${stickyPos.width}px`,
                               maxWidth: `${stickyPos.width}px`
@@ -3019,9 +3119,9 @@ export default function UtilityBigDataInput() {
                             if (!editingEnabled || !col.editable) return;
                             startEditingCell({ r: rIdx, c: cIdx });
                           }}
-                          className={`${stickyPos ? "sticky" : "relative"} ${cellZCls} box-border border border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${alignCls} ${
+                          className={`${stickyPos ? "sticky" : "relative"} ${cellZCls} box-border border-r border-b border-slate-300/85 dark:border-slate-700 ${col.stickyLeftClass ?? ""} ${alignCls} ${
                             row.isAuto && col.group !== "id" ? "" : (col.cellClass ?? "")
-                          } ${editingEnabled ? "cursor-cell" : ""} ${rangeBorderCls} ${
+                          } ${editingEnabled ? "cursor-cell" : ""} ${
                             isInFill
                               ? `${useClassSelectionBg ? "!bg-sky-200/70 dark:!bg-sky-800/50" : ""} outline-dashed outline-1 outline-sky-600 -outline-offset-1`
                               : isAnchor
