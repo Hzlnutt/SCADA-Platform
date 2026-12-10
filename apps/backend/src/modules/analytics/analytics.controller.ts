@@ -1681,6 +1681,22 @@ export const getElectricityReportHandler = async (
             FROM raw_pm_union
             ORDER BY pm_id_u, t_stamp ASC, src_prio ASC
           ),
+          hour_source_check AS (
+            SELECT
+              pm_id_u,
+              date_trunc('hour', t_stamp) AS h_bucket,
+              BOOL_OR(src_prio = 2 AND t_stamp = date_trunc('hour', t_stamp)) AS has_hourly_row,
+              BOOL_OR(src_prio = 1 AND t_stamp = date_trunc('hour', t_stamp)) AS has_minute_start
+            FROM raw_pm_dedup
+            GROUP BY pm_id_u, date_trunc('hour', t_stamp)
+          ),
+          raw_pm_aligned AS (
+            SELECT d.*
+            FROM raw_pm_dedup d
+            JOIN hour_source_check c
+              ON c.pm_id_u = d.pm_id_u AND c.h_bucket = date_trunc('hour', d.t_stamp)
+            WHERE NOT (c.has_hourly_row AND NOT c.has_minute_start AND d.src_prio = 1)
+          ),
           raw_pm AS (
             SELECT
               src_prio,
@@ -1712,7 +1728,7 @@ export const getElectricityReportHandler = async (
               ${maskCol("active_energy")},
               ${maskCol("kvarh")},
               ${maskCol("kvah")}
-            FROM raw_pm_dedup
+            FROM raw_pm_aligned
           ),
           hourly_dedup AS (
             SELECT
@@ -1900,10 +1916,25 @@ export const getElectricityReportHandler = async (
             FROM ${targetTable}_minute
             WHERE t_stamp >= $1::timestamp AND t_stamp <= (($2 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
           ),
-          raw_feeder AS (
+          raw_feeder_dedup AS (
             SELECT DISTINCT ON (t_stamp) *
             FROM raw_feeder_union
             ORDER BY t_stamp ASC, src_prio ASC
+          ),
+          feeder_hour_source_check AS (
+            SELECT
+              date_trunc('hour', t_stamp) AS h_bucket,
+              BOOL_OR(src_prio = 2 AND t_stamp = date_trunc('hour', t_stamp)) AS has_hourly_row,
+              BOOL_OR(src_prio = 1 AND t_stamp = date_trunc('hour', t_stamp)) AS has_minute_start
+            FROM raw_feeder_dedup
+            GROUP BY date_trunc('hour', t_stamp)
+          ),
+          raw_feeder AS (
+            SELECT d.*
+            FROM raw_feeder_dedup d
+            JOIN feeder_hour_source_check c
+              ON c.h_bucket = date_trunc('hour', d.t_stamp)
+            WHERE NOT (c.has_hourly_row AND NOT c.has_minute_start AND d.src_prio = 1)
           ),
           hourly_feeder AS (
             SELECT

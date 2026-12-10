@@ -49,6 +49,10 @@ let pfPollingInterval: NodeJS.Timeout | null = null;
 let incomingElectricityPollingInterval: NodeJS.Timeout | null = null;
 let incomingElectricityRollupInterval: NodeJS.Timeout | null = null;
 let isElectricityRollupRunning = false;
+let hasCompletedInitialHourlyAvgSync = false;
+// Historical pre-fix PM register windows ended on 2026-12-05 12:56 WIB;
+// never mutate pre-2026-12-06 rows in PostgreSQL during hourly-average finalization.
+const HOURLY_AVG_FINALIZE_MIN_TS = "2026-12-06 00:00:00";
 
 export interface HvacRetainLiveState {
   PLC1_AHU1_Utl: {
@@ -2583,9 +2587,12 @@ export const startIncomingElectricityPolling = () => {
     const isHourChange = lastElectricityHour !== -1 && lastElectricityHour !== currentHour;
     if (isHourChange) {
       lastElectricityHour = currentHour;
-      runElectricityRollupAndCleanup().catch((err) => {
-        logger.error({ err: err.message }, "Hourly electricity rollup failed on hour change");
-      });
+      // Wait 10s after hour boundary so any in-flight :59:00 minute insert is committed before finalizing completed-hour averages
+      setTimeout(() => {
+        runElectricityRollupAndCleanup().catch((err) => {
+          logger.error({ err: err.message }, "Hourly electricity rollup failed on hour change");
+        });
+      }, 10_000);
       runCoolingTowerRollupAndCleanup().catch((err) => {
         logger.error({ err: err.message }, "Hourly cooling tower rollup failed on hour change");
       });
@@ -3541,6 +3548,311 @@ const backfillMissingWfHours = async (
   }
 };
 
+/**
+ * Finalizes non-cumulative (instantaneous) telemetry columns in the permanent hourly tables
+ * using the exact arithmetic mean (`AVG`) of all valid finite minute rows inside each COMPLETED
+ * hour (`[HH:00:00, HH+1:00:00)`).
+ *
+ * Strict safety & conflict-free invariants:
+ * 1. NEVER modifies cumulative energy registers (`active_energy`, `kvarh`, `kvah`, `export_pln`, `peak_demand`) —
+ *    Standar A start-of-interval (`:00:00`) readings remain 100% frozen.
+ * 2. NEVER touches the active running hour (`t_stamp < date_trunc('hour', NOW() AT TIME ZONE 'Asia/Jakarta')`).
+ * 3. NEVER touches historical pre-fix rows (`t_stamp >= HOURLY_AVG_FINALIZE_MIN_TS`).
+ * 4. Requires minute coverage from `:00:00` with `COUNT(*) >= 2` so a partially-purged minute tail
+ *    can never overwrite an already-finalized hourly average.
+ * 5. Idempotent via `IS DISTINCT FROM` + deterministic `ROUND(..., 4/5)` so finalized hours touch 0 rows on repeat runs.
+ */
+const finalizeCompletedHourlyAverages = async (
+  pool: ReturnType<typeof getPostgresPool>,
+  fullWindow: boolean
+) => {
+  const lowerExpr = fullWindow
+    ? `'${HOURLY_AVG_FINALIZE_MIN_TS}'::timestamp`
+    : `GREATEST('${HOURLY_AVG_FINALIZE_MIN_TS}'::timestamp, date_trunc('hour', NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '3 hours')`;
+  const upperExpr = `date_trunc('hour', NOW() AT TIME ZONE 'Asia/Jakarta')`;
+
+  const avgNum = (col: string, decimals = 6) =>
+    `ROUND(AVG(${col}) FILTER (WHERE ${col} IS NOT NULL AND ${col} != 'NaN'::numeric)::numeric, ${decimals})`;
+  const avgFeederThd = (col: string) =>
+    `ROUND(AVG(${col}) FILTER (WHERE ${col} IS NOT NULL AND ${col} != 'NaN'::numeric AND ${col} >= 0 AND ${col} <= 100)::numeric, 6)`;
+  const avgFeederVll = () =>
+    `ROUND(AVG(volt_ll) FILTER (WHERE volt_ll IS NOT NULL AND volt_ll != 'NaN'::numeric AND volt_ll > 50)::numeric, 6)`;
+  const avgFeederPf = () =>
+    `ROUND(AVG(ABS(power_factor)) FILTER (WHERE power_factor IS NOT NULL AND power_factor != 'NaN'::numeric AND ABS(power_factor) <= 1.0 AND power_factor != 0)::numeric, 6)`;
+
+  // 1. All 59 Power Meters (electric_pm_telemetry_minute -> electric_pm_telemetry)
+  await pool.query(`
+    WITH minute_avg AS (
+      SELECT
+        date_trunc('hour', t_stamp) AS h_bucket,
+        pm_id,
+        ${avgNum("volt_ab")} AS volt_ab,
+        ${avgNum("volt_bc")} AS volt_bc,
+        ${avgNum("volt_ca")} AS volt_ca,
+        ${avgNum("volt_ll")} AS volt_ll,
+        ${avgNum("volt_an")} AS volt_an,
+        ${avgNum("volt_bn")} AS volt_bn,
+        ${avgNum("volt_cn")} AS volt_cn,
+        ${avgNum("volt_ln")} AS volt_ln,
+        ${avgNum("current_a")} AS current_a,
+        ${avgNum("current_b")} AS current_b,
+        ${avgNum("current_c")} AS current_c,
+        ${avgNum("frequency")} AS frequency,
+        ${avgNum("active_power_total")} AS active_power_total,
+        ${avgNum("reactive_power_total")} AS reactive_power_total,
+        ${avgNum("apparent_power_total")} AS apparent_power_total,
+        ${avgNum("power_factor", 5)} AS power_factor,
+        ${avgNum("voltage_unbalance")} AS voltage_unbalance,
+        ${avgNum("current_unbalance")} AS current_unbalance,
+        ${avgNum("thd_volt_a")} AS thd_volt_a,
+        ${avgNum("thd_volt_b")} AS thd_volt_b,
+        ${avgNum("thd_volt_c")} AS thd_volt_c,
+        ${avgNum("thd_current_a")} AS thd_current_a,
+        ${avgNum("thd_current_b")} AS thd_current_b,
+        ${avgNum("thd_current_c")} AS thd_current_c
+      FROM electric_pm_telemetry_minute
+      WHERE t_stamp >= ${lowerExpr}
+        AND t_stamp < ${upperExpr}
+        AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL)
+      GROUP BY date_trunc('hour', t_stamp), pm_id
+      HAVING COUNT(*) >= 2
+        AND MIN(t_stamp) = date_trunc('hour', MIN(t_stamp))
+    )
+    UPDATE electric_pm_telemetry p
+    SET
+      volt_ab = COALESCE(a.volt_ab, p.volt_ab),
+      volt_bc = COALESCE(a.volt_bc, p.volt_bc),
+      volt_ca = COALESCE(a.volt_ca, p.volt_ca),
+      volt_ll = COALESCE(a.volt_ll, p.volt_ll),
+      volt_an = COALESCE(a.volt_an, p.volt_an),
+      volt_bn = COALESCE(a.volt_bn, p.volt_bn),
+      volt_cn = COALESCE(a.volt_cn, p.volt_cn),
+      volt_ln = COALESCE(a.volt_ln, p.volt_ln),
+      current_a = COALESCE(a.current_a, p.current_a),
+      current_b = COALESCE(a.current_b, p.current_b),
+      current_c = COALESCE(a.current_c, p.current_c),
+      frequency = COALESCE(a.frequency, p.frequency),
+      active_power_total = COALESCE(a.active_power_total, p.active_power_total),
+      reactive_power_total = COALESCE(a.reactive_power_total, p.reactive_power_total),
+      apparent_power_total = COALESCE(a.apparent_power_total, p.apparent_power_total),
+      power_factor = COALESCE(a.power_factor, p.power_factor),
+      voltage_unbalance = COALESCE(a.voltage_unbalance, p.voltage_unbalance),
+      current_unbalance = COALESCE(a.current_unbalance, p.current_unbalance),
+      thd_volt_a = COALESCE(a.thd_volt_a, p.thd_volt_a),
+      thd_volt_b = COALESCE(a.thd_volt_b, p.thd_volt_b),
+      thd_volt_c = COALESCE(a.thd_volt_c, p.thd_volt_c),
+      thd_current_a = COALESCE(a.thd_current_a, p.thd_current_a),
+      thd_current_b = COALESCE(a.thd_current_b, p.thd_current_b),
+      thd_current_c = COALESCE(a.thd_current_c, p.thd_current_c)
+    FROM minute_avg a
+    WHERE p.t_stamp = a.h_bucket
+      AND p.pm_id = a.pm_id
+      AND (
+        p.volt_ab IS DISTINCT FROM COALESCE(a.volt_ab, p.volt_ab) OR
+        p.volt_bc IS DISTINCT FROM COALESCE(a.volt_bc, p.volt_bc) OR
+        p.volt_ca IS DISTINCT FROM COALESCE(a.volt_ca, p.volt_ca) OR
+        p.volt_ll IS DISTINCT FROM COALESCE(a.volt_ll, p.volt_ll) OR
+        p.volt_an IS DISTINCT FROM COALESCE(a.volt_an, p.volt_an) OR
+        p.volt_bn IS DISTINCT FROM COALESCE(a.volt_bn, p.volt_bn) OR
+        p.volt_cn IS DISTINCT FROM COALESCE(a.volt_cn, p.volt_cn) OR
+        p.volt_ln IS DISTINCT FROM COALESCE(a.volt_ln, p.volt_ln) OR
+        p.current_a IS DISTINCT FROM COALESCE(a.current_a, p.current_a) OR
+        p.current_b IS DISTINCT FROM COALESCE(a.current_b, p.current_b) OR
+        p.current_c IS DISTINCT FROM COALESCE(a.current_c, p.current_c) OR
+        p.frequency IS DISTINCT FROM COALESCE(a.frequency, p.frequency) OR
+        p.active_power_total IS DISTINCT FROM COALESCE(a.active_power_total, p.active_power_total) OR
+        p.reactive_power_total IS DISTINCT FROM COALESCE(a.reactive_power_total, p.reactive_power_total) OR
+        p.apparent_power_total IS DISTINCT FROM COALESCE(a.apparent_power_total, p.apparent_power_total) OR
+        p.power_factor IS DISTINCT FROM COALESCE(a.power_factor, p.power_factor) OR
+        p.voltage_unbalance IS DISTINCT FROM COALESCE(a.voltage_unbalance, p.voltage_unbalance) OR
+        p.current_unbalance IS DISTINCT FROM COALESCE(a.current_unbalance, p.current_unbalance) OR
+        p.thd_volt_a IS DISTINCT FROM COALESCE(a.thd_volt_a, p.thd_volt_a) OR
+        p.thd_volt_b IS DISTINCT FROM COALESCE(a.thd_volt_b, p.thd_volt_b) OR
+        p.thd_volt_c IS DISTINCT FROM COALESCE(a.thd_volt_c, p.thd_volt_c) OR
+        p.thd_current_a IS DISTINCT FROM COALESCE(a.thd_current_a, p.thd_current_a) OR
+        p.thd_current_b IS DISTINCT FROM COALESCE(a.thd_current_b, p.thd_current_b) OR
+        p.thd_current_c IS DISTINCT FROM COALESCE(a.thd_current_c, p.thd_current_c)
+      );
+  `);
+
+  // 2. Incoming PLN Cubicle (electric_pln_telemetry_minute -> electric_pln_telemetry)
+  await pool.query(`
+    WITH minute_avg AS (
+      SELECT
+        date_trunc('hour', t_stamp) AS h_bucket,
+        ${avgNum("volt_ab")} AS volt_ab,
+        ${avgNum("volt_bc")} AS volt_bc,
+        ${avgNum("volt_ca")} AS volt_ca,
+        ${avgFeederVll()} AS volt_ll,
+        ${avgNum("current_a")} AS current_a,
+        ${avgNum("current_b")} AS current_b,
+        ${avgNum("current_c")} AS current_c,
+        ${avgNum("frequency")} AS frequency,
+        ${avgNum("active_power")} AS active_power,
+        ${avgNum("reactive_power_total")} AS reactive_power_total,
+        ${avgNum("apparent_power_total")} AS apparent_power_total,
+        ${avgFeederPf()} AS power_factor,
+        ${avgNum("voltage_unbalance")} AS voltage_unbalance,
+        ${avgNum("current_unbalance")} AS current_unbalance,
+        ${avgFeederThd("thd_volt_a")} AS thd_volt_a,
+        ${avgFeederThd("thd_volt_b")} AS thd_volt_b,
+        ${avgFeederThd("thd_volt_c")} AS thd_volt_c,
+        ${avgFeederThd("thd_current_a")} AS thd_current_a,
+        ${avgFeederThd("thd_current_b")} AS thd_current_b,
+        ${avgFeederThd("thd_current_c")} AS thd_current_c
+      FROM electric_pln_telemetry_minute
+      WHERE t_stamp >= ${lowerExpr}
+        AND t_stamp < ${upperExpr}
+      GROUP BY date_trunc('hour', t_stamp)
+      HAVING COUNT(*) >= 2
+        AND MIN(t_stamp) = date_trunc('hour', MIN(t_stamp))
+    )
+    UPDATE electric_pln_telemetry p
+    SET
+      volt_ab = COALESCE(a.volt_ab, p.volt_ab),
+      volt_bc = COALESCE(a.volt_bc, p.volt_bc),
+      volt_ca = COALESCE(a.volt_ca, p.volt_ca),
+      volt_ll = COALESCE(a.volt_ll, p.volt_ll),
+      current_a = COALESCE(a.current_a, p.current_a),
+      current_b = COALESCE(a.current_b, p.current_b),
+      current_c = COALESCE(a.current_c, p.current_c),
+      frequency = COALESCE(a.frequency, p.frequency),
+      active_power = COALESCE(a.active_power, p.active_power),
+      reactive_power_total = COALESCE(a.reactive_power_total, p.reactive_power_total),
+      apparent_power_total = COALESCE(a.apparent_power_total, p.apparent_power_total),
+      power_factor = COALESCE(a.power_factor, p.power_factor),
+      voltage_unbalance = COALESCE(a.voltage_unbalance, p.voltage_unbalance),
+      current_unbalance = COALESCE(a.current_unbalance, p.current_unbalance),
+      thd_volt_a = COALESCE(a.thd_volt_a, p.thd_volt_a),
+      thd_volt_b = COALESCE(a.thd_volt_b, p.thd_volt_b),
+      thd_volt_c = COALESCE(a.thd_volt_c, p.thd_volt_c),
+      thd_current_a = COALESCE(a.thd_current_a, p.thd_current_a),
+      thd_current_b = COALESCE(a.thd_current_b, p.thd_current_b),
+      thd_current_c = COALESCE(a.thd_current_c, p.thd_current_c)
+    FROM minute_avg a
+    WHERE p.t_stamp = a.h_bucket
+      AND (
+        p.volt_ab IS DISTINCT FROM COALESCE(a.volt_ab, p.volt_ab) OR
+        p.volt_bc IS DISTINCT FROM COALESCE(a.volt_bc, p.volt_bc) OR
+        p.volt_ca IS DISTINCT FROM COALESCE(a.volt_ca, p.volt_ca) OR
+        p.volt_ll IS DISTINCT FROM COALESCE(a.volt_ll, p.volt_ll) OR
+        p.current_a IS DISTINCT FROM COALESCE(a.current_a, p.current_a) OR
+        p.current_b IS DISTINCT FROM COALESCE(a.current_b, p.current_b) OR
+        p.current_c IS DISTINCT FROM COALESCE(a.current_c, p.current_c) OR
+        p.frequency IS DISTINCT FROM COALESCE(a.frequency, p.frequency) OR
+        p.active_power IS DISTINCT FROM COALESCE(a.active_power, p.active_power) OR
+        p.reactive_power_total IS DISTINCT FROM COALESCE(a.reactive_power_total, p.reactive_power_total) OR
+        p.apparent_power_total IS DISTINCT FROM COALESCE(a.apparent_power_total, p.apparent_power_total) OR
+        p.power_factor IS DISTINCT FROM COALESCE(a.power_factor, p.power_factor) OR
+        p.voltage_unbalance IS DISTINCT FROM COALESCE(a.voltage_unbalance, p.voltage_unbalance) OR
+        p.current_unbalance IS DISTINCT FROM COALESCE(a.current_unbalance, p.current_unbalance) OR
+        p.thd_volt_a IS DISTINCT FROM COALESCE(a.thd_volt_a, p.thd_volt_a) OR
+        p.thd_volt_b IS DISTINCT FROM COALESCE(a.thd_volt_b, p.thd_volt_b) OR
+        p.thd_volt_c IS DISTINCT FROM COALESCE(a.thd_volt_c, p.thd_volt_c) OR
+        p.thd_current_a IS DISTINCT FROM COALESCE(a.thd_current_a, p.thd_current_a) OR
+        p.thd_current_b IS DISTINCT FROM COALESCE(a.thd_current_b, p.thd_current_b) OR
+        p.thd_current_c IS DISTINCT FROM COALESCE(a.thd_current_c, p.thd_current_c)
+      );
+  `);
+
+  // 3. Incoming WF1 & WF2 Cubicles (electric_wf1/wf2_telemetry_minute -> electric_wf1/wf2_telemetry)
+  for (const [minTbl, mainTbl] of [
+    ["electric_wf1_telemetry_minute", "electric_wf1_telemetry"],
+    ["electric_wf2_telemetry_minute", "electric_wf2_telemetry"]
+  ] as const) {
+    await pool.query(`
+      WITH minute_avg AS (
+        SELECT
+          date_trunc('hour', t_stamp) AS h_bucket,
+          ${avgNum("volt_ab")} AS volt_ab,
+          ${avgNum("volt_bc")} AS volt_bc,
+          ${avgNum("volt_ca")} AS volt_ca,
+          ${avgFeederVll()} AS volt_ll,
+          ${avgNum("volt_an")} AS volt_an,
+          ${avgNum("volt_bn")} AS volt_bn,
+          ${avgNum("volt_cn")} AS volt_cn,
+          ${avgNum("volt_ln")} AS volt_ln,
+          ${avgNum("current_a")} AS current_a,
+          ${avgNum("current_b")} AS current_b,
+          ${avgNum("current_c")} AS current_c,
+          ${avgNum("frequency")} AS frequency,
+          ${avgNum("active_power_total")} AS active_power_total,
+          ${avgNum("reactive_power_total")} AS reactive_power_total,
+          ${avgNum("apparent_power_total")} AS apparent_power_total,
+          ${avgFeederPf()} AS power_factor,
+          ${avgNum("voltage_unbalance")} AS voltage_unbalance,
+          ${avgNum("current_unbalance")} AS current_unbalance,
+          ${avgFeederThd("thd_volt_a")} AS thd_volt_a,
+          ${avgFeederThd("thd_volt_b")} AS thd_volt_b,
+          ${avgFeederThd("thd_volt_c")} AS thd_volt_c,
+          ${avgFeederThd("thd_current_a")} AS thd_current_a,
+          ${avgFeederThd("thd_current_b")} AS thd_current_b,
+          ${avgFeederThd("thd_current_c")} AS thd_current_c
+        FROM ${minTbl}
+        WHERE t_stamp >= ${lowerExpr}
+          AND t_stamp < ${upperExpr}
+        GROUP BY date_trunc('hour', t_stamp)
+        HAVING COUNT(*) >= 2
+          AND MIN(t_stamp) = date_trunc('hour', MIN(t_stamp))
+      )
+      UPDATE ${mainTbl} p
+      SET
+        volt_ab = COALESCE(a.volt_ab, p.volt_ab),
+        volt_bc = COALESCE(a.volt_bc, p.volt_bc),
+        volt_ca = COALESCE(a.volt_ca, p.volt_ca),
+        volt_ll = COALESCE(a.volt_ll, p.volt_ll),
+        volt_an = COALESCE(a.volt_an, p.volt_an),
+        volt_bn = COALESCE(a.volt_bn, p.volt_bn),
+        volt_cn = COALESCE(a.volt_cn, p.volt_cn),
+        volt_ln = COALESCE(a.volt_ln, p.volt_ln),
+        current_a = COALESCE(a.current_a, p.current_a),
+        current_b = COALESCE(a.current_b, p.current_b),
+        current_c = COALESCE(a.current_c, p.current_c),
+        frequency = COALESCE(a.frequency, p.frequency),
+        active_power_total = COALESCE(a.active_power_total, p.active_power_total),
+        reactive_power_total = COALESCE(a.reactive_power_total, p.reactive_power_total),
+        apparent_power_total = COALESCE(a.apparent_power_total, p.apparent_power_total),
+        power_factor = COALESCE(a.power_factor, p.power_factor),
+        voltage_unbalance = COALESCE(a.voltage_unbalance, p.voltage_unbalance),
+        current_unbalance = COALESCE(a.current_unbalance, p.current_unbalance),
+        thd_volt_a = COALESCE(a.thd_volt_a, p.thd_volt_a),
+        thd_volt_b = COALESCE(a.thd_volt_b, p.thd_volt_b),
+        thd_volt_c = COALESCE(a.thd_volt_c, p.thd_volt_c),
+        thd_current_a = COALESCE(a.thd_current_a, p.thd_current_a),
+        thd_current_b = COALESCE(a.thd_current_b, p.thd_current_b),
+        thd_current_c = COALESCE(a.thd_current_c, p.thd_current_c)
+      FROM minute_avg a
+      WHERE p.t_stamp = a.h_bucket
+        AND (
+          p.volt_ab IS DISTINCT FROM COALESCE(a.volt_ab, p.volt_ab) OR
+          p.volt_bc IS DISTINCT FROM COALESCE(a.volt_bc, p.volt_bc) OR
+          p.volt_ca IS DISTINCT FROM COALESCE(a.volt_ca, p.volt_ca) OR
+          p.volt_ll IS DISTINCT FROM COALESCE(a.volt_ll, p.volt_ll) OR
+          p.volt_an IS DISTINCT FROM COALESCE(a.volt_an, p.volt_an) OR
+          p.volt_bn IS DISTINCT FROM COALESCE(a.volt_bn, p.volt_bn) OR
+          p.volt_cn IS DISTINCT FROM COALESCE(a.volt_cn, p.volt_cn) OR
+          p.volt_ln IS DISTINCT FROM COALESCE(a.volt_ln, p.volt_ln) OR
+          p.current_a IS DISTINCT FROM COALESCE(a.current_a, p.current_a) OR
+          p.current_b IS DISTINCT FROM COALESCE(a.current_b, p.current_b) OR
+          p.current_c IS DISTINCT FROM COALESCE(a.current_c, p.current_c) OR
+          p.frequency IS DISTINCT FROM COALESCE(a.frequency, p.frequency) OR
+          p.active_power_total IS DISTINCT FROM COALESCE(a.active_power_total, p.active_power_total) OR
+          p.reactive_power_total IS DISTINCT FROM COALESCE(a.reactive_power_total, p.reactive_power_total) OR
+          p.apparent_power_total IS DISTINCT FROM COALESCE(a.apparent_power_total, p.apparent_power_total) OR
+          p.power_factor IS DISTINCT FROM COALESCE(a.power_factor, p.power_factor) OR
+          p.voltage_unbalance IS DISTINCT FROM COALESCE(a.voltage_unbalance, p.voltage_unbalance) OR
+          p.current_unbalance IS DISTINCT FROM COALESCE(a.current_unbalance, p.current_unbalance) OR
+          p.thd_volt_a IS DISTINCT FROM COALESCE(a.thd_volt_a, p.thd_volt_a) OR
+          p.thd_volt_b IS DISTINCT FROM COALESCE(a.thd_volt_b, p.thd_volt_b) OR
+          p.thd_volt_c IS DISTINCT FROM COALESCE(a.thd_volt_c, p.thd_volt_c) OR
+          p.thd_current_a IS DISTINCT FROM COALESCE(a.thd_current_a, p.thd_current_a) OR
+          p.thd_current_b IS DISTINCT FROM COALESCE(a.thd_current_b, p.thd_current_b) OR
+          p.thd_current_c IS DISTINCT FROM COALESCE(a.thd_current_c, p.thd_current_c)
+        );
+    `);
+  }
+};
+
 export const runElectricityRollupAndCleanup = async () => {
   if (isElectricityRollupRunning) return;
   isElectricityRollupRunning = true;
@@ -3724,7 +4036,7 @@ export const runElectricityRollupAndCleanup = async () => {
             AVG(active_power_total) as active_power_total,
             AVG(reactive_power_total) as reactive_power_total,
             AVG(apparent_power_total) as apparent_power_total,
-            COALESCE((ARRAY_AGG(power_factor ORDER BY t_stamp ASC))[1], AVG(power_factor)) as power_factor,
+            ROUND(AVG(power_factor) FILTER (WHERE power_factor IS NOT NULL AND power_factor != 'NaN'::numeric)::numeric, 5) as power_factor,
             AVG(voltage_unbalance) as voltage_unbalance,
             AVG(current_unbalance) as current_unbalance,
             AVG(thd_volt_a) as thd_volt_a,
@@ -3894,14 +4206,26 @@ export const runElectricityRollupAndCleanup = async () => {
       }
     }
 
-    // 6. Safely retain minute tables for 7 days so progressive charts and minute trends remain intact
-    await pool.query(`
-      DELETE FROM electric_pln_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';
-      DELETE FROM electric_wf1_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';
-      DELETE FROM electric_wf2_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';
-      DELETE FROM electric_pm_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';
-      DELETE FROM electric_plts_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';
-    `);
+    // 5b. Finalize completed-hour non-cumulative averages from valid minute data BEFORE retention purge
+    //     so values remain 100% consistent after 7-day minute tables are pruned (energy columns untouched).
+    try {
+      await finalizeCompletedHourlyAverages(pool, !hasCompletedInitialHourlyAvgSync);
+      hasCompletedInitialHourlyAvgSync = true;
+    } catch (avgErr: any) {
+      logger.error({ err: avgErr.message }, "Failed to finalize completed hourly averages from minute tables");
+    }
+
+    // 6. Safely retain minute tables for 7 FULL WIB days (clean midnight boundary so hours are never cut in half).
+    //    Only purge once initial completed-hour average finalization has succeeded.
+    if (hasCompletedInitialHourlyAvgSync) {
+      await pool.query(`
+        DELETE FROM electric_pln_telemetry_minute WHERE t_stamp < date_trunc('day', (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days');
+        DELETE FROM electric_wf1_telemetry_minute WHERE t_stamp < date_trunc('day', (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days');
+        DELETE FROM electric_wf2_telemetry_minute WHERE t_stamp < date_trunc('day', (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days');
+        DELETE FROM electric_pm_telemetry_minute WHERE t_stamp < date_trunc('day', (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days');
+        DELETE FROM electric_plts_telemetry_minute WHERE t_stamp < date_trunc('day', (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days');
+      `);
+    }
 
     // 7. Monthly Rollup
     const now = new Date();
