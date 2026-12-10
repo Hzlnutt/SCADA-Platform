@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ManualDataBadge, WaterSubNav } from "../../components/water/WaterShared";
@@ -1118,9 +1119,9 @@ export default function WaterReport() {
       </section>
 
       {/* ═══════════ DELETE CONFIRMATION MODAL ═══════════ */}
-      {confirmDeleteOpen && (
+      {confirmDeleteOpen && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6"
+          className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-6"
           onClick={() => setConfirmDeleteOpen(false)}
         >
           <div
@@ -1153,7 +1154,8 @@ export default function WaterReport() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

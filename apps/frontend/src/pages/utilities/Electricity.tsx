@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
+import { createPortal } from "react-dom";
 import { usePageActive } from "../../hooks/usePageActive";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { Bar, Line } from "react-chartjs-2";
@@ -899,10 +900,10 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
         )}
       </div>
 
-      {/* Zoom Popup Modal - Balanced Large Modal */}
-      {isZoomOpen && (
+      {/* Zoom Popup Modal - Balanced Large Modal (Portal to body for zero edge/top gap) */}
+      {isZoomOpen && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
           onClick={() => setIsZoomOpen(false)}
         >
           <div
@@ -1009,7 +1010,8 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
               />
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -1418,10 +1420,10 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
         />
       </div>
 
-      {/* Zoom Popup Modal - Balanced Large Modal (Not Covering Entire Screen) */}
-      {isZoomOpen && (
+      {/* Zoom Popup Modal - Balanced Large Modal (Portal to body for zero edge/top gap) */}
+      {isZoomOpen && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
           onClick={() => setIsZoomOpen(false)}
         >
           <div
@@ -1532,7 +1534,8 @@ const DynamicSelectionChart = memo(function DynamicSelectionChart({
               />
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -8034,9 +8037,9 @@ export default function Electricity() {
       })()}
 
       {/* ═══════════ CONFIGURATION PANEL (API Sources) ═══════════ */}
-      {canAccessConfig && showConfigPanel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setShowConfigPanel(false)}>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl p-6 space-y-4 max-h-[80vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+      {canAccessConfig && showConfigPanel && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-6" onClick={() => setShowConfigPanel(false)}>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700 dark:text-white">Konfigurasi Electricity Dashboard</h3>
@@ -8056,7 +8059,8 @@ export default function Electricity() {
               <ApiSourcesPanel unitId="Cubicle_PLN_PM8000" />
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Electricity Export Excel Modal */}

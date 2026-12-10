@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { usePageActive } from "../../hooks/usePageActive";
 import { PageHeader } from "../../components/ui/PageHeader";
@@ -2157,10 +2158,10 @@ interface HourlyTrend5sPoint {
         </div>
       </section>
 
-      {/* Zoom Popup Modal for Trend Charts */}
-      {zoomTrend && (
+      {/* Zoom Popup Modal for Trend Charts (Portal to body for zero edge/top gap) */}
+      {zoomTrend && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
           onClick={() => setZoomTrend(null)}
         >
           <div
@@ -2270,7 +2271,8 @@ interface HourlyTrend5sPoint {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ═══════════ SECTION E: PARAMETER RINGKASAN TABLE ═══════════ */}
@@ -2431,8 +2433,8 @@ interface HourlyTrend5sPoint {
       </section>
 
       {/* CONFIG MODAL */}
-      {canAccessConfig && showConfigModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setShowConfigModal(false)}>
+      {canAccessConfig && showConfigModal && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-6" onClick={() => setShowConfigModal(false)}>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700 dark:text-white">
@@ -2604,11 +2606,12 @@ interface HourlyTrend5sPoint {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
       {/* API SOURCES CONFIG MODAL */}
-      {canAccessConfig && showConfigPanel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setShowConfigPanel(false)}>
+      {canAccessConfig && showConfigPanel && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-6" onClick={() => setShowConfigPanel(false)}>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-4xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700 dark:text-white">
@@ -2631,7 +2634,8 @@ interface HourlyTrend5sPoint {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

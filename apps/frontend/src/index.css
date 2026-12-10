@@ -317,3 +317,23 @@ html.dark .scada-content {
 .scada-wave-dots > span:nth-child(3) {
   animation-delay: 0.32s;
 }
+
+/* Ensure all full-viewport fixed modal/drawer backdrops cover 100% of the screen
+   without any top/edge gap injected by parent Tailwind space-y-* / space-x-* utilities */
+.fixed.inset-0 {
+  margin: 0 !important;
+}
+
+/* Preserve dark translucent backdrop on fixed overlays even when mounted inside .scada-content */
+.scada-content .fixed.inset-0.bg-slate-950\/50 {
+  background-color: rgba(2, 6, 23, 0.5);
+}
+.scada-content .fixed.inset-0.bg-slate-950\/60 {
+  background-color: rgba(2, 6, 23, 0.6);
+}
+.scada-content .fixed.inset-0.bg-slate-950\/70 {
+  background-color: rgba(2, 6, 23, 0.7);
+}
+.scada-content .fixed.inset-0.bg-slate-950\/80 {
+  background-color: rgba(2, 6, 23, 0.8);
+}

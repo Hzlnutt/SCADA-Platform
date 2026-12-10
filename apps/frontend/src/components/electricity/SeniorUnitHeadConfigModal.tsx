@@ -1121,7 +1121,7 @@ export const SeniorUnitHeadConfigModal: React.FC<Props> = ({
         {/* Edit Label Modal Dialog */}
         {editingPm && (
           <div
-            className="fixed inset-0 z-60 flex items-center justify-center bg-black/50 p-4"
+            className="fixed inset-0 z-[60] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-6"
             onClick={() => setEditingPm(null)}
           >
             <div

@@ -1625,7 +1625,7 @@ function StandardMachineStatistics() {
       {/* 5. Custom range Export Excel Modal (Mounted to body via createPortal for true 100% fullscreen overlay without gaps) */}
       {showExportModal && typeof document !== "undefined" && createPortal(
         <div 
-          className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 animate-in fade-in duration-150"
+          className="fixed inset-0 z-[9990] m-0 flex items-center justify-center p-3 sm:p-6 bg-slate-950/60 dark:bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowExportModal(false);
           }}

@@ -232,7 +232,7 @@ export function ElectricityExportModal({ isOpen, onClose, isDark }: Props) {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[99999] w-screen h-screen flex items-center justify-center bg-black/70 dark:bg-black/80 backdrop-blur-md p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-200"
+      className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/65 dark:bg-black/80 backdrop-blur-md p-3 sm:p-6 overflow-y-auto animate-in fade-in duration-200"
       onClick={onClose}
     >
       <div

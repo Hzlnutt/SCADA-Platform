@@ -4,6 +4,11 @@ import {
   BigDataComboChart,
   type BigDataSeriesConfig
 } from "../../components/big-data/BigDataComboChart";
+import {
+  BigDataChartZoomModal,
+  ChartExpandButton,
+  type BigDataZoomChartPayload
+} from "../../components/big-data/BigDataChartZoomModal";
 import { BigDataSubNav } from "../../components/big-data/BigDataSubNav";
 import {
   downloadStyledBigDataExcelApi,
@@ -86,6 +91,7 @@ export default function UtilityBigData2() {
   const [exporting, setExporting] = useState<boolean>(false);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [showDataLabels, setShowDataLabels] = useState<boolean>(true);
+  const [zoomChartId, setZoomChartId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -492,6 +498,113 @@ export default function UtilityBigData2() {
     return +(Math.max(...vals) * 1.18).toFixed(4);
   }, [monthly12]);
 
+  const monthTooltipTitles = useMemo(
+    () => (effectiveYear ? monthLabels.map((m) => `${m} ${effectiveYear}`) : monthLabels),
+    [monthLabels, effectiveYear]
+  );
+
+  const activeZoomChart = useMemo<BigDataZoomChartPayload | null>(() => {
+    if (!zoomChartId) return null;
+    switch (zoomChartId) {
+      case "d2-elec":
+        return {
+          title: `Listrik Bulanan${effectiveYear ? ` (${effectiveYear})` : ""}`,
+          accentBarClass: "bg-sky-500",
+          badgeText: "kWh",
+          badgeClass: "bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300",
+          chartProps: {
+            labels: monthLabels,
+            tooltipTitleLabels: monthTooltipTitles,
+            series: elecMonthlySeries,
+            barScaleMultiplier: 1.2,
+            leftMin: 0,
+            leftAxisLabel: "Konsumsi Listrik (kWh)",
+            leftAxisFormatter: (v) => (v === 0 ? "0" : `${(v / 1e6).toFixed(1)}M`)
+          }
+        };
+      case "d2-gas":
+        return {
+          title: `Gas Bulanan${effectiveYear ? ` (${effectiveYear})` : ""}`,
+          accentBarClass: "bg-amber-500",
+          badgeText: "MMBTu",
+          badgeClass: "bg-amber-100/85 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300",
+          chartProps: {
+            labels: monthLabels,
+            tooltipTitleLabels: monthTooltipTitles,
+            series: gasMonthlySeries,
+            barScaleMultiplier: 1.25,
+            leftMin: 0,
+            leftAxisLabel: "Konsumsi Gas (MMBTu)",
+            leftAxisFormatter: (v) => fmtInt(v)
+          }
+        };
+      case "d2-water":
+        return {
+          title: `Air Bulanan${effectiveYear ? ` (${effectiveYear})` : ""}`,
+          accentBarClass: "bg-emerald-500",
+          badgeText: "m³",
+          badgeClass: "bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+          chartProps: {
+            labels: monthLabels,
+            tooltipTitleLabels: monthTooltipTitles,
+            series: waterMonthlySeries,
+            barScaleMultiplier: 1.22,
+            leftMin: 0,
+            leftAxisLabel: "Konsumsi Air (m³)",
+            leftAxisFormatter: (v) => fmtInt(v)
+          }
+        };
+      case "d2-index-kwh":
+        return {
+          title: `Index kWh / Botol${effectiveYear ? ` (${effectiveYear})` : ""}`,
+          accentBarClass: "bg-sky-500",
+          badgeText: "kWh/btl",
+          badgeClass: "bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300",
+          chartProps: {
+            labels: monthLabels,
+            tooltipTitleLabels: monthTooltipTitles,
+            series: indexKwhSeries,
+            barScaleMultiplier: 1.25,
+            leftMin: 0,
+            leftMax: indexKwhMax,
+            leftAxisLabel: "Index Listrik (kWh / Botol)",
+            leftAxisFormatter: (v) => v.toFixed(3)
+          }
+        };
+      case "d2-index-gw":
+        return {
+          title: `Index MMBTu & m³ / Botol${effectiveYear ? ` (${effectiveYear})` : ""}`,
+          accentBarClass: "bg-teal-500",
+          badgeText: "MMBTu & m³ / btl",
+          badgeClass: "bg-teal-100/85 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300",
+          chartProps: {
+            labels: monthLabels,
+            tooltipTitleLabels: monthTooltipTitles,
+            series: indexGasWaterSeries,
+            barScaleMultiplier: 1.3,
+            leftMin: 0,
+            leftMax: indexGwMax,
+            leftAxisLabel: "Index Gas (MMBTu) & Air (m³) / Botol",
+            leftAxisFormatter: (v) => v.toFixed(4)
+          }
+        };
+      default:
+        return null;
+    }
+  }, [
+    zoomChartId,
+    effectiveYear,
+    monthLabels,
+    monthTooltipTitles,
+    elecMonthlySeries,
+    gasMonthlySeries,
+    waterMonthlySeries,
+    indexKwhSeries,
+    indexKwhMax,
+    indexGasWaterSeries,
+    indexGwMax
+  ]);
+
   const emptyMonthlyPrompt = () => (
     <div className="flex-1 min-h-[270px] rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/35 flex flex-col items-center justify-center gap-2 p-5 text-slate-400 dark:text-slate-500">
       <svg className="w-7 h-7 opacity-45" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -609,15 +722,15 @@ export default function UtilityBigData2() {
         </div>
       </section>
 
-      {/* ROW 1: 3 Modern Stacked KPI Cards (Left) + Full Pivot Table (Right) — ALWAYS rendered */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        {/* 3 Stacked Hero KPI Cards — Uniform large legible typography flush with table */}
-        <div className="xl:col-span-3 flex flex-col gap-3.5">
-          <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
+      {/* ROW 1: 3 Modern Hero KPI Cards + Full Pivot Table — Responsive strip on <2xl, side-by-side on 2xl+ */}
+      <div className="grid grid-cols-1 2xl:grid-cols-12 gap-4 items-stretch">
+        {/* 3 Hero KPI Cards — 1 col mobile, 3 cols tablet/laptop, stacked 3-left on 2xl+ */}
+        <div className="2xl:col-span-3 grid grid-cols-1 sm:grid-cols-3 2xl:grid-cols-1 gap-3.5 min-w-0">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
             <div className="w-1.5 shrink-0 bg-gradient-to-b from-sky-500 to-blue-600" />
-            <div className="flex-1 p-5 flex flex-col justify-center gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="w-10 h-10 rounded-xl bg-sky-100/85 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+            <div className="flex-1 min-w-0 p-4 sm:p-5 flex flex-col justify-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-sky-100/85 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                   <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
                   </svg>
@@ -628,22 +741,22 @@ export default function UtilityBigData2() {
                   prevYear={prevYearRow?.year}
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Bottle Finish Good{effectiveYear ? ` · ${effectiveYear}` : ""}
                 </div>
-                <div className="mt-1 tabular-nums text-[26px] sm:text-[30px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                <div className="mt-1 tabular-nums text-[22px] sm:text-[23px] 2xl:text-[24px] leading-tight font-extrabold tracking-tight text-[#002b5c] dark:text-white break-words">
                   {fmtInt(activeYearRow?.productionBottle)}
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
             <div className="w-1.5 shrink-0 bg-gradient-to-b from-amber-400 to-orange-500" />
-            <div className="flex-1 p-5 flex flex-col justify-center gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="w-10 h-10 rounded-xl bg-amber-100/85 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <div className="flex-1 min-w-0 p-4 sm:p-5 flex flex-col justify-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-100/85 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
                   <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
                   </svg>
@@ -655,22 +768,22 @@ export default function UtilityBigData2() {
                   lowerIsBetter
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Cost Total · IDR
                 </div>
-                <div className="mt-1 tabular-nums text-[26px] sm:text-[30px] font-extrabold tracking-tight text-[#002b5c] dark:text-white whitespace-nowrap">
+                <div className="mt-1 tabular-nums text-[22px] sm:text-[23px] 2xl:text-[24px] leading-tight font-extrabold tracking-tight text-[#002b5c] dark:text-white break-words">
                   {fmtInt(activeYearRow?.totalCostIdr)}
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.08)] transition-all flex">
             <div className="w-1.5 shrink-0 bg-gradient-to-b from-rose-500 to-pink-500" />
-            <div className="flex-1 p-5 flex flex-col justify-center gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="w-10 h-10 rounded-xl bg-rose-100/85 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+            <div className="flex-1 min-w-0 p-4 sm:p-5 flex flex-col justify-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-rose-100/85 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
                   <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z" />
                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 6h.008v.008H6V6z" />
@@ -683,11 +796,11 @@ export default function UtilityBigData2() {
                   lowerIsBetter
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs sm:text-[13px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Cost / Bottle · IDR
                 </div>
-                <div className="mt-1 tabular-nums text-[26px] sm:text-[30px] font-extrabold tracking-tight text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                <div className="mt-1 tabular-nums text-[22px] sm:text-[23px] 2xl:text-[24px] leading-tight font-extrabold tracking-tight text-rose-600 dark:text-rose-400 break-words">
                   {fmtDec(activeYearRow?.costPerBottle, 2)}
                 </div>
               </div>
@@ -696,7 +809,7 @@ export default function UtilityBigData2() {
         </div>
 
         {/* Full 11-Column Yearly Pivot Table */}
-        <section className="xl:col-span-9 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] flex flex-col">
+        <section className="2xl:col-span-9 min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] flex flex-col">
           <div className="h-1 w-full bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-500" />
           <div className="p-4 sm:p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -796,8 +909,8 @@ export default function UtilityBigData2() {
         </section>
       </div>
 
-      {/* ROW 2: 3 Equal-Width Fixed Monthly Consumption Charts (Electricity | Gas | Water) — ZERO horizontal sliders */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch">
+      {/* ROW 2: 3 Fixed Monthly Consumption Charts (Electricity | Gas | Water) — Responsive 1 / 2 / 3 cols */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4 items-stretch">
         {/* Electricity Monthly */}
         <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
           <div className="h-1 w-full bg-gradient-to-r from-sky-500 to-blue-600" />
@@ -813,15 +926,24 @@ export default function UtilityBigData2() {
                   Listrik Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold shrink-0">
-                kWh
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="px-2.5 py-0.5 rounded-full bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold">
+                  kWh
+                </span>
+                {hasMonthlyConsumption && (
+                  <ChartExpandButton
+                    onClick={() => setZoomChartId("d2-elec")}
+                    label="Perbesar grafik Listrik Bulanan"
+                  />
+                )}
+              </div>
             </div>
             {hasMonthlyConsumption ? (
               <BigDataComboChart
                 labels={monthShortLabels}
+                tooltipTitleLabels={monthTooltipTitles}
                 series={elecMonthlySeries}
-                heightClassName="h-80"
+                heightClassName="h-72 sm:h-80"
                 disableHorizontalScroll
                 compact
                 showDataLabels={showDataLabels}
@@ -850,15 +972,24 @@ export default function UtilityBigData2() {
                   Gas Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-100/85 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-xs font-bold shrink-0">
-                MMBTu
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-100/85 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-xs font-bold">
+                  MMBTu
+                </span>
+                {hasMonthlyConsumption && (
+                  <ChartExpandButton
+                    onClick={() => setZoomChartId("d2-gas")}
+                    label="Perbesar grafik Gas Bulanan"
+                  />
+                )}
+              </div>
             </div>
             {hasMonthlyConsumption ? (
               <BigDataComboChart
                 labels={monthShortLabels}
+                tooltipTitleLabels={monthTooltipTitles}
                 series={gasMonthlySeries}
-                heightClassName="h-80"
+                heightClassName="h-72 sm:h-80"
                 disableHorizontalScroll
                 compact
                 showDataLabels={showDataLabels}
@@ -872,8 +1003,8 @@ export default function UtilityBigData2() {
           </div>
         </section>
 
-        {/* Water Monthly */}
-        <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+        {/* Water Monthly — spans full width in 2-col laptop view so no empty orphan cell */}
+        <section className="min-w-0 lg:col-span-2 2xl:col-span-1 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
           <div className="h-1 w-full bg-gradient-to-r from-emerald-500 to-teal-500" />
           <div className="p-4 sm:p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -887,15 +1018,24 @@ export default function UtilityBigData2() {
                   Air Bulanan{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold shrink-0">
-                m³
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100/85 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                  m³
+                </span>
+                {hasMonthlyConsumption && (
+                  <ChartExpandButton
+                    onClick={() => setZoomChartId("d2-water")}
+                    label="Perbesar grafik Air Bulanan"
+                  />
+                )}
+              </div>
             </div>
             {hasMonthlyConsumption ? (
               <BigDataComboChart
                 labels={monthShortLabels}
+                tooltipTitleLabels={monthTooltipTitles}
                 series={waterMonthlySeries}
-                heightClassName="h-80"
+                heightClassName="h-72 sm:h-80"
                 disableHorizontalScroll
                 compact
                 showDataLabels={showDataLabels}
@@ -910,10 +1050,10 @@ export default function UtilityBigData2() {
         </section>
       </div>
 
-      {/* ROW 3: Index Table (Left) + Index kWh Chart (Middle) + Index MMBTu & m3 Chart (Right) — items-stretch flush */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+      {/* ROW 3: Index Table + Index kWh Chart + Index MMBTu & m3 Chart — Responsive 1 / 2 / 3 cols */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-12 gap-4 items-stretch">
         {/* Bottom-Left: Index kWh, MMBTu & m3 Water per Bottle Table */}
-        <section className="xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] flex flex-col">
+        <section className="min-w-0 lg:col-span-2 2xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] flex flex-col">
           <div className="h-1 w-full bg-gradient-to-r from-indigo-500 to-sky-500" />
           <div className="p-4 sm:p-5 flex-1 flex flex-col">
             <div className="flex items-center gap-2.5 mb-3">
@@ -979,7 +1119,7 @@ export default function UtilityBigData2() {
         </section>
 
         {/* Bottom-Middle: Production Bottle vs index_kWh (Monthly) — fixed width, zero slider */}
-        <section className="min-w-0 xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+        <section className="min-w-0 2xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
           <div className="h-1 w-full bg-gradient-to-r from-sky-400 to-cyan-500" />
           <div className="p-4 sm:p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -989,13 +1129,22 @@ export default function UtilityBigData2() {
                   Index kWh / Botol{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold shrink-0">
-                kWh/btl
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="px-2.5 py-0.5 rounded-full bg-sky-100/85 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold">
+                  kWh/btl
+                </span>
+                {hasMonthlyConsumption && (
+                  <ChartExpandButton
+                    onClick={() => setZoomChartId("d2-index-kwh")}
+                    label="Perbesar grafik Index kWh / Botol"
+                  />
+                )}
+              </div>
             </div>
             {hasMonthlyConsumption ? (
               <BigDataComboChart
-                labels={monthLabels.map((m) => m.slice(0, 3))}
+                labels={monthShortLabels}
+                tooltipTitleLabels={monthTooltipTitles}
                 series={indexKwhSeries}
                 fillHeight
                 disableHorizontalScroll
@@ -1013,7 +1162,7 @@ export default function UtilityBigData2() {
         </section>
 
         {/* Bottom-Right: Production Bottle vs Index_MMBTu & Index_m3 (Monthly) — fixed width, zero slider */}
-        <section className="min-w-0 xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
+        <section className="min-w-0 2xl:col-span-4 overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_4px_20px_rgba(15,23,42,0.04)] hover:shadow-[0_8px_28px_rgba(15,23,42,0.07)] transition-shadow flex flex-col">
           <div className="h-1 w-full bg-gradient-to-r from-teal-400 to-emerald-500" />
           <div className="p-4 sm:p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -1023,10 +1172,17 @@ export default function UtilityBigData2() {
                   Index MMBTu &amp; m³ / Botol{effectiveYear ? ` (${effectiveYear})` : ""}
                 </h3>
               </div>
+              {hasMonthlyConsumption && (
+                <ChartExpandButton
+                  onClick={() => setZoomChartId("d2-index-gw")}
+                  label="Perbesar grafik Index MMBTu & m³ / Botol"
+                />
+              )}
             </div>
             {hasMonthlyConsumption ? (
               <BigDataComboChart
-                labels={monthLabels.map((m) => m.slice(0, 3))}
+                labels={monthShortLabels}
+                tooltipTitleLabels={monthTooltipTitles}
                 series={indexGasWaterSeries}
                 fillHeight
                 disableHorizontalScroll
@@ -1043,6 +1199,13 @@ export default function UtilityBigData2() {
           </div>
         </section>
       </div>
+
+      <BigDataChartZoomModal
+        chart={activeZoomChart}
+        showDataLabels={showDataLabels}
+        onToggleDataLabels={() => setShowDataLabels((prev) => !prev)}
+        onClose={() => setZoomChartId(null)}
+      />
     </div>
   );
 }

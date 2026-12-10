@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+
 type ConfirmDialogProps = {
   open: boolean;
   title: string;
@@ -17,12 +19,12 @@ export const ConfirmDialog = ({
   onConfirm,
   onCancel
 }: ConfirmDialogProps) => {
-  if (!open) {
+  if (!open || typeof document === "undefined") {
     return null;
   }
 
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+  return createPortal(
+    <div className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/55 p-3 sm:p-6 backdrop-blur-md">
       <div className="w-full max-w-sm rounded-2xl border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-[0_20px_60px_rgba(0,0,0,0.2)]">
         <div className="text-sm font-semibold text-[#002b5c] dark:text-slate-100">{title}</div>
         {description ? (
@@ -45,6 +47,7 @@ export const ConfirmDialog = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

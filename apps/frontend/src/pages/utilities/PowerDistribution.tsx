@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { usePageActive } from "../../hooks/usePageActive";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { Line, Bar } from "react-chartjs-2";
@@ -1355,9 +1356,17 @@ function DetailRecordModal({ transformer, onClose, isDark, coverageList, onSaveS
     },
   }), [isDark, activeTab, modalWindowRange, formatModalWibTick, formatModalWibTooltip]);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-6xl rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-6"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-6xl rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-4 mb-4 flex-shrink-0">
           <div className="flex items-center gap-3">
@@ -1664,7 +1673,8 @@ function DetailRecordModal({ transformer, onClose, isDark, coverageList, onSaveS
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -4356,10 +4366,10 @@ export default function PowerDistribution() {
         </div>
       </section>
 
-      {/* ZOOM MODAL FOR SECTION C */}
-      {bottomZoomChart && (
+      {/* ZOOM MODAL FOR SECTION C (Portal to body for zero edge/top gap) */}
+      {bottomZoomChart && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-4 md:p-6 animate-in fade-in duration-200"
           onClick={() => setBottomZoomChart(null)}
         >
           <div
@@ -4477,7 +4487,8 @@ export default function PowerDistribution() {
               <span className="text-[11px]">Tekan <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] border border-slate-200 dark:border-slate-700">ESC</kbd> untuk menutup</span>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* DETAIL MODAL IF OPENED */}
@@ -4493,8 +4504,8 @@ export default function PowerDistribution() {
       )}
 
       {/* CONFIG LOAD LIMITS MODAL */}
-      {canAccessConfig && showConfigModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setShowConfigModal(false)}>
+      {canAccessConfig && showConfigModal && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 z-[9990] m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-6" onClick={() => setShowConfigModal(false)}>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700 dark:text-white">
@@ -4551,7 +4562,8 @@ export default function PowerDistribution() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

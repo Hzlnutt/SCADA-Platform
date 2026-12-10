@@ -39,12 +39,14 @@ function getOrCreateBigDataTooltipEl(): HTMLDivElement {
     el.id = BIGDATA_TOOLTIP_EL_ID;
     el.style.position = "fixed";
     el.style.pointerEvents = "none";
-    el.style.zIndex = "9999";
+    el.style.zIndex = "10050";
     el.style.opacity = "0";
     el.style.visibility = "hidden";
     el.style.left = "0px";
     el.style.top = "0px";
     document.body.appendChild(el);
+  } else {
+    el.style.zIndex = "10050";
   }
   if (!scrollHideBound && typeof window !== "undefined") {
     scrollHideBound = true;
@@ -77,13 +79,15 @@ export interface BigDataSeriesConfig {
   barLabelPosition?: "bottom" | "top";
 }
 
-interface BigDataComboChartProps {
+export interface BigDataComboChartProps {
   labels: string[];
+  tooltipTitleLabels?: string[];
   series: BigDataSeriesConfig[];
   heightClassName?: string;
   minWidthClassName?: string;
   disableHorizontalScroll?: boolean;
   compact?: boolean;
+  zoomMode?: boolean;
   fillHeight?: boolean;
   showDataLabels?: boolean;
   leftAxisFormatter?: (val: number) => string;
@@ -101,6 +105,7 @@ interface BigDataComboChartProps {
 interface DataLabelsPluginOpts {
   enabled?: boolean;
   isDark?: boolean;
+  zoomMode?: boolean;
   seriesMeta?: BigDataSeriesConfig[];
 }
 
@@ -162,8 +167,9 @@ const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
         const py = pos.y;
         if (px < chartArea.left - 16 || px > chartArea.right + 16) return;
 
+        const zoomBoost = opts.zoomMode ? 1.8 : 0;
         if (cfg.type === "bar") {
-          const barSize = (cfg.labelFontSize ?? 10.5) + 0.8;
+          const barSize = (cfg.labelFontSize ?? 10.5) + 0.8 + zoomBoost;
           ctx.font = `700 ${barSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
           const yPos =
             cfg.barLabelPosition === "top"
@@ -176,7 +182,7 @@ const bigDataPointLabelsPlugin: Plugin<"bar", DataLabelsPluginOpts> = {
           ctx.fillStyle = opts.isDark ? "rgba(241, 245, 249, 0.96)" : "rgba(15, 23, 42, 0.92)";
           ctx.fillText(text, px, yPos);
         } else {
-          const lineSize = (cfg.labelFontSize ?? 11) + 0.8;
+          const lineSize = (cfg.labelFontSize ?? 11) + 0.8 + zoomBoost;
           ctx.font = `700 ${lineSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
           const offset = cfg.labelOffsetY ?? -10;
           const minTopY = offset < 0 ? chartArea.top - 4 : chartArea.top + 4;
@@ -204,11 +210,13 @@ const BIGDATA_CHART_PLUGINS: Plugin<"bar">[] = [
 
 export function BigDataComboChart({
   labels,
+  tooltipTitleLabels,
   series,
   heightClassName = "h-64",
   minWidthClassName = "min-w-[520px]",
   disableHorizontalScroll = false,
   compact = false,
+  zoomMode = false,
   fillHeight = false,
   showDataLabels = true,
   leftAxisFormatter,
@@ -227,8 +235,10 @@ export function BigDataComboChart({
   const ownerId = useId();
   const isDarkRef = useRef(isDark);
   const seriesRef = useRef(series);
+  const tooltipTitlesRef = useRef(tooltipTitleLabels);
   isDarkRef.current = isDark;
   seriesRef.current = series;
+  tooltipTitlesRef.current = tooltipTitleLabels;
 
   useEffect(() => {
     return () => hideBigDataTooltip(ownerId);
@@ -330,7 +340,12 @@ export function BigDataComboChart({
       };
 
       const parts: string[] = [];
-      const titles: string[] = (tooltip.title || []).filter(Boolean);
+      const firstDataIdx = dataPoints[0]?.dataIndex;
+      const mappedTitle =
+        typeof firstDataIdx === "number" && tooltipTitlesRef.current?.[firstDataIdx]
+          ? [tooltipTitlesRef.current[firstDataIdx]]
+          : null;
+      const titles: string[] = mappedTitle ?? (tooltip.title || []).filter(Boolean);
       if (titles.length > 0) {
         parts.push(
           `<div style="font-size:15px;font-weight:700;margin-bottom:9px;padding-bottom:7px;border-bottom:1px solid ${dividerCol};color:${textPrimary};">${titles
@@ -455,12 +470,12 @@ export function BigDataComboChart({
           data: s.data,
           borderColor: s.color,
           backgroundColor: s.fillColor ?? s.color,
-          borderWidth: s.borderWidth ?? 2.6,
+          borderWidth: zoomMode ? Math.max(2.8, (s.borderWidth ?? 2.6) + 0.4) : (s.borderWidth ?? 2.6),
           borderDash: s.dashed ? [6, 4] : undefined,
           borderCapStyle: "round" as const,
           borderJoinStyle: "round" as const,
-          pointRadius: s.pointRadius ?? (s.dashed ? 0 : compact ? 3.2 : 4),
-          pointHoverRadius: s.dashed ? 0 : 7,
+          pointRadius: s.pointRadius ?? (s.dashed ? 0 : zoomMode ? 5 : compact ? 3 : 4),
+          pointHoverRadius: s.dashed ? 0 : zoomMode ? 8 : 7,
           pointHoverBorderWidth: 3,
           pointBackgroundColor: isDark ? "#0f172a" : "#ffffff",
           pointBorderColor: s.color,
@@ -472,7 +487,7 @@ export function BigDataComboChart({
         };
       })
     };
-  }, [labels, series, isDark]);
+  }, [labels, series, isDark, compact, zoomMode]);
 
   const options = useMemo<ChartOptions<"bar">>(() => {
     const gridColor = isDark ? "rgba(148, 163, 184, 0.11)" : "rgba(100, 116, 139, 0.13)";
@@ -484,12 +499,13 @@ export function BigDataComboChart({
         grid: { display: false },
         ticks: {
           color: tickColor,
-          padding: 6,
-          autoSkip: false,
+          padding: zoomMode ? 8 : 5,
+          autoSkip: !zoomMode,
+          autoSkipPadding: compact ? 4 : 8,
           maxRotation: 0,
           minRotation: 0,
           font: {
-            size: compact ? 11.5 : 13,
+            size: zoomMode ? 13.5 : compact ? 11 : 12.5,
             weight: "bold",
             family: "Plus Jakarta Sans, sans-serif"
           }
@@ -508,13 +524,13 @@ export function BigDataComboChart({
               display: true,
               text: leftAxisLabel,
               color: tickColor,
-              font: { size: compact ? 11.5 : 12.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
+              font: { size: zoomMode ? 13.5 : compact ? 11 : 12, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
             }
           : undefined,
         ticks: {
           color: tickColor,
-          padding: compact ? 4 : 6,
-          font: { size: compact ? 11.5 : 12.5, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
+          padding: zoomMode ? 8 : compact ? 4 : 6,
+          font: { size: zoomMode ? 13 : compact ? 11 : 12, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
           callback: (val: number | string) => {
             const num = Number(val);
             if (!Number.isFinite(num)) return String(val);
@@ -550,12 +566,12 @@ export function BigDataComboChart({
               display: true,
               text: rightAxisLabel,
               color: rColor,
-              font: { size: 12.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
+              font: { size: zoomMode ? 13.5 : compact ? 11 : 12, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
             }
           : undefined,
         ticks: {
           color: rColor,
-          font: { size: 12.5, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
+          font: { size: zoomMode ? 13 : compact ? 11 : 12, weight: 600, family: "Plus Jakarta Sans, sans-serif" },
           callback: (val: number | string) => {
             const num = Number(val);
             if (!Number.isFinite(num)) return String(val);
@@ -570,10 +586,10 @@ export function BigDataComboChart({
       maintainAspectRatio: false,
       layout: {
         padding: {
-          top: 8,
-          right: compact ? 10 : 8,
-          left: compact ? 6 : 4,
-          bottom: 2
+          top: zoomMode ? 14 : 8,
+          right: zoomMode ? 16 : compact ? 8 : 8,
+          left: zoomMode ? 12 : compact ? 4 : 4,
+          bottom: zoomMode ? 6 : 2
         }
       },
       interaction: {
@@ -585,11 +601,11 @@ export function BigDataComboChart({
           position: "top",
           labels: {
             usePointStyle: true,
-            boxWidth: compact ? 9 : 11,
-            boxHeight: compact ? 9 : 11,
-            padding: compact ? 9 : 14,
+            boxWidth: zoomMode ? 12 : compact ? 8 : 10,
+            boxHeight: zoomMode ? 12 : compact ? 8 : 10,
+            padding: zoomMode ? 18 : compact ? 8 : 12,
             color: isDark ? "#e2e8f0" : "#1e293b",
-            font: { size: compact ? 11.5 : 13, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
+            font: { size: zoomMode ? 13.5 : compact ? 11 : 12.5, weight: "bold", family: "Plus Jakarta Sans, sans-serif" }
           }
         },
         tooltip: {
@@ -601,6 +617,7 @@ export function BigDataComboChart({
         bigDataPointLabels: {
           enabled: showDataLabels,
           isDark,
+          zoomMode,
           seriesMeta: series
         }
       } as any,
@@ -622,6 +639,7 @@ export function BigDataComboChart({
     showDataLabels,
     series,
     compact,
+    zoomMode,
     externalTooltipHandler
   ]);
 
