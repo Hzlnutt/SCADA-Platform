@@ -18,6 +18,7 @@ import { getElectricityExportData, generateElectricityExcelWorkbook } from "./el
 import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive } from "../../core/scheduler";
 import { computeGasMmbtu } from "../../utils/gasFormula";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
+import { buildMaskedReportColumnSql, ReportTelemetryColumn } from "./report-parameter-cutoffs";
 
 export const getAnalyticsSummaryHandler = async (
   _req: Request,
@@ -1601,8 +1602,16 @@ export const getElectricityReportHandler = async (
     };
 
     // 1. Query electric_pm_telemetry / minute with exact timestamp deduplication (no double-counting :00:00)
-    //    and pure raw actual values (zero sanitization/clamping/interpolation) + Standar A cumulative energy delta
+    //    and pure raw actual values (zero sanitization/clamping/interpolation) + Standar A cumulative energy delta.
+    //    Pre-fix fake register windows (see report-parameter-cutoffs.ts) are masked to NULL at display/query
+    //    time ONLY — PostgreSQL rows are never altered.
     const isExplicitCubicle = ["pm410", "pm411", "pm412", "incoming cubicle wf1", "incoming cubicle wf2", "incoming cubicle pln"].includes(tag.toLowerCase());
+    const maskCol = (col: ReportTelemetryColumn) =>
+      buildMaskedReportColumnSql(col, {
+        pmColExpr: "pm_id_u",
+        tsColExpr: "t_stamp",
+        targetPmId
+      });
     let queryRows: any[] = [];
     if (!(isExplicitCubicle && (!machine || machine === "all"))) {
       try {
@@ -1638,10 +1647,43 @@ export const getElectricityReportHandler = async (
               AND t_stamp >= $3::timestamp AND t_stamp <= (($4 || ' 23:59:59')::timestamp + INTERVAL '2 hours')
               AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
           ),
-          raw_pm AS (
+          raw_pm_dedup AS (
             SELECT DISTINCT ON (pm_id_u, t_stamp) *
             FROM raw_pm_union
             ORDER BY pm_id_u, t_stamp ASC, src_prio ASC
+          ),
+          raw_pm AS (
+            SELECT
+              src_prio,
+              pm_id_u,
+              t_stamp,
+              ${maskCol("volt_ab")},
+              ${maskCol("volt_bc")},
+              ${maskCol("volt_ca")},
+              ${maskCol("volt_ll")},
+              ${maskCol("volt_an")},
+              ${maskCol("volt_bn")},
+              ${maskCol("volt_cn")},
+              ${maskCol("volt_ln")},
+              ${maskCol("current_a")},
+              ${maskCol("current_b")},
+              ${maskCol("current_c")},
+              ${maskCol("current_unbalance")},
+              ${maskCol("active_power_total")},
+              ${maskCol("reactive_power_total")},
+              ${maskCol("apparent_power_total")},
+              ${maskCol("power_factor")},
+              ${maskCol("frequency")},
+              ${maskCol("thd_volt_a")},
+              ${maskCol("thd_volt_b")},
+              ${maskCol("thd_volt_c")},
+              ${maskCol("thd_current_a")},
+              ${maskCol("thd_current_b")},
+              ${maskCol("thd_current_c")},
+              ${maskCol("active_energy")},
+              ${maskCol("kvarh")},
+              ${maskCol("kvah")}
+            FROM raw_pm_dedup
           ),
           hourly_dedup AS (
             SELECT
