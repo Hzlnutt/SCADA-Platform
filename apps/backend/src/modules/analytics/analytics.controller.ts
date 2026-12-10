@@ -18,7 +18,7 @@ import { getElectricityExportData, generateElectricityExcelWorkbook } from "./el
 import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive } from "../../core/scheduler";
 import { computeGasMmbtu } from "../../utils/gasFormula";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
-import { buildMaskedReportColumnSql, ReportTelemetryColumn } from "./report-parameter-cutoffs";
+import { buildMaskedReportColumnSql, getReportCategoryParams, ReportTelemetryColumn } from "./report-parameter-cutoffs";
 
 export const getAnalyticsSummaryHandler = async (
   _req: Request,
@@ -1606,13 +1606,42 @@ export const getElectricityReportHandler = async (
     //    Pre-fix fake register windows (see report-parameter-cutoffs.ts) are masked to NULL at display/query
     //    time ONLY — PostgreSQL rows are never altered.
     const isExplicitCubicle = ["pm410", "pm411", "pm412", "incoming cubicle wf1", "incoming cubicle wf2", "incoming cubicle pln"].includes(tag.toLowerCase());
+    const categoryParams = getReportCategoryParams(category);
     const maskCol = (col: ReportTelemetryColumn) =>
       buildMaskedReportColumnSql(col, {
         pmColExpr: "pm_id_u",
         tsColExpr: "t_stamp",
         targetPmId
       });
+
+    // Per-parameter valid min/max timestamp SQL snippets for the active report category
+    const hourlyParamMinMaxSql = categoryParams
+      .map(
+        (p) =>
+          `MIN(t_stamp) FILTER (WHERE ${p.dbCol} IS NOT NULL) AS min_ts_${p.key},\n              MAX(t_stamp) FILTER (WHERE ${p.dbCol} IS NOT NULL) AS max_ts_${p.key}`
+      )
+      .join(",\n              ");
+    const leadParamMinSql = categoryParams
+      .map(
+        (p) =>
+          `LEAD(min_ts_${p.key}) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) AS next_min_ts_${p.key}`
+      )
+      .join(",\n              ");
+    const slotParamRangeSql = categoryParams
+      .map(
+        (p) =>
+          `min_ts_${p.key} AS slot_start_${p.key},\n              CASE\n                WHEN min_ts_${p.key} IS NULL THEN NULL\n                WHEN next_min_ts_${p.key} IS NOT NULL AND next_bucket = h_bucket + INTERVAL '1 hour' AND next_min_ts_${p.key} = h_bucket + INTERVAL '1 hour'\n                  THEN GREATEST(max_ts_${p.key}, h_bucket + INTERVAL '59 minutes')\n                ELSE max_ts_${p.key}\n              END AS slot_end_${p.key}`
+      )
+      .join(",\n              ");
+    const finalParamMinMaxSql = categoryParams
+      .map(
+        (p) =>
+          `to_char(MIN(slot_start_${p.key}), 'YYYY-MM-DD HH24:MI') AS min_ts_${p.key},\n            to_char(MAX(slot_end_${p.key}), 'YYYY-MM-DD HH24:MI') AS max_ts_${p.key}`
+      )
+      .join(",\n            ");
+
     let queryRows: any[] = [];
+    let isFromPmTable = false;
     if (!(isExplicitCubicle && (!machine || machine === "all"))) {
       try {
         const pmSql = `
@@ -1719,7 +1748,8 @@ export const getElectricityReportHandler = async (
               (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1] as first_kvah,
               (ARRAY_AGG(kvah ORDER BY t_stamp DESC) FILTER (WHERE kvah IS NOT NULL))[1] as last_kvah,
               MIN(t_stamp) as h_min_ts,
-              MAX(t_stamp) as h_max_ts
+              MAX(t_stamp) as h_max_ts,
+              ${hourlyParamMinMaxSql}
             FROM raw_pm
             GROUP BY pm_id_u, date_trunc('hour', t_stamp)
           ),
@@ -1729,7 +1759,8 @@ export const getElectricityReportHandler = async (
               LEAD(first_e) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_e,
               LEAD(first_kvarh) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_kvarh,
               LEAD(first_kvah) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_first_kvah,
-              LEAD(h_bucket) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_bucket
+              LEAD(h_bucket) OVER (PARTITION BY pm_id_u ORDER BY h_bucket) as next_bucket,
+              ${leadParamMinSql}
             FROM hourly_dedup
           ),
           hourly_energy AS (
@@ -1741,6 +1772,7 @@ export const getElectricityReportHandler = async (
                   THEN GREATEST(h_max_ts, h_bucket + INTERVAL '59 minutes')
                 ELSE h_max_ts
               END as slot_end,
+              ${slotParamRangeSql},
               volt_ab, volt_bc, volt_ca, volt_ll,
               volt_an, volt_bn, volt_cn, volt_ln,
               current_a, current_b, current_c, current_unbalance,
@@ -1802,6 +1834,7 @@ export const getElectricityReportHandler = async (
             ROUND(SUM(h_kwh)::numeric, 2) AS kwh,
             ROUND(SUM(h_kvarh)::numeric, 2) AS kvarh,
             ROUND(SUM(h_kvah)::numeric, 2) AS kvah,
+            ${finalParamMinMaxSql},
             COUNT(*) as sample_count
           FROM hourly_energy
           GROUP BY date_trunc('${truncUnit}', h_bucket)
@@ -1810,6 +1843,7 @@ export const getElectricityReportHandler = async (
         const pmRes = await pool.query(pmSql, [targetPmId || "%", targetGroup || "%", `${startDate} 00:00:00`, endDate]);
         if (pmRes.rows.length > 0) {
           queryRows = pmRes.rows;
+          isFromPmTable = true;
         }
       } catch (e) {
         // Fallback
@@ -2065,54 +2099,101 @@ export const getElectricityReportHandler = async (
       return "-";
     };
 
-    const result = queryRows.map((r: any) => {
-      const dateStr = r.date_str || "";
-      const timestampRange = buildTimestampRange(dateStr, r.actual_min_ts, r.actual_max_ts);
+    const result = queryRows
+      .map((r: any) => {
+        const dateStr = r.date_str || "";
 
-      const kwVal = r.kw !== null ? Number(r.kw) : null;
-      const kvarVal = r.kvar !== null ? Number(r.kvar) : null;
-      const kvaVal = r.kva !== null ? Number(r.kva) : null;
-      const kwhVal = r.kwh !== null ? Number(r.kwh) : null;
-      const kvarhVal = r.kvarh !== null ? Number(r.kvarh) : null;
-      const kvahVal = r.kvah !== null ? Number(r.kvah) : null;
+        const kwVal = r.kw !== null ? Number(r.kw) : null;
+        const kvarVal = r.kvar !== null ? Number(r.kvar) : null;
+        const kvaVal = r.kva !== null ? Number(r.kva) : null;
+        const kwhVal = r.kwh !== null ? Number(r.kwh) : null;
+        const kvarhVal = r.kvarh !== null ? Number(r.kvarh) : null;
+        const kvahVal = r.kvah !== null ? Number(r.kvah) : null;
 
-      return {
-        date: dateStr,
-        timestamp: timestampRange,
-        tag: tagLabel,
-        // Energy tab
-        kwh: kwhVal !== null ? +kwhVal.toFixed(2) : null,
-        kvarh: kvarhVal !== null ? +kvarhVal.toFixed(2) : null,
-        kvah: kvahVal !== null ? +kvahVal.toFixed(2) : null,
-        // Tegangan tab: 380V and 230V - purely raw telemetry, 2 exact decimals
-        vr: r.vr !== null ? +Number(r.vr).toFixed(2) : null,
-        vs: r.vs !== null ? +Number(r.vs).toFixed(2) : null,
-        vt: r.vt !== null ? +Number(r.vt).toFixed(2) : null,
-        vrs: r.vrs !== null ? +Number(r.vrs).toFixed(2) : null,
-        vst: r.vst !== null ? +Number(r.vst).toFixed(2) : null,
-        vtr: r.vtr !== null ? +Number(r.vtr).toFixed(2) : null,
-        vll_avg: r.vll_avg !== null ? +Number(r.vll_avg).toFixed(2) : null,
-        vln_avg: r.vln_avg !== null ? +Number(r.vln_avg).toFixed(2) : null,
-        // Ampere tab: 2 exact decimals
-        ir: r.ir !== null ? +Number(r.ir).toFixed(2) : null,
-        is: r.is_val !== null ? +Number(r.is_val).toFixed(2) : null,
-        it: r.it !== null ? +Number(r.it).toFixed(2) : null,
-        in: r.in_val !== null ? +Number(r.in_val).toFixed(2) : null,
-        // THD tab: Normalized percentages
-        thdv_r: normalizeThd(r.thdv_r),
-        thdv_s: normalizeThd(r.thdv_s),
-        thdv_t: normalizeThd(r.thdv_t),
-        thdi_r: normalizeThd(r.thdi_r),
-        thdi_s: normalizeThd(r.thdi_s),
-        thdi_t: normalizeThd(r.thdi_t),
-        // Daya tab: 2 exact decimals for kW/kVAR/kVA/Freq, 3 exact decimals for PF
-        kw: kwVal !== null ? +kwVal.toFixed(2) : null,
-        kvar: kvarVal !== null ? +kvarVal.toFixed(2) : null,
-        kva: kvaVal !== null ? +kvaVal.toFixed(2) : null,
-        pf: r.pf !== null ? +Number(r.pf).toFixed(3) : null,
-        freq: r.freq !== null ? +Number(r.freq).toFixed(2) : null,
-      };
-    });
+        const rowObj: Record<string, any> = {
+          date: dateStr,
+          timestamp: buildTimestampRange(dateStr, r.actual_min_ts, r.actual_max_ts),
+          tag: tagLabel,
+          // Energy tab
+          kwh: kwhVal !== null ? +kwhVal.toFixed(2) : null,
+          kvarh: kvarhVal !== null ? +kvarhVal.toFixed(2) : null,
+          kvah: kvahVal !== null ? +kvahVal.toFixed(2) : null,
+          // Tegangan tab: 380V and 230V - purely raw telemetry, 2 exact decimals
+          vr: r.vr !== null ? +Number(r.vr).toFixed(2) : null,
+          vs: r.vs !== null ? +Number(r.vs).toFixed(2) : null,
+          vt: r.vt !== null ? +Number(r.vt).toFixed(2) : null,
+          vrs: r.vrs !== null ? +Number(r.vrs).toFixed(2) : null,
+          vst: r.vst !== null ? +Number(r.vst).toFixed(2) : null,
+          vtr: r.vtr !== null ? +Number(r.vtr).toFixed(2) : null,
+          vll_avg: r.vll_avg !== null ? +Number(r.vll_avg).toFixed(2) : null,
+          vln_avg: r.vln_avg !== null ? +Number(r.vln_avg).toFixed(2) : null,
+          // Ampere tab: 2 exact decimals
+          ir: r.ir !== null ? +Number(r.ir).toFixed(2) : null,
+          is: r.is_val !== null ? +Number(r.is_val).toFixed(2) : null,
+          it: r.it !== null ? +Number(r.it).toFixed(2) : null,
+          in: r.in_val !== null ? +Number(r.in_val).toFixed(2) : null,
+          // THD tab: Normalized percentages
+          thdv_r: normalizeThd(r.thdv_r),
+          thdv_s: normalizeThd(r.thdv_s),
+          thdv_t: normalizeThd(r.thdv_t),
+          thdi_r: normalizeThd(r.thdi_r),
+          thdi_s: normalizeThd(r.thdi_s),
+          thdi_t: normalizeThd(r.thdi_t),
+          // Daya tab: 2 exact decimals for kW/kVAR/kVA/Freq, 3 exact decimals for PF
+          kw: kwVal !== null ? +kwVal.toFixed(2) : null,
+          kvar: kvarVal !== null ? +kvarVal.toFixed(2) : null,
+          kva: kvaVal !== null ? +kvaVal.toFixed(2) : null,
+          pf: r.pf !== null ? +Number(r.pf).toFixed(3) : null,
+          freq: r.freq !== null ? +Number(r.freq).toFixed(2) : null,
+        };
+
+        if (isFromPmTable && categoryParams.length > 0) {
+          const activeEntries: { key: string; label: string; minTs: string; maxTs: string; range: string }[] = [];
+          for (const p of categoryParams) {
+            const val = rowObj[p.key];
+            const pMin = typeof r[`min_ts_${p.key}`] === "string" ? r[`min_ts_${p.key}`].trim() : "";
+            const pMax = typeof r[`max_ts_${p.key}`] === "string" ? r[`max_ts_${p.key}`].trim() : "";
+            if (val !== null && val !== undefined && pMin && pMax) {
+              activeEntries.push({
+                key: p.key,
+                label: p.label,
+                minTs: pMin,
+                maxTs: pMax,
+                range: buildTimestampRange(dateStr, pMin, pMax)
+              });
+            }
+          }
+
+          // Omit rows where ALL parameters of the active category are null (e.g. pre-fix masked day with no valid values)
+          if (activeEntries.length === 0) {
+            return null;
+          }
+
+          // Use the active category's actual valid min..max window for the row TIMESTAMP
+          let catMinTs = activeEntries[0].minTs;
+          let catMaxTs = activeEntries[0].maxTs;
+          for (const e of activeEntries) {
+            if (e.minTs < catMinTs) catMinTs = e.minTs;
+            if (e.maxTs > catMaxTs) catMaxTs = e.maxTs;
+          }
+          const categoryTimestamp = buildTimestampRange(dateStr, catMinTs, catMaxTs);
+          rowObj.timestamp = categoryTimestamp;
+
+          // Attach per-parameter breakdown ONLY when active parameters have differing time ranges
+          const distinctRanges = new Set(activeEntries.map((e) => e.range));
+          if (distinctRanges.size > 1) {
+            rowObj.paramTimestamps = activeEntries.map((e) => ({
+              key: e.key,
+              label: e.label,
+              range: e.range,
+              isPartial: e.range !== categoryTimestamp
+            }));
+          }
+        }
+
+        return rowObj;
+      })
+      .filter((row): row is Record<string, any> => row !== null);
 
     res.json({ data: result });
   } catch (err) {

@@ -18,6 +18,20 @@ type TagOption = {
   area: string;
 };
 type GranularityOption = { id: string; label: string };
+type ParamTimestampEntry = {
+  key: string;
+  label: string;
+  range: string;
+  isPartial?: boolean;
+};
+type TimestampTooltipState = {
+  date: string;
+  mainRange: string;
+  items: ParamTimestampEntry[];
+  top: number;
+  left: number;
+  placement: "top" | "bottom";
+};
 
 /* ═══════════ CONSTANTS ═══════════ */
 const TAGS: TagOption[] = [
@@ -401,6 +415,75 @@ export default function ElectricityReport() {
   const [data, setData] = useState<Record<string, any>[]>([]);
   const [hasFiltered, setHasFiltered] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [hoveredTsTooltip, setHoveredTsTooltip] = useState<TimestampTooltipState | null>(null);
+
+  useEffect(() => {
+    if (!hoveredTsTooltip) return;
+    const dismiss = () => setHoveredTsTooltip(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismiss();
+    };
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("click", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("click", dismiss);
+    };
+  }, [hoveredTsTooltip]);
+
+  useEffect(() => {
+    setHoveredTsTooltip(null);
+  }, [activeCategory, selectedFactory, selectedTag, selectedGranularity, dateStart, dateEnd]);
+
+  const getRowPartialParamTimestamps = useCallback(
+    (row: Record<string, any>, visibleCols: { key: string; label: string }[]): ParamTimestampEntry[] => {
+      const rawList = Array.isArray(row?.paramTimestamps) ? (row.paramTimestamps as ParamTimestampEntry[]) : [];
+      if (rawList.length <= 1) return [];
+      const visibleKeyMap = new Map(visibleCols.map((c) => [c.key, c.label]));
+      const filtered = rawList
+        .filter((item) => visibleKeyMap.has(item.key))
+        .map((item) => ({
+          ...item,
+          label: visibleKeyMap.get(item.key) ?? item.label,
+        }));
+      if (filtered.length <= 1) return [];
+      const uniqueRanges = new Set(filtered.map((item) => item.range));
+      if (uniqueRanges.size <= 1) return [];
+      const mainRange = String(row.timestamp ?? "");
+      return filtered.map((item) => ({
+        ...item,
+        isPartial: item.range !== mainRange,
+      }));
+    },
+    []
+  );
+
+  const openTsTooltip = useCallback(
+    (anchorEl: HTMLElement, row: Record<string, any>, items: ParamTimestampEntry[]) => {
+      const rect = anchorEl.getBoundingClientRect();
+      const tooltipWidth = 284;
+      const estimatedHeight = 62 + items.length * 26;
+      const spaceAbove = rect.top;
+      const placement: "top" | "bottom" = spaceAbove > estimatedHeight + 16 ? "top" : "bottom";
+      const rawLeft = rect.left + rect.width / 2 - tooltipWidth / 2;
+      const clampedLeft = Math.max(12, Math.min(rawLeft, window.innerWidth - tooltipWidth - 12));
+      const top = placement === "top" ? rect.top - 8 : rect.bottom + 8;
+
+      setHoveredTsTooltip({
+        date: String(row.date ?? "-"),
+        mainRange: String(row.timestamp ?? "-"),
+        items,
+        top,
+        left: clampedLeft,
+        placement,
+      });
+    },
+    []
+  );
 
   const handleFilter = useCallback(async () => {
     if (!effectiveTag) return;
@@ -943,11 +1026,52 @@ export default function ElectricityReport() {
                                 : "text-slate-800 dark:text-slate-200"
                             }
                           >
-                            {col.key === "timestamp" ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 text-[11px] font-bold">
-                                {row[col.key] ?? "-"}
-                              </span>
-                            ) : (
+                            {col.key === "timestamp" ? (() => {
+                              const partialItems = getRowPartialParamTimestamps(row, columns);
+                              if (partialItems.length > 1) {
+                                return (
+                                  <button
+                                    type="button"
+                                    onMouseEnter={(e) => openTsTooltip(e.currentTarget, row, partialItems)}
+                                    onMouseLeave={() => setHoveredTsTooltip(null)}
+                                    onFocus={(e) => openTsTooltip(e.currentTarget, row, partialItems)}
+                                    onBlur={() => setHoveredTsTooltip(null)}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (
+                                        hoveredTsTooltip?.date === String(row.date ?? "-") &&
+                                        hoveredTsTooltip?.mainRange === String(row.timestamp ?? "-")
+                                      ) {
+                                        setHoveredTsTooltip(null);
+                                      } else {
+                                        openTsTooltip(e.currentTarget, row, partialItems);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/15 text-[11px] font-bold transition-colors cursor-help"
+                                  >
+                                    <span>{row[col.key] ?? "-"}</span>
+                                    <svg
+                                      className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 flex-shrink-0"
+                                      fill="none"
+                                      viewBox="0 0 24 24"
+                                      stroke="currentColor"
+                                      strokeWidth="2.2"
+                                    >
+                                      <path
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z"
+                                      />
+                                    </svg>
+                                  </button>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 text-[11px] font-bold">
+                                  {row[col.key] ?? "-"}
+                                </span>
+                              );
+                            })() : (
                               <span>{isTextCol ? row[col.key] : fmtNum(row[col.key], col.key === "pf" ? 3 : 2)}</span>
                             )}
                           </td>
@@ -976,6 +1100,61 @@ export default function ElectricityReport() {
           )}
         </div>
       </div>
+
+      {/* Floating Per-Parameter Partial Duration Tooltip (unclipped across scroll containers) */}
+      {hoveredTsTooltip && (
+        <div
+          role="tooltip"
+          translate="no"
+          className="notranslate fixed z-[120] pointer-events-none w-[284px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl p-3 text-xs"
+          style={{
+            top: hoveredTsTooltip.top,
+            left: hoveredTsTooltip.left,
+            transform: hoveredTsTooltip.placement === "top" ? "translateY(-100%)" : "none",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
+            <span className="font-extrabold text-slate-800 dark:text-slate-100 tracking-tight">
+              Durasi Data per Parameter
+            </span>
+            <span className="font-mono text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              {hoveredTsTooltip.date}
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {hoveredTsTooltip.items.map((item) => (
+              <div key={item.key} className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                      item.isPartial ? "bg-amber-500" : "bg-sky-500"
+                    }`}
+                  />
+                  <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                    {item.label}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <span
+                    className={`font-mono text-[11px] font-bold ${
+                      item.isPartial
+                        ? "text-amber-700 dark:text-amber-300"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {item.range}
+                  </span>
+                  {item.isPartial && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold uppercase tracking-wider">
+                      Parsial
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

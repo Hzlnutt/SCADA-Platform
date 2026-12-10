@@ -298,3 +298,68 @@ export function buildMaskedReportColumnSql(
 
   return `CASE WHEN ${conditions.join(" OR ")} THEN NULL ELSE ${column} END AS ${column}`;
 }
+
+export interface ReportCategoryParamDef {
+  /** Response JSON field key (e.g. "kwh", "vtr", "ir", "freq"). */
+  key: string;
+  /** Human-readable column header shown in the web report & tooltip. */
+  label: string;
+  /** Underlying DB column name in `electric_pm_telemetry(_minute)`. */
+  dbCol: ReportTelemetryColumn;
+}
+
+const REPORT_CATEGORY_PARAMS: Record<string, readonly ReportCategoryParamDef[]> = {
+  energy: [
+    { key: "kwh", label: "KWH", dbCol: "active_energy" },
+    { key: "kvarh", label: "KVARH", dbCol: "kvarh" },
+    { key: "kvah", label: "KVAH", dbCol: "kvah" }
+  ],
+  tegangan_380: [
+    { key: "vrs", label: "V R (380V)", dbCol: "volt_ab" },
+    { key: "vst", label: "V S (380V)", dbCol: "volt_bc" },
+    { key: "vtr", label: "V T (380V)", dbCol: "volt_ca" },
+    { key: "vll_avg", label: "V L-L AVG", dbCol: "volt_ll" }
+  ],
+  tegangan_230: [
+    { key: "vr", label: "V R-N (230V)", dbCol: "volt_an" },
+    { key: "vs", label: "V S-N (230V)", dbCol: "volt_bn" },
+    { key: "vt", label: "V T-N (230V)", dbCol: "volt_cn" },
+    { key: "vln_avg", label: "V L-N AVG", dbCol: "volt_ln" }
+  ],
+  tegangan: [
+    { key: "vrs", label: "V R (380V)", dbCol: "volt_ab" },
+    { key: "vst", label: "V S (380V)", dbCol: "volt_bc" },
+    { key: "vtr", label: "V T (380V)", dbCol: "volt_ca" },
+    { key: "vll_avg", label: "V L-L AVG", dbCol: "volt_ll" },
+    { key: "vr", label: "V R-N (230V)", dbCol: "volt_an" },
+    { key: "vs", label: "V S-N (230V)", dbCol: "volt_bn" },
+    { key: "vt", label: "V T-N (230V)", dbCol: "volt_cn" },
+    { key: "vln_avg", label: "V L-N AVG", dbCol: "volt_ln" }
+  ],
+  ampere: [
+    { key: "ir", label: "AR", dbCol: "current_a" },
+    { key: "is", label: "AS", dbCol: "current_b" },
+    { key: "it", label: "AT", dbCol: "current_c" }
+  ],
+  thd: [
+    { key: "thdv_r", label: "THD VAN", dbCol: "thd_volt_a" },
+    { key: "thdv_s", label: "THD VBN", dbCol: "thd_volt_b" },
+    { key: "thdv_t", label: "THD VCN", dbCol: "thd_volt_c" },
+    { key: "thdi_r", label: "THD AR", dbCol: "thd_current_a" },
+    { key: "thdi_s", label: "THD AS", dbCol: "thd_current_b" },
+    { key: "thdi_t", label: "THD AT", dbCol: "thd_current_c" }
+  ],
+  daya: [
+    { key: "kw", label: "KW", dbCol: "active_power_total" },
+    { key: "kvar", label: "KVAR", dbCol: "reactive_power_total" },
+    { key: "kva", label: "KVA", dbCol: "apparent_power_total" },
+    { key: "pf", label: "PF", dbCol: "power_factor" },
+    { key: "freq", label: "FREQ", dbCol: "frequency" }
+  ]
+};
+
+export function getReportCategoryParams(category: string): readonly ReportCategoryParamDef[] {
+  const key = (category || "energy").toLowerCase().trim();
+  return REPORT_CATEGORY_PARAMS[key] ?? REPORT_CATEGORY_PARAMS.energy;
+}
+
