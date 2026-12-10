@@ -44,6 +44,9 @@ export interface CellStyleEntry {
   bg?: string;
   fg?: string;
   bold?: boolean;
+  rowSpan?: number;
+  colSpan?: number;
+  merged?: boolean;
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -65,7 +68,18 @@ function sanitizeCellStyles(raw: unknown): Record<string, CellStyleEntry> {
     if (rec.bold === true) {
       entry.bold = true;
     }
-    if (entry.bg || entry.fg || entry.bold) {
+    if (typeof rec.rowSpan === "number" && Number.isFinite(rec.rowSpan)) {
+      const rs = Math.round(rec.rowSpan);
+      if (rs >= 2 && rs <= 50) entry.rowSpan = rs;
+    }
+    if (typeof rec.colSpan === "number" && Number.isFinite(rec.colSpan)) {
+      const cs = Math.round(rec.colSpan);
+      if (cs >= 2 && cs <= 20) entry.colSpan = cs;
+    }
+    if (rec.merged === true && !entry.rowSpan && !entry.colSpan) {
+      entry.merged = true;
+    }
+    if (entry.bg || entry.fg || entry.bold || entry.rowSpan || entry.colSpan || entry.merged) {
       out[k] = entry;
     }
   }
@@ -190,6 +204,7 @@ export async function ensureBigDataTables(): Promise<void> {
         ADD COLUMN IF NOT EXISTS cell_styles JSONB NOT NULL DEFAULT '{}'::jsonb;
 
       CREATE INDEX IF NOT EXISTS idx_big_data_cep_year_sort ON big_data_program_cep (year, sort_order, id);
+      CREATE INDEX IF NOT EXISTS idx_big_data_cep_sort_order ON big_data_program_cep (sort_order, id);
     `);
 
     // Strictly DB-driven: do NOT auto-seed hardcoded baseline data when tables are empty.
@@ -253,7 +268,7 @@ export async function createServerBackupSnapshot(
   const [yRes, mRes, cepRes] = await Promise.all([
     pool.query("SELECT * FROM big_data_utility_yearly ORDER BY year ASC"),
     pool.query("SELECT * FROM big_data_utility_monthly ORDER BY year ASC, month ASC"),
-    pool.query("SELECT * FROM big_data_program_cep ORDER BY COALESCE(year, 9999) ASC, sort_order ASC, id ASC")
+    pool.query("SELECT * FROM big_data_program_cep ORDER BY sort_order ASC, id ASC")
   ]);
 
   const safeReason = reason.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "auto";
@@ -289,7 +304,7 @@ export async function getBigDataDashboardPayload() {
     pool.query("SELECT * FROM big_data_utility_yearly ORDER BY year ASC"),
     pool.query("SELECT * FROM big_data_utility_monthly ORDER BY year ASC, month ASC"),
     pool.query("SELECT * FROM big_data_import_logs ORDER BY id DESC LIMIT 15"),
-    pool.query("SELECT * FROM big_data_program_cep ORDER BY COALESCE(year, 9999) ASC, sort_order ASC, id ASC")
+    pool.query("SELECT * FROM big_data_program_cep ORDER BY sort_order ASC, id ASC")
   ]);
 
   const baseCo2Row =
@@ -969,15 +984,16 @@ export async function importBigDataBulk(
         const beforeText = String(c.beforeText ?? c.before_text ?? "").trim();
         const afterText = String(c.afterText ?? c.after_text ?? "").trim();
         const resultText = String(c.resultText ?? c.result_text ?? "").trim();
-        if (!machine && !beforeText && !afterText && !resultText) continue;
+        const cleanStyles = sanitizeCellStyles(c.cellStyles ?? c.cell_styles);
+        if (!machine && !beforeText && !afterText && !resultText && Object.keys(cleanStyles).length === 0) continue;
         const rawYr = toNum(c.year);
         const yrVal = rawYr !== null && rawYr >= 2000 && rawYr <= 2100 ? Math.round(rawYr) : null;
         await client.query(
           `
-          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, source, updated_by, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+          INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, cell_styles, source, updated_by, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
           `,
-          [yrVal, machine || "-", beforeText, afterText, resultText, Number(c.sortOrder ?? i + 1), filename, performedBy]
+          [yrVal, machine, beforeText, afterText, resultText, Number(c.sortOrder ?? i + 1), JSON.stringify(cleanStyles), filename, performedBy]
         );
         cepInserted++;
       }
@@ -1158,7 +1174,7 @@ export async function listProgramCepItems() {
   await ensureBigDataTables();
   const pool = getPostgresPool();
   const res = await pool.query(
-    "SELECT * FROM big_data_program_cep ORDER BY COALESCE(year, 9999) ASC, sort_order ASC, id ASC"
+    "SELECT * FROM big_data_program_cep ORDER BY sort_order ASC, id ASC"
   );
   return res.rows.map((c: any) => ({
     id: Number(c.id),
@@ -1291,16 +1307,17 @@ export async function importProgramCepBulk(
       const beforeText = String(r.beforeText ?? r.before_text ?? "").trim();
       const afterText = String(r.afterText ?? r.after_text ?? "").trim();
       const resultText = String(r.resultText ?? r.result_text ?? "").trim();
-      if (!machine && !beforeText && !afterText && !resultText) continue;
+      const cleanStyles = sanitizeCellStyles(r.cellStyles ?? r.cell_styles);
+      if (!machine && !beforeText && !afterText && !resultText && Object.keys(cleanStyles).length === 0) continue;
       const rawYr = toNum(r.year);
       const yr = rawYr !== null && rawYr >= 2000 && rawYr <= 2100 ? Math.round(rawYr) : null;
       cursor++;
       await client.query(
         `
-        INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, source, updated_by, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+        INSERT INTO big_data_program_cep (year, machine, before_text, after_text, result_text, sort_order, cell_styles, source, updated_by, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
         `,
-        [yr, machine || "-", beforeText, afterText, resultText, cursor, filename, performedBy]
+        [yr, machine, beforeText, afterText, resultText, cursor, JSON.stringify(cleanStyles), filename, performedBy]
       );
       count++;
     }
@@ -1599,7 +1616,8 @@ export async function saveProgramCepBatch(
       const beforeText = String(r.beforeText ?? "").trim();
       const afterText = String(r.afterText ?? "").trim();
       const resultText = String(r.resultText ?? "").trim();
-      if (!machine && !beforeText && !afterText && !resultText) continue;
+      const cleanStyles = sanitizeCellStyles(r.cellStyles);
+      if (!machine && !beforeText && !afterText && !resultText && Object.keys(cleanStyles).length === 0) continue;
 
       const rawYr = toNum(r.year);
       if (rawYr !== null && (rawYr < 2000 || rawYr > 2100)) {
@@ -1607,7 +1625,6 @@ export async function saveProgramCepBatch(
       }
       const year = rawYr !== null ? Math.round(rawYr) : null;
       const sortOrder = Math.round(toNum(r.sortOrder) ?? i + 1);
-      const cleanStyles = sanitizeCellStyles(r.cellStyles);
       const id = r.id !== null && r.id !== undefined ? Math.round(Number(r.id)) : null;
 
       if (id && Number.isFinite(id) && id > 0) {
@@ -1626,7 +1643,7 @@ export async function saveProgramCepBatch(
               updated_at = NOW()
           WHERE id = $9
           `,
-          [year, machine || "-", beforeText, afterText, resultText, sortOrder, JSON.stringify(cleanStyles), performedBy, id]
+          [year, machine, beforeText, afterText, resultText, sortOrder, JSON.stringify(cleanStyles), performedBy, id]
         );
       } else {
         const ins = await client.query<{ id: number }>(
@@ -1635,7 +1652,7 @@ export async function saveProgramCepBatch(
           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'manual_input', $8, NOW())
           RETURNING id
           `,
-          [year, machine || "-", beforeText, afterText, resultText, sortOrder, JSON.stringify(cleanStyles), performedBy]
+          [year, machine, beforeText, afterText, resultText, sortOrder, JSON.stringify(cleanStyles), performedBy]
         );
         const newId = Number(ins.rows[0]?.id);
         if (r.clientUid && typeof r.clientUid === "string" && Number.isFinite(newId) && newId > 0) {

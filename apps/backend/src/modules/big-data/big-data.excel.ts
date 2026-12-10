@@ -741,6 +741,49 @@ export async function buildBigDataExcelWorkbook(requestedYear?: number): Promise
     wsCep.getRow(rn).height = Math.max(22, maxLines * 14.5 + 6);
   });
 
+  // Apply persisted cell merges (rowSpan / colSpan) on PROGRAM CEP so exported Excel matches UI & BIG_DATA.xlsx
+  const cepFieldKeysAll = ["year", "machine", "beforeText", "afterText", "resultText"] as const;
+  const mergedCoords = new Set<string>();
+  cepItems.forEach((item: any, idx: number) => {
+    const itemStyles = item.cellStyles && typeof item.cellStyles === "object" ? item.cellStyles : {};
+    cepFieldKeysAll.forEach((fieldKey, ci) => {
+      const st = itemStyles[fieldKey];
+      const rs = typeof st?.rowSpan === "number" && st.rowSpan > 1 ? Math.min(Math.round(st.rowSpan), cepItems.length - idx) : 1;
+      const cs = typeof st?.colSpan === "number" && st.colSpan > 1 ? Math.min(Math.round(st.colSpan), cepFieldKeysAll.length - ci) : 1;
+      if (rs <= 1 && cs <= 1) return;
+
+      const startRow = 3 + idx;
+      const startCol = 2 + ci;
+      const endRow = startRow + rs - 1;
+      const endCol = startCol + cs - 1;
+
+      let overlaps = false;
+      for (let rr = startRow; rr <= endRow && !overlaps; rr++) {
+        for (let cc = startCol; cc <= endCol; cc++) {
+          if (mergedCoords.has(`${rr}:${cc}`)) {
+            overlaps = true;
+            break;
+          }
+        }
+      }
+      if (overlaps) return;
+
+      for (let rr = startRow; rr <= endRow; rr++) {
+        for (let cc = startCol; cc <= endCol; cc++) {
+          mergedCoords.add(`${rr}:${cc}`);
+        }
+      }
+      wsCep.mergeCells(startRow, startCol, endRow, endCol);
+      const masterCell = wsCep.getCell(startRow, startCol);
+      masterCell.alignment = {
+        ...masterCell.alignment,
+        vertical: "middle",
+        horizontal: cs > 1 || ci === 0 || ci === 4 ? "center" : masterCell.alignment?.horizontal ?? "left",
+        wrapText: true
+      };
+    });
+  });
+
   // =========================================================================
   // SHEET 4: INPUT DATA (Green tab — exact 2-row colored headers, ~70 cols)
   // =========================================================================

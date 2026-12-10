@@ -7,6 +7,9 @@ export interface BigDataCellStyle {
   bg?: string;
   fg?: string;
   bold?: boolean;
+  rowSpan?: number;
+  colSpan?: number;
+  merged?: boolean;
 }
 
 export type BigDataCellStylesMap = Record<string, BigDataCellStyle>;
@@ -678,26 +681,10 @@ export function extractProgramCepFromWorkbook(wb: WorkBook, fallbackFirstSheet =
   const matrix = utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null });
   if (!matrix || matrix.length === 0) return { sheetName: targetName, items: [] };
 
-  // Expand merged cell values so merged Tahun/Mesin cells populate each sub-row
   const merges = (sheet["!merges"] as Array<{ s: { r: number; c: number }; e: { r: number; c: number } }>) ?? [];
   const rangeRef = sheet["!ref"] ? utils.decode_range(sheet["!ref"]) : { s: { r: 0, c: 0 } };
   const rowOffset = rangeRef.s.r;
   const colOffset = rangeRef.s.c;
-
-  for (const m of merges) {
-    const sr = m.s.r - rowOffset;
-    const sc = m.s.c - colOffset;
-    const topVal = matrix[sr]?.[sc];
-    if (topVal === null || topVal === undefined || String(topVal).trim() === "") continue;
-    for (let r = m.s.r - rowOffset; r <= m.e.r - rowOffset; r++) {
-      if (!matrix[r]) continue;
-      for (let c = m.s.c - colOffset; c <= m.e.c - colOffset; c++) {
-        if (matrix[r][c] === null || matrix[r][c] === undefined || String(matrix[r][c]).trim() === "") {
-          matrix[r][c] = topVal;
-        }
-      }
-    }
-  }
 
   // Locate header row containing Tahun / Mesin / Before / After / Hasil
   let headerIdx = -1;
@@ -727,9 +714,16 @@ export function extractProgramCepFromWorkbook(wb: WorkBook, fallbackFirstSheet =
 
   if (headerIdx === -1) return { sheetName: targetName, items: [] };
 
+  const colToField = new Map<number, "year" | "machine" | "beforeText" | "afterText" | "resultText">();
+  if (colYear >= 0) colToField.set(colYear, "year");
+  if (colMachine >= 0) colToField.set(colMachine, "machine");
+  if (colBefore >= 0) colToField.set(colBefore, "beforeText");
+  if (colAfter >= 0) colToField.set(colAfter, "afterText");
+  if (colResult >= 0) colToField.set(colResult, "resultText");
+
+  // Track which matrix rows are covered by merges so rows inside a vertical merge keep exact spans
+  const matrixRowToItemIdx = new Map<number, number>();
   const items: BigDataCepDraft[] = [];
-  let lastYear: number | null = null;
-  let lastMachine = "";
 
   for (let r = headerIdx + 1; r < matrix.length; r++) {
     const row = matrix[r];
@@ -740,23 +734,66 @@ export function extractProgramCepFromWorkbook(wb: WorkBook, fallbackFirstSheet =
     const afterText = colAfter >= 0 ? String(row[colAfter] ?? "").trim() : "";
     const resultText = colResult >= 0 ? String(row[colResult] ?? "").trim() : "";
 
-    if (!rawMachine && !beforeText && !afterText && !resultText) continue;
+    if (rawYear === null && !rawMachine && !beforeText && !afterText && !resultText) continue;
 
-    if (rawYear !== null && rawYear >= 2000 && rawYear <= 2100) {
-      lastYear = Math.round(rawYear);
-    }
-    const machine = rawMachine || lastMachine;
-    if (rawMachine) lastMachine = rawMachine;
-
-    if (!machine && !beforeText && !afterText && !resultText) continue;
+    matrixRowToItemIdx.set(r, items.length);
     items.push({
-      year: rawYear !== null && rawYear >= 2000 && rawYear <= 2100 ? Math.round(rawYear) : lastYear,
-      machine: machine || "-",
+      year: rawYear !== null && rawYear >= 2000 && rawYear <= 2100 ? Math.round(rawYear) : null,
+      machine: rawMachine,
       beforeText,
       afterText,
       resultText,
       sortOrder: items.length + 1
     });
+  }
+
+  // Translate Excel `!merges` (e.g. B5:B7, C5:C7) directly into `cellStyles` (rowSpan / colSpan / merged)
+  const cepFieldsOrder = ["year", "machine", "beforeText", "afterText", "resultText"] as const;
+  for (const m of merges) {
+    const sr = m.s.r - rowOffset;
+    const er = m.e.r - rowOffset;
+    const sc = m.s.c - colOffset;
+    const ec = m.e.c - colOffset;
+    if (sr <= headerIdx) continue;
+    const startItemIdx = matrixRowToItemIdx.get(sr);
+    const startField = colToField.get(sc);
+    if (startItemIdx === undefined || !startField) continue;
+
+    const spannedItemIndices: number[] = [];
+    for (let rr = sr; rr <= er; rr++) {
+      const idx = matrixRowToItemIdx.get(rr);
+      if (idx !== undefined) spannedItemIndices.push(idx);
+    }
+    const spannedFields: Array<(typeof cepFieldsOrder)[number]> = [];
+    for (let cc = sc; cc <= ec; cc++) {
+      const f = colToField.get(cc);
+      if (f) spannedFields.push(f);
+    }
+    const rs = spannedItemIndices.length;
+    const cs = spannedFields.length;
+    if (rs <= 1 && cs <= 1) continue;
+
+    const masterItem = items[startItemIdx];
+    masterItem.cellStyles = { ...(masterItem.cellStyles ?? {}) };
+    masterItem.cellStyles[startField] = {
+      ...(masterItem.cellStyles[startField] ?? {}),
+      ...(rs > 1 ? { rowSpan: rs } : {}),
+      ...(cs > 1 ? { colSpan: cs } : {})
+    };
+
+    for (const itemIdx of spannedItemIndices) {
+      for (const f of spannedFields) {
+        if (itemIdx === startItemIdx && f === startField) continue;
+        const sub = items[itemIdx];
+        sub.cellStyles = { ...(sub.cellStyles ?? {}) };
+        sub.cellStyles[f] = { ...(sub.cellStyles[f] ?? {}), merged: true };
+        if (f === "year") sub.year = null;
+        else if (f === "machine") sub.machine = "";
+        else if (f === "beforeText") sub.beforeText = "";
+        else if (f === "afterText") sub.afterText = "";
+        else if (f === "resultText") sub.resultText = "";
+      }
+    }
   }
 
   return { sheetName: targetName, items };

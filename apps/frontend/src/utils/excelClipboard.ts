@@ -85,14 +85,76 @@ export function parseHtmlTableMatrix(html: string): string[][] {
     const table = doc.querySelector("table");
     if (!table) return [];
     const trs = Array.from(table.querySelectorAll("tr"));
-    const rows: string[][] = [];
-    for (const tr of trs) {
-      const cells = Array.from(tr.querySelectorAll("td, th")).map((td) =>
-        (td.textContent ?? "").replace(/\u00A0/g, " ").replace(/\r\n/g, "\n").trim()
-      );
-      if (cells.length > 0) rows.push(cells);
-    }
-    return rows;
+    const grid: string[][] = [];
+    const occupied = new Set<string>();
+
+    trs.forEach((tr, r) => {
+      if (!grid[r]) grid[r] = [];
+      let c = 0;
+      const cells = Array.from(tr.querySelectorAll("td, th"));
+      for (const td of cells) {
+        while (occupied.has(`${r}:${c}`)) c++;
+        const text = (td.textContent ?? "").replace(/\u00A0/g, " ").replace(/\r\n/g, "\n").trim();
+        const rs = Math.max(1, Number.parseInt(td.getAttribute("rowspan") || "1", 10) || 1);
+        const cs = Math.max(1, Number.parseInt(td.getAttribute("colspan") || "1", 10) || 1);
+        for (let rr = r; rr < r + rs; rr++) {
+          if (!grid[rr]) grid[rr] = [];
+          for (let cc = c; cc < c + cs; cc++) {
+            occupied.add(`${rr}:${cc}`);
+            grid[rr][cc] = rr === r && cc === c ? text : "";
+          }
+        }
+        c += cs;
+      }
+    });
+
+    return grid.filter((r) => r && r.length > 0).map((r) => r.map((v) => v ?? ""));
+  } catch {
+    return [];
+  }
+}
+
+export interface ClipboardMergeSpan {
+  r: number;
+  c: number;
+  rowSpan: number;
+  colSpan: number;
+}
+
+/**
+ * Extracts merged cell spans (`rowspan` / `colspan` > 1) from Excel / Sheets `text/html` clipboard tables.
+ */
+export function extractClipboardMerges(dt: DataTransfer | null | undefined): ClipboardMergeSpan[] {
+  if (!dt || typeof DOMParser === "undefined") return [];
+  const html = dt.getData("text/html") || "";
+  if (!html || !/rowspan|colspan/i.test(html)) return [];
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const table = doc.querySelector("table");
+    if (!table) return [];
+    const trs = Array.from(table.querySelectorAll("tr"));
+    const occupied = new Set<string>();
+    const spans: ClipboardMergeSpan[] = [];
+
+    trs.forEach((tr, r) => {
+      let c = 0;
+      const cells = Array.from(tr.querySelectorAll("td, th"));
+      for (const cell of cells) {
+        while (occupied.has(`${r}:${c}`)) c++;
+        const rs = Math.max(1, Number.parseInt(cell.getAttribute("rowspan") || "1", 10) || 1);
+        const cs = Math.max(1, Number.parseInt(cell.getAttribute("colspan") || "1", 10) || 1);
+        for (let rr = r; rr < r + rs; rr++) {
+          for (let cc = c; cc < c + cs; cc++) {
+            occupied.add(`${rr}:${cc}`);
+          }
+        }
+        if (rs > 1 || cs > 1) {
+          spans.push({ r, c, rowSpan: rs, colSpan: cs });
+        }
+        c += cs;
+      }
+    });
+    return spans;
   } catch {
     return [];
   }

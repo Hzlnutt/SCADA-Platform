@@ -43,12 +43,15 @@ interface SpreadsheetFormatBarProps {
   onApplyTextColor: (hex: string | null) => void;
   onToggleBold: () => void;
   onClearFormat: () => void;
+  canMerge?: boolean;
+  isSelectionMerged?: boolean;
+  onToggleMerge?: () => void;
 }
 
 /**
  * Compact Excel-like formatting strip:
  * - Font size stepper/selector (always available so text & cell geometry auto-scale cleanly)
- * - Fill color, text color, bold, and reset format (active when Editing is unlocked)
+ * - Fill color, text color, bold, merge/unmerge, and reset format (active when Editing is unlocked)
  */
 export function SpreadsheetFormatBar({
   fontSize,
@@ -59,7 +62,10 @@ export function SpreadsheetFormatBar({
   onApplyFillColor,
   onApplyTextColor,
   onToggleBold,
-  onClearFormat
+  onClearFormat,
+  canMerge,
+  isSelectionMerged,
+  onToggleMerge
 }: SpreadsheetFormatBarProps) {
   const [openMenu, setOpenMenu] = useState<"fill" | "text" | null>(null);
   const [lastBg, setLastBg] = useState<string>("#fef08a");
@@ -149,7 +155,7 @@ export function SpreadsheetFormatBar({
             onClick={onToggleBold}
             className={`w-7 h-7 rounded-lg border text-xs font-black flex items-center justify-center transition disabled:opacity-40 cursor-pointer ${
               isActiveBold
-                ? "bg-sky-600 border-sky-600 text-white shadow-xs"
+                ? "bg-sky-600 border-sky-600 text-white shadow-sm"
                 : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-sky-100 dark:hover:bg-slate-700"
             }`}
           >
@@ -171,7 +177,7 @@ export function SpreadsheetFormatBar({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M22 20a2 2 0 11-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4z" />
               </svg>
               <span
-                className="w-4 h-1 rounded-xs mt-0.5 border border-slate-400/50"
+                className="w-4 h-1 rounded-sm mt-0.5 border border-slate-400/50"
                 style={{ backgroundColor: lastBg }}
               />
             </button>
@@ -253,7 +259,7 @@ export function SpreadsheetFormatBar({
                 A
               </span>
               <span
-                className="w-4 h-1 rounded-xs mt-0.5 border border-slate-400/50"
+                className="w-4 h-1 rounded-sm mt-0.5 border border-slate-400/50"
                 style={{ backgroundColor: lastFg }}
               />
             </button>
@@ -321,6 +327,36 @@ export function SpreadsheetFormatBar({
             )}
           </div>
 
+          {/* Merge & Center / Unmerge Cells */}
+          {onToggleMerge && (
+            <button
+              type="button"
+              disabled={!canMerge && !isSelectionMerged}
+              title={isSelectionMerged ? "Unmerge Sel" : "Merge & Center (gabungkan sel terpilih)"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onToggleMerge}
+              className={`h-7 px-2 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer ${
+                isSelectionMerged
+                  ? "bg-sky-600 border-sky-600 text-white shadow-sm hover:bg-sky-700"
+                  : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-sky-100 hover:border-sky-300 dark:hover:bg-slate-700"
+              }`}
+            >
+              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                {isSelectionMerged ? (
+                  <>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16M9 12H6m0 0l1.8-1.8M6 12l1.8 1.8M15 12h3m0 0l-1.8-1.8M18 12l-1.8 1.8" />
+                  </>
+                ) : (
+                  <>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M7 12h3.5m0 0L8.8 10.3M10.5 12l-1.7 1.7M17 12h-3.5m0 0l1.7-1.7M13.5 12l1.7 1.7" />
+                  </>
+                )}
+              </svg>
+              <span className="hidden sm:inline">{isSelectionMerged ? "Unmerge" : "Merge"}</span>
+            </button>
+          )}
+
           {/* Clear Format */}
           <button
             type="button"
@@ -347,6 +383,9 @@ interface ContextMenuProps {
   onClearValues: () => void;
   onClearFormat: () => void;
   onDeleteRows: () => void;
+  canMerge?: boolean;
+  isSelectionMerged?: boolean;
+  onToggleMerge?: () => void;
 }
 
 /**
@@ -357,7 +396,10 @@ export function SpreadsheetContextMenu({
   onClose,
   onClearValues,
   onClearFormat,
-  onDeleteRows
+  onDeleteRows,
+  canMerge,
+  isSelectionMerged,
+  onToggleMerge
 }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -391,6 +433,18 @@ export function SpreadsheetContextMenu({
       className="fixed z-[9999] w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1 shadow-xl text-xs font-bold"
       style={{ left: Math.max(8, left), top: Math.max(8, top) }}
     >
+      {onToggleMerge && (canMerge || isSelectionMerged) && (
+        <button
+          type="button"
+          onClick={() => {
+            onToggleMerge();
+            onClose();
+          }}
+          className="w-full px-3 py-2 text-left text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          {isSelectionMerged ? "Unmerge Sel" : "Merge & Center"}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => {

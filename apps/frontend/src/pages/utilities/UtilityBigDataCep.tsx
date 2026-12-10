@@ -41,9 +41,11 @@ import { isSeniorUnitHeadOrAdmin } from "../../utils/roles";
 import {
   copyTextSafe,
   extractClipboardMatrix,
+  extractClipboardMerges,
   formatTsvMatrix,
   isExternalEditableTarget,
-  resolvePasteDimensions
+  resolvePasteDimensions,
+  type ClipboardMergeSpan
 } from "../../utils/excelClipboard";
 
 type CepField = "year" | "machine" | "beforeText" | "afterText" | "resultText";
@@ -92,7 +94,17 @@ function cloneStylesMap(styles: BigDataCellStylesMap | undefined): BigDataCellSt
   const out: BigDataCellStylesMap = {};
   if (!styles) return out;
   for (const [k, v] of Object.entries(styles)) {
-    if (v && (v.bg || v.fg || v.bold)) out[k] = { ...v };
+    if (
+      v &&
+      (v.bg ||
+        v.fg ||
+        v.bold ||
+        (typeof v.rowSpan === "number" && v.rowSpan > 1) ||
+        (typeof v.colSpan === "number" && v.colSpan > 1) ||
+        v.merged)
+    ) {
+      out[k] = { ...v };
+    }
   }
   return out;
 }
@@ -103,25 +115,71 @@ function mergeCellStyle(
   patch: { bg?: string | null; fg?: string | null; bold?: boolean | null } | null
 ): BigDataCellStylesMap {
   const next = cloneStylesMap(existing);
-  if (patch === null) {
-    delete next[field];
-    return next;
-  }
   const cur: BigDataCellStyle = { ...(next[field] ?? {}) };
-  if (patch.bg !== undefined) {
-    if (patch.bg) cur.bg = patch.bg;
-    else delete cur.bg;
+  if (patch === null) {
+    // Reset visual colors/bold while preserving cell merge metadata (rowSpan / colSpan / merged)
+    delete cur.bg;
+    delete cur.fg;
+    delete cur.bold;
+  } else {
+    if (patch.bg !== undefined) {
+      if (patch.bg) cur.bg = patch.bg;
+      else delete cur.bg;
+    }
+    if (patch.fg !== undefined) {
+      if (patch.fg) cur.fg = patch.fg;
+      else delete cur.fg;
+    }
+    if (patch.bold !== undefined) {
+      if (patch.bold) cur.bold = true;
+      else delete cur.bold;
+    }
   }
-  if (patch.fg !== undefined) {
-    if (patch.fg) cur.fg = patch.fg;
-    else delete cur.fg;
+  if (
+    cur.bg ||
+    cur.fg ||
+    cur.bold ||
+    (typeof cur.rowSpan === "number" && cur.rowSpan > 1) ||
+    (typeof cur.colSpan === "number" && cur.colSpan > 1) ||
+    cur.merged
+  ) {
+    next[field] = cur;
+  } else {
+    delete next[field];
   }
-  if (patch.bold !== undefined) {
-    if (patch.bold) cur.bold = true;
-    else delete cur.bold;
-  }
+  return next;
+}
+
+function stripMergeMeta(styles: BigDataCellStylesMap, field: string): BigDataCellStylesMap {
+  const next = cloneStylesMap(styles);
+  const cur = next[field];
+  if (!cur) return next;
+  delete cur.rowSpan;
+  delete cur.colSpan;
+  delete cur.merged;
   if (cur.bg || cur.fg || cur.bold) next[field] = cur;
   else delete next[field];
+  return next;
+}
+
+function setMergeMeta(
+  styles: BigDataCellStylesMap,
+  field: string,
+  meta: { rowSpan?: number; colSpan?: number; merged?: boolean }
+): BigDataCellStylesMap {
+  const next = cloneStylesMap(styles);
+  const cur: BigDataCellStyle = { ...(next[field] ?? {}) };
+  delete cur.rowSpan;
+  delete cur.colSpan;
+  delete cur.merged;
+  if (meta.rowSpan && meta.rowSpan > 1) cur.rowSpan = meta.rowSpan;
+  if (meta.colSpan && meta.colSpan > 1) cur.colSpan = meta.colSpan;
+  if (meta.merged && !cur.rowSpan && !cur.colSpan) cur.merged = true;
+  if (cur.bg || cur.fg || cur.bold || cur.rowSpan || cur.colSpan || cur.merged) {
+    next[field] = cur;
+  } else {
+    delete next[field];
+  }
   return next;
 }
 
@@ -492,17 +550,39 @@ export default function UtilityBigDataCep() {
 
   const baseCepFilteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((row) => {
+    // Propagate merged year down to covered sub-rows strictly for year-filter grouping
+    const effectiveYears = new Array<number | null>(rows.length).fill(null);
+    let activeMergedYear: number | null = null;
+    let remainingMergedYearRows = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const yStyle = r.styles?.year;
+      if (yStyle?.rowSpan && yStyle.rowSpan > 1) {
+        activeMergedYear = r.year;
+        remainingMergedYearRows = yStyle.rowSpan - 1;
+        effectiveYears[i] = r.year;
+      } else if (remainingMergedYearRows > 0 && yStyle?.merged) {
+        effectiveYears[i] = activeMergedYear;
+        remainingMergedYearRows--;
+      } else {
+        activeMergedYear = null;
+        remainingMergedYearRows = 0;
+        effectiveYears[i] = r.year;
+      }
+    }
+
+    return rows.filter((row, idx) => {
+      const effYear = effectiveYears[idx];
       if (filterYear !== "all") {
         if (filterYear === "none") {
-          if (row.year !== null) return false;
-        } else if (row.year !== Number(filterYear)) {
+          if (effYear !== null) return false;
+        } else if (effYear !== Number(filterYear)) {
           return false;
         }
       }
       if (!q) return true;
       return (
-        String(row.year ?? "").includes(q) ||
+        String(effYear ?? "").includes(q) ||
         row.machine.toLowerCase().includes(q) ||
         row.beforeText.toLowerCase().includes(q) ||
         row.afterText.toLowerCase().includes(q) ||
@@ -560,6 +640,58 @@ export default function UtilityBigDataCep() {
     () => visibleRows.filter((r) => !r.isAuto).length,
     [visibleRows]
   );
+
+  // Vertical merges render whenever rows are in their natural spreadsheet order (unfiltered & unsorted)
+  const allowVerticalMerges =
+    activeColumnFilterCount === 0 && columnSort === null && !search.trim();
+
+  // Precompute safe rendered rowSpan / colSpan and covered cells over visibleRows × CEP_COLS
+  const mergeLayout = useMemo(() => {
+    const spans = new Map<string, { rowSpan: number; colSpan: number }>();
+    const coveredBy = new Map<string, { r: number; c: number }>();
+
+    for (let r = 0; r < visibleRows.length; r++) {
+      const row = visibleRows[r];
+      for (let c = 0; c < CEP_COLS.length; c++) {
+        const key = `${r}:${c}`;
+        if (coveredBy.has(key)) continue;
+        const st = row.styles?.[CEP_COLS[c].field];
+        const wantRs =
+          allowVerticalMerges && typeof st?.rowSpan === "number" && st.rowSpan > 1
+            ? Math.min(Math.round(st.rowSpan), visibleRows.length - r)
+            : 1;
+        const wantCs =
+          typeof st?.colSpan === "number" && st.colSpan > 1
+            ? Math.min(Math.round(st.colSpan), CEP_COLS.length - c)
+            : 1;
+        if (wantRs <= 1 && wantCs <= 1) continue;
+
+        let effRs = wantRs;
+        let effCs = wantCs;
+        // Shrink safely if another merge already claimed part of this box
+        outer: for (let rr = r; rr < r + effRs; rr++) {
+          for (let cc = c; cc < c + effCs; cc++) {
+            if (rr === r && cc === c) continue;
+            if (coveredBy.has(`${rr}:${cc}`)) {
+              if (rr === r) effCs = cc - c;
+              else effRs = rr - r;
+              break outer;
+            }
+          }
+        }
+        if (effRs <= 1 && effCs <= 1) continue;
+
+        spans.set(key, { rowSpan: effRs, colSpan: effCs });
+        for (let rr = r; rr < r + effRs; rr++) {
+          for (let cc = c; cc < c + effCs; cc++) {
+            if (rr === r && cc === c) continue;
+            coveredBy.set(`${rr}:${cc}`, { r, c });
+          }
+        }
+      }
+    }
+    return { spans, coveredBy };
+  }, [visibleRows, allowVerticalMerges]);
 
   const selectionRange = useMemo<CellRange | null>(() => {
     if (!anchor) return null;
@@ -677,7 +809,7 @@ export default function UtilityBigDataCep() {
   }, [selectionRange, visibleRows]);
 
   const applyPastedMatrix = useCallback(
-    (rawMatrix: string[][], overrideStart?: CellCoord) => {
+    (rawMatrix: string[][], overrideStart?: CellCoord, rawMerges?: ClipboardMergeSpan[]) => {
       if (!isUnlocked || rawMatrix.length === 0) return;
 
       const startR = overrideStart ? overrideStart.r : (selectionRange?.r1 ?? 0);
@@ -687,6 +819,7 @@ export default function UtilityBigDataCep() {
 
       // Skip accidental Excel header row ("Tahun | Mesin | ...")
       let matrix = rawMatrix;
+      let headerOffset = 0;
       if (
         matrix.length > 1 &&
         startC === 0 &&
@@ -694,6 +827,7 @@ export default function UtilityBigDataCep() {
         matrix[0][1]?.trim().toLowerCase() === "mesin"
       ) {
         matrix = matrix.slice(1);
+        headerOffset = 1;
       }
 
       if (matrix.length === 0) return;
@@ -711,6 +845,7 @@ export default function UtilityBigDataCep() {
       let touchedAny = false;
       let touchedOtherYear = false;
       const activeFilterYr = filterYear !== "all" && filterYear !== "none" ? Number(filterYear) : null;
+      const targetUidsByDr: Array<string | null> = new Array(targetRows).fill(null);
 
       for (let dr = 0; dr < targetRows; dr++) {
         const srcRow = matrix[dr % srcRows] ?? [];
@@ -734,18 +869,20 @@ export default function UtilityBigDataCep() {
           isNew = true;
         }
 
-        let updated = target;
+        let updated = { ...target, styles: cloneStylesMap(target.styles) };
         for (let dc = 0; dc < targetCols; dc++) {
           const col = CEP_COLS[startC + dc];
           if (!col) break;
           const cellVal = srcRow[dc % srcCols] ?? "";
           updated = applyCepField(updated, col.field, cellVal);
+          updated.styles = stripMergeMeta(updated.styles, col.field);
         }
 
         if (isNew) {
-          if (cepRowHasData(updated)) {
+          if (cepRowHasData(updated) || cepRowHasStyle(updated)) {
             working.push(updated);
             byUid.set(updated.uid, updated);
+            targetUidsByDr[dr] = updated.uid;
             touchedAny = true;
           }
         } else {
@@ -753,12 +890,57 @@ export default function UtilityBigDataCep() {
           if (idx >= 0) {
             working[idx] = updated;
             byUid.set(updated.uid, updated);
+            targetUidsByDr[dr] = updated.uid;
             touchedAny = true;
           }
         }
 
         if (activeFilterYr !== null && updated.year !== activeFilterYr) {
           touchedOtherYear = true;
+        }
+      }
+
+      // Preserve Excel HTML clipboard merges (`rowspan` / `colspan`) automatically when pasted directly from Excel
+      if (rawMerges && rawMerges.length > 0 && targetRows === srcRows) {
+        for (const m of rawMerges) {
+          const mr = m.r - headerOffset;
+          if (mr < 0 || mr >= targetRows) continue;
+          const mc = startC + m.c;
+          if (mc < 0 || mc >= CEP_COLS.length) continue;
+          const effRs = Math.min(m.rowSpan, targetRows - mr);
+          const effCs = Math.min(m.colSpan, CEP_COLS.length - mc);
+          if (effRs <= 1 && effCs <= 1) continue;
+
+          const masterUid = targetUidsByDr[mr];
+          if (!masterUid) continue;
+          const masterIdx = working.findIndex((r) => r.uid === masterUid);
+          if (masterIdx < 0) continue;
+
+          working[masterIdx] = {
+            ...working[masterIdx],
+            dirty: true,
+            isAuto: false,
+            styles: setMergeMeta(working[masterIdx].styles, CEP_COLS[mc].field, {
+              rowSpan: effRs > 1 ? effRs : undefined,
+              colSpan: effCs > 1 ? effCs : undefined
+            })
+          };
+
+          for (let dr = mr; dr < mr + effRs; dr++) {
+            const subUid = targetUidsByDr[dr];
+            if (!subUid) continue;
+            const subIdx = working.findIndex((r) => r.uid === subUid);
+            if (subIdx < 0) continue;
+            let subRow = { ...working[subIdx], styles: cloneStylesMap(working[subIdx].styles) };
+            for (let cc = mc; cc < mc + effCs; cc++) {
+              if (dr === mr && cc === mc) continue;
+              const f = CEP_COLS[cc].field;
+              subRow = applyCepField(subRow, f, "");
+              subRow.styles = setMergeMeta(subRow.styles, f, { merged: true });
+            }
+            working[subIdx] = subRow;
+          }
+          touchedAny = true;
         }
       }
 
@@ -812,6 +994,187 @@ export default function UtilityBigDataCep() {
     applyStyleToSelection({ bold: !isActiveBold });
   }, [applyStyleToSelection, isActiveBold]);
 
+  // Detect whether current selection contains any merged cell or spans >= 2 cells
+  const { canMergeSelection, isSelectionMerged } = useMemo(() => {
+    if (!isUnlocked || !selectionRange) {
+      return { canMergeSelection: false, isSelectionMerged: false };
+    }
+    const { r1, r2, c1, c2 } = selectionRange;
+    let hasMerged = false;
+    for (let r = r1; r <= r2 && !hasMerged; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const key = `${r}:${c}`;
+        if (mergeLayout.spans.has(key) || mergeLayout.coveredBy.has(key)) {
+          hasMerged = true;
+          break;
+        }
+        const st = visibleRows[r]?.styles?.[CEP_COLS[c]?.field];
+        if (st && ((st.rowSpan && st.rowSpan > 1) || (st.colSpan && st.colSpan > 1) || st.merged)) {
+          hasMerged = true;
+          break;
+        }
+      }
+    }
+    const multiCell = r2 > r1 || c2 > c1;
+    return { canMergeSelection: multiCell, isSelectionMerged: hasMerged };
+  }, [isUnlocked, selectionRange, mergeLayout, visibleRows]);
+
+  const handleToggleMerge = useCallback(() => {
+    if (!isUnlocked || !selectionRange) return;
+    const { r1, r2, c1, c2 } = selectionRange;
+
+    if (!isSelectionMerged && r2 > r1 && !allowVerticalMerges) {
+      setFeedback({ type: "error", text: "Matikan filter/sort terlebih dahulu untuk merge vertikal." });
+      return;
+    }
+
+    const working = rows.map((r) => ({ ...r, styles: cloneStylesMap(r.styles) }));
+    const uidToIdx = new Map<string, number>();
+    working.forEach((r, idx) => uidToIdx.set(r.uid, idx));
+
+    const ensureRowIndex = (vIdx: number): number => {
+      const vRow = visibleRows[vIdx];
+      if (!vRow) return -1;
+      const existingIdx = uidToIdx.get(vRow.uid);
+      if (existingIdx !== undefined) return existingIdx;
+      const materialized: CepGridRow = {
+        ...vRow,
+        uid: `new_${seqRef.current++}`,
+        id: null,
+        dirty: true,
+        isAuto: false,
+        styles: cloneStylesMap(vRow.styles)
+      };
+      const newIdx = working.length;
+      working.push(materialized);
+      uidToIdx.set(vRow.uid, newIdx);
+      uidToIdx.set(materialized.uid, newIdx);
+      return newIdx;
+    };
+
+    const unmergeIntersecting = (topR: number, botR: number, leftC: number, rightC: number) => {
+      // Collect all merge groups intersecting the target box
+      const masters = new Set<string>();
+      for (let r = topR; r <= botR; r++) {
+        for (let c = leftC; c <= rightC; c++) {
+          const k = `${r}:${c}`;
+          const cov = mergeLayout.coveredBy.get(k);
+          if (cov) {
+            masters.add(`${cov.r}:${cov.c}`);
+          } else if (mergeLayout.spans.has(k)) {
+            masters.add(k);
+          } else {
+            // Also clear any raw merge flags on cells directly inside range (e.g. while filtered)
+            const wIdx = uidToIdx.get(visibleRows[r]?.uid ?? "");
+            if (wIdx !== undefined && CEP_COLS[c]) {
+              working[wIdx] = {
+                ...working[wIdx],
+                dirty: true,
+                styles: stripMergeMeta(working[wIdx].styles, CEP_COLS[c].field)
+              };
+            }
+          }
+        }
+      }
+
+      for (const mKey of masters) {
+        const [mr, mc] = mKey.split(":").map(Number);
+        const span = mergeLayout.spans.get(mKey);
+        const rs = span?.rowSpan ?? 1;
+        const cs = span?.colSpan ?? 1;
+        for (let rr = mr; rr < mr + rs; rr++) {
+          const wIdx = uidToIdx.get(visibleRows[rr]?.uid ?? "");
+          if (wIdx === undefined) continue;
+          let nextStyles = cloneStylesMap(working[wIdx].styles);
+          for (let cc = mc; cc < mc + cs; cc++) {
+            const col = CEP_COLS[cc];
+            if (col) nextStyles = stripMergeMeta(nextStyles, col.field);
+          }
+          working[wIdx] = { ...working[wIdx], dirty: true, styles: nextStyles };
+        }
+      }
+    };
+
+    if (isSelectionMerged) {
+      unmergeIntersecting(r1, r2, c1, c2);
+      pushUndo(rows);
+      setRows(working);
+      setAnchor({ r: r1, c: c1 });
+      setFocusCell({ r: r1, c: c1 });
+      focusProxy();
+      return;
+    }
+
+    if (!canMergeSelection) return;
+
+    // Clear any partial merges touching the target rectangle first
+    unmergeIntersecting(r1, r2, c1, c2);
+
+    // Find first non-empty value inside selection (top-left priority, matching Excel Merge & Center)
+    const masterCol = CEP_COLS[c1];
+    let keptVal = "";
+    for (let r = r1; r <= r2 && !keptVal; r++) {
+      const vRow = visibleRows[r];
+      if (!vRow) continue;
+      for (let c = c1; c <= c2; c++) {
+        const f = CEP_COLS[c].field;
+        const val = getCepCellStr(vRow, f).trim();
+        if (val) {
+          if (masterCol.field === "year") {
+            const n = Number(val);
+            if (Number.isFinite(n) && n >= 2000 && n <= 2100) {
+              keptVal = String(Math.round(n));
+              break;
+            }
+          } else {
+            keptVal = val;
+            break;
+          }
+        }
+      }
+    }
+
+    const rowSpan = r2 - r1 + 1;
+    const colSpan = c2 - c1 + 1;
+
+    for (let r = r1; r <= r2; r++) {
+      const wIdx = ensureRowIndex(r);
+      if (wIdx < 0) continue;
+      let rowCopy = { ...working[wIdx], styles: cloneStylesMap(working[wIdx].styles) };
+      for (let c = c1; c <= c2; c++) {
+        const f = CEP_COLS[c].field;
+        if (r === r1 && c === c1) {
+          rowCopy = applyCepField(rowCopy, f, keptVal);
+          rowCopy.styles = setMergeMeta(rowCopy.styles, f, {
+            rowSpan: rowSpan > 1 ? rowSpan : undefined,
+            colSpan: colSpan > 1 ? colSpan : undefined
+          });
+        } else {
+          rowCopy = applyCepField(rowCopy, f, "");
+          rowCopy.styles = setMergeMeta(rowCopy.styles, f, { merged: true });
+        }
+      }
+      working[wIdx] = rowCopy;
+    }
+
+    pushUndo(rows);
+    setRows(working);
+    setAnchor({ r: r1, c: c1 });
+    setFocusCell({ r: r2, c: c2 });
+    focusProxy();
+  }, [
+    isUnlocked,
+    selectionRange,
+    isSelectionMerged,
+    canMergeSelection,
+    allowVerticalMerges,
+    rows,
+    visibleRows,
+    mergeLayout,
+    pushUndo,
+    focusProxy
+  ]);
+
   const clearSelectedValues = useCallback(() => {
     if (!isUnlocked || !selectionRange) return;
     const opsByUid = new Map<string, CepBatchOp>();
@@ -841,7 +1204,34 @@ export default function UtilityBigDataCep() {
     if (targets.length === 0) return;
     const targetUids = new Set(targets.map((t) => t.uid));
     pushUndo(rows);
-    setRows((prev) => prev.filter((r) => !targetUids.has(r.uid)));
+    setRows((prev) => {
+      // Unmerge any vertical spans that cross deleted rows so remaining rows stay valid
+      const next = prev.map((r) => ({ ...r, styles: cloneStylesMap(r.styles) }));
+      for (let i = 0; i < next.length; i++) {
+        for (const col of CEP_COLS) {
+          const rs = next[i].styles?.[col.field]?.rowSpan ?? 1;
+          if (rs > 1) {
+            let touchesDeleted = false;
+            for (let k = i; k < Math.min(next.length, i + rs); k++) {
+              if (targetUids.has(next[k].uid)) {
+                touchesDeleted = true;
+                break;
+              }
+            }
+            if (touchesDeleted) {
+              for (let k = i; k < Math.min(next.length, i + rs); k++) {
+                next[k] = {
+                  ...next[k],
+                  dirty: true,
+                  styles: stripMergeMeta(next[k].styles, col.field)
+                };
+              }
+            }
+          }
+        }
+      }
+      return next.filter((r) => !targetUids.has(r.uid));
+    });
     const dbIds = targets.map((t) => t.id).filter((id): id is number => id !== null);
     if (dbIds.length > 0) {
       setDeletedIds((prev) => {
@@ -974,7 +1364,8 @@ export default function UtilityBigDataCep() {
       const matrix = extractClipboardMatrix(e.clipboardData);
       if (matrix.length === 0) return;
       e.preventDefault();
-      applyPastedMatrix(matrix);
+      const pastedMerges = extractClipboardMerges(e.clipboardData);
+      applyPastedMatrix(matrix, undefined, pastedMerges);
     };
 
     const onCopy = (e: ClipboardEvent) => {
@@ -1155,13 +1546,21 @@ export default function UtilityBigDataCep() {
       const idLookup = { ...assignedIdsRef.current, ...(extraAssigned ?? {}) };
       const dirtyItems = working
         .map((r, idx) => ({ row: r, sortOrder: idx + 1 }))
-        .filter(({ row }) => !row.isAuto && row.dirty && (row.id !== null || idLookup[row.uid] !== undefined || cepRowHasText(row)));
+        .filter(
+          ({ row }) =>
+            !row.isAuto &&
+            row.dirty &&
+            (row.id !== null ||
+              idLookup[row.uid] !== undefined ||
+              cepRowHasText(row) ||
+              cepRowHasStyle(row))
+        );
 
       const apiItems = dirtyItems.map(({ row, sortOrder }) => ({
         id: row.id ?? idLookup[row.uid] ?? null,
         clientUid: row.uid,
         year: row.year,
-        machine: row.machine.trim() || "-",
+        machine: row.machine.trim(),
         beforeText: row.beforeText.trim(),
         afterText: row.afterText.trim(),
         resultText: row.resultText.trim(),
@@ -1413,7 +1812,7 @@ export default function UtilityBigDataCep() {
           const matrix = extractClipboardMatrix(e.clipboardData);
           if (matrix.length === 0) return;
           e.preventDefault();
-          applyPastedMatrix(matrix);
+          applyPastedMatrix(matrix, undefined, extractClipboardMerges(e.clipboardData));
         }}
         onCopy={(e) => {
           if (!isUnlocked || editingCell) return;
@@ -1635,6 +2034,9 @@ export default function UtilityBigDataCep() {
               onApplyTextColor={(hex) => applyStyleToSelection({ fg: hex })}
               onToggleBold={handleToggleBold}
               onClearFormat={() => applyStyleToSelection(null)}
+              canMerge={canMergeSelection}
+              isSelectionMerged={isSelectionMerged}
+              onToggleMerge={handleToggleMerge}
             />
           </div>
         </div>
@@ -1724,53 +2126,70 @@ export default function UtilityBigDataCep() {
                     }`}
                   >
                     {CEP_COLS.map((col, cIdx) => {
-                      const isAnchor = isUnlocked && anchor?.r === rIdx && anchor?.c === cIdx;
+                      const cellKey = `${rIdx}:${cIdx}`;
+                      if (mergeLayout.coveredBy.has(cellKey)) return null;
+                      const spanInfo = mergeLayout.spans.get(cellKey);
+                      const effRowSpan = spanInfo?.rowSpan ?? 1;
+                      const effColSpan = spanInfo?.colSpan ?? 1;
+                      const cellR2 = rIdx + effRowSpan - 1;
+                      const cellC2 = cIdx + effColSpan - 1;
+
+                      const isAnchor =
+                        isUnlocked &&
+                        anchor !== null &&
+                        anchor.r >= rIdx &&
+                        anchor.r <= cellR2 &&
+                        anchor.c >= cIdx &&
+                        anchor.c <= cellC2;
                       const isEditing = isUnlocked && editingCell?.r === rIdx && editingCell?.c === cIdx;
                       const isInRange =
                         isUnlocked &&
                         selectionRange !== null &&
-                        rIdx >= selectionRange.r1 &&
-                        rIdx <= selectionRange.r2 &&
-                        cIdx >= selectionRange.c1 &&
-                        cIdx <= selectionRange.c2;
+                        selectionRange.r1 <= cellR2 &&
+                        selectionRange.r2 >= rIdx &&
+                        selectionRange.c1 <= cellC2 &&
+                        selectionRange.c2 >= cIdx;
                       const isInFill =
                         isUnlocked &&
                         fillPreviewRange !== null &&
-                        cIdx >= fillPreviewRange.c1 &&
-                        cIdx <= fillPreviewRange.c2 &&
-                        rIdx >= fillPreviewRange.r1 &&
-                        rIdx <= fillPreviewRange.r2 &&
+                        fillPreviewRange.c1 <= cellC2 &&
+                        fillPreviewRange.c2 >= cIdx &&
+                        fillPreviewRange.r1 <= cellR2 &&
+                        fillPreviewRange.r2 >= rIdx &&
                         !(
                           fillSourceRange &&
                           rIdx >= fillSourceRange.r1 &&
-                          rIdx <= fillSourceRange.r2 &&
+                          cellR2 <= fillSourceRange.r2 &&
                           cIdx >= fillSourceRange.c1 &&
-                          cIdx <= fillSourceRange.c2
+                          cellC2 <= fillSourceRange.c2
                         );
                       const showHandle =
                         isUnlocked &&
                         !isEditing &&
                         selectionRange !== null &&
-                        selectionRange.r2 === rIdx &&
-                        selectionRange.c2 === cIdx;
+                        selectionRange.r2 >= rIdx &&
+                        selectionRange.r2 <= cellR2 &&
+                        selectionRange.c2 >= cIdx &&
+                        selectionRange.c2 <= cellC2;
 
                       const displayVal = getCepCellStr(row, col.field);
                       const customStyle = row.styles?.[col.field];
+                      const isMergedCell = effRowSpan > 1 || effColSpan > 1;
                       const cellStyle =
                         col.field === "year"
                           ? "font-mono font-extrabold text-center text-slate-900 dark:text-white whitespace-nowrap"
                           : col.field === "machine"
-                            ? "font-bold text-slate-900 dark:text-slate-100 whitespace-pre-line leading-snug"
+                            ? `font-bold text-slate-900 dark:text-slate-100 whitespace-pre-line leading-snug ${isMergedCell ? "text-center" : ""}`
                             : col.field === "resultText"
                               ? "text-center font-semibold text-emerald-700 dark:text-emerald-300 whitespace-pre-line leading-snug"
-                              : "text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed";
+                              : `text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed ${effColSpan > 1 ? "text-center" : ""}`;
 
                       const rangeBorderCls = isInRange
                         ? [
-                            rIdx === selectionRange!.r1 ? "!border-t-sky-600" : "",
-                            rIdx === selectionRange!.r2 ? "!border-b-sky-600" : "",
-                            cIdx === selectionRange!.c1 ? "!border-l-sky-600" : "",
-                            cIdx === selectionRange!.c2 ? "!border-r-sky-600" : ""
+                            rIdx <= selectionRange!.r1 ? "!border-t-sky-600" : "",
+                            cellR2 >= selectionRange!.r2 ? "!border-b-sky-600" : "",
+                            cIdx <= selectionRange!.c1 ? "!border-l-sky-600" : "",
+                            cellC2 >= selectionRange!.c2 ? "!border-r-sky-600" : ""
                           ].join(" ")
                         : "";
 
@@ -1788,7 +2207,7 @@ export default function UtilityBigDataCep() {
                       const tdInlineStyle: React.CSSProperties = {
                         padding: isEditing ? "4px" : `${sizing.cellPadY}px ${sizing.cellPadX}px`,
                         minWidth: `${w}px`,
-                        ...(col.isFlex ? {} : { width: `${w}px` }),
+                        ...(col.isFlex || effColSpan > 1 ? {} : { width: `${w}px` }),
                         ...(customStyle?.bg ? { backgroundColor: customStyle.bg } : {}),
                         ...(customStyle?.fg ? { color: customStyle.fg } : {}),
                         ...(customStyle?.bold ? { fontWeight: 800 } : {}),
@@ -1800,6 +2219,8 @@ export default function UtilityBigDataCep() {
                       return (
                         <td
                           key={col.field}
+                          rowSpan={effRowSpan > 1 ? effRowSpan : undefined}
+                          colSpan={effColSpan > 1 ? effColSpan : undefined}
                           style={tdInlineStyle}
                           onMouseDown={(e) => {
                             if (!isUnlocked || isEditing || e.button !== 0) return;
@@ -1809,10 +2230,10 @@ export default function UtilityBigDataCep() {
                               skipBlurRef.current = true;
                               commitEditor(editingCell, draftVal);
                             }
-                            if (e.shiftKey && anchor) setFocusCell({ r: rIdx, c: cIdx });
+                            if (e.shiftKey && anchor) setFocusCell({ r: cellR2, c: cellC2 });
                             else {
                               setAnchor({ r: rIdx, c: cIdx });
-                              setFocusCell({ r: rIdx, c: cIdx });
+                              setFocusCell({ r: cellR2, c: cellC2 });
                               setIsSelectingRange(true);
                             }
                             focusProxy();
@@ -1823,14 +2244,14 @@ export default function UtilityBigDataCep() {
                             let activeRange = selectionRange;
                             const inside =
                               activeRange !== null &&
-                              rIdx >= activeRange.r1 &&
-                              rIdx <= activeRange.r2 &&
-                              cIdx >= activeRange.c1 &&
-                              cIdx <= activeRange.c2;
+                              activeRange.r1 <= cellR2 &&
+                              activeRange.r2 >= rIdx &&
+                              activeRange.c1 <= cellC2 &&
+                              activeRange.c2 >= cIdx;
                             if (!inside) {
                               setAnchor({ r: rIdx, c: cIdx });
-                              setFocusCell({ r: rIdx, c: cIdx });
-                              activeRange = { r1: rIdx, r2: rIdx, c1: cIdx, c2: cIdx };
+                              setFocusCell({ r: cellR2, c: cellC2 });
+                              activeRange = { r1: rIdx, r2: cellR2, c1: cIdx, c2: cellC2 };
                             }
                             let deletable = 0;
                             for (let rr = activeRange!.r1; rr <= activeRange!.r2; rr++) {
@@ -1845,14 +2266,14 @@ export default function UtilityBigDataCep() {
                           }}
                           onMouseEnter={() => {
                             if (!isUnlocked) return;
-                            if (fillSourceRange) setFillTarget({ r: rIdx, c: cIdx });
-                            else if (isSelectingRange) setFocusCell({ r: rIdx, c: cIdx });
+                            if (fillSourceRange) setFillTarget({ r: cellR2, c: cellC2 });
+                            else if (isSelectingRange) setFocusCell({ r: cellR2, c: cellC2 });
                           }}
                           onDoubleClick={() => {
                             if (!isUnlocked) return;
                             startEditing({ r: rIdx, c: cIdx });
                           }}
-                          className={`relative ${
+                          className={`relative align-middle ${
                             isEditing ? "z-[6]" : isAnchor || showHandle ? "z-[5]" : ""
                           } border border-slate-300/85 dark:border-slate-700 ${cellStyle} ${
                             isUnlocked ? "cursor-cell" : ""
@@ -1882,7 +2303,7 @@ export default function UtilityBigDataCep() {
                                     e.stopPropagation();
                                     skipBlurRef.current = true;
                                     setEditingCell(null);
-                                    applyPastedMatrix(matrix, { r: rIdx, c: cIdx });
+                                    applyPastedMatrix(matrix, { r: rIdx, c: cIdx }, extractClipboardMerges(e.clipboardData));
                                     focusProxy();
                                   }
                                 }}
@@ -1933,7 +2354,7 @@ export default function UtilityBigDataCep() {
                                     e.stopPropagation();
                                     skipBlurRef.current = true;
                                     setEditingCell(null);
-                                    applyPastedMatrix(matrix, { r: rIdx, c: cIdx });
+                                    applyPastedMatrix(matrix, { r: rIdx, c: cIdx }, extractClipboardMerges(e.clipboardData));
                                     focusProxy();
                                   }
                                 }}
@@ -2024,6 +2445,9 @@ export default function UtilityBigDataCep() {
         onClearValues={clearSelectedValues}
         onClearFormat={() => applyStyleToSelection(null)}
         onDeleteRows={deleteSelectedRows}
+        canMerge={canMergeSelection}
+        isSelectionMerged={isSelectionMerged}
+        onToggleMerge={handleToggleMerge}
       />
 
       <ExcelColumnFilterPopover
