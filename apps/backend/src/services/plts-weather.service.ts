@@ -263,9 +263,11 @@ export function classifyWeatherCondition(params: {
   const dirRad = params.directRadiationWm2 ?? null;
   const pvRatio = params.pvClearSkyRatio ?? null;
   const pvBothOnline = Boolean(params.pvBothOnline);
+  // Only genuine storm-core solar blackout (<= 8% clear-sky while both inverters are online)
+  // corroborates active rainfall; post-rain thick anvil overcast (10-48% clear-sky) is overcast, NOT rain.
   const pvConfirmsDarkRainSky =
     Boolean(params.pvConfirmsDarkRainSky) ||
-    (params.isDay && pvBothOnline && pvRatio !== null && pvRatio <= 0.28);
+    (params.isDay && pvBothOnline && pvRatio !== null && pvRatio <= 0.08);
   const bmkgConfirmedRain = Boolean(params.bmkgConfirmedRain);
 
   // Compute solar-weighted effective cloud opacity (low=1.0, mid=0.8, high cirrus=0.25)
@@ -618,7 +620,7 @@ function fetchJsonOnce(url: string, timeoutMs: number, redirectsLeft = 3): Promi
       {
         family: 4,
         headers: {
-          "User-Agent": "WidatraSCADA-PLTS-Weather/1.0",
+          "User-Agent": "WidatraSCADA-PLTS-Weather/1.0 (https://utility.widatra.com)",
           Accept: "application/json",
           "Accept-Encoding": "identity",
           "Cache-Control": "no-cache",
@@ -695,6 +697,17 @@ interface BmkgLocalForecast {
   windKmh: number | null;
 }
 
+interface MetNoForecast {
+  fetchedAt: number;
+  symbolCode: string;
+  precipMm1h: number;
+  hasRain: boolean;
+  hasThunderstorm: boolean;
+  tempC: number | null;
+  humidityPct: number | null;
+  cloudPct: number | null;
+}
+
 interface LivePvRatioResult {
   ratio: number;
   bothOnline: boolean;
@@ -702,8 +715,68 @@ interface LivePvRatioResult {
 
 let cachedMetar: MetarGroundTruth | null = null;
 let cachedBmkg: BmkgLocalForecast | null = null;
+let cachedMetNo: MetNoForecast | null = null;
 let cachedPvPeakKw = 1700;
 let cachedPvPeakAt = 0;
+
+/**
+ * Fetches official MET Norway (Meteorologisk institutt) bias-corrected hourly forecast for Sidomukti, Pandaan.
+ * Unlike raw 3-hourly global grids (e.g. ECMWF IFS 0.25°), MET Norway delivers sharp hourly precipitation
+ * drop-offs when afternoon tropical rain stops. Cached for 5 minutes to respect api.met.no fair-use policy.
+ */
+async function getMetNoSidomuktiForecast(): Promise<MetNoForecast | null> {
+  if (cachedMetNo && Date.now() - cachedMetNo.fetchedAt < 5 * 60_000) {
+    return cachedMetNo;
+  }
+  try {
+    const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${FACTORY_WEATHER_LOCATION.lat}&lon=${FACTORY_WEATHER_LOCATION.lon}`;
+    const json = await fetchJsonWithTimeout(url, 6000);
+    const series: any[] = json?.properties?.timeseries;
+    if (!Array.isArray(series) || series.length === 0) return cachedMetNo;
+
+    const nowMs = Date.now();
+    // Pick the active hourly slot (latest slot <= now + 15 min, or closest within 90 min)
+    let best = series[0];
+    let bestDiff = Infinity;
+    for (const s of series.slice(0, 6)) {
+      const dtMs = Date.parse(s?.time || "");
+      if (!Number.isFinite(dtMs)) continue;
+      // Prefer the slot covering the current hour (dtMs <= nowMs) over the next hour
+      const rawDiff = nowMs - dtMs;
+      const score = rawDiff >= -15 * 60_000 && rawDiff <= 60 * 60_000 ? Math.abs(rawDiff) : Math.abs(rawDiff) + 3600_000;
+      if (score < bestDiff) {
+        bestDiff = score;
+        best = s;
+      }
+    }
+
+    const bestTimeMs = Date.parse(best?.time || "");
+    if (!Number.isFinite(bestTimeMs) || Math.abs(nowMs - bestTimeMs) > 2 * 3600_000) {
+      return cachedMetNo;
+    }
+
+    const instant = best?.data?.instant?.details || {};
+    const next1h = best?.data?.next_1_hours || {};
+    const symbolCode = String(next1h?.summary?.symbol_code || "");
+    const precipMm1h = Math.max(0, toNum(next1h?.details?.precipitation_amount) ?? 0);
+    const hasThunderstorm = /thunder/i.test(symbolCode) && precipMm1h >= 1.5;
+    const hasRain = precipMm1h >= 0.4;
+
+    cachedMetNo = {
+      fetchedAt: Date.now(),
+      symbolCode,
+      precipMm1h: Number(precipMm1h.toFixed(2)),
+      hasRain,
+      hasThunderstorm,
+      tempC: round1(toNum(instant.air_temperature)),
+      humidityPct: round1(toNum(instant.relative_humidity)),
+      cloudPct: round1(toNum(instant.cloud_area_fraction)),
+    };
+    return cachedMetNo;
+  } catch {
+    return cachedMetNo;
+  }
+}
 
 /**
  * Fetches official BMKG village-level forecast for Sidomukti, Pandaan, Pasuruan (adm4=35.14.11.1011).
@@ -913,25 +986,38 @@ async function fetchSingleOpenMeteoModelCurrent(model?: string): Promise<any | n
 async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapshot | null> {
   const wibNow = getWibNowParts();
 
-  // Query 4 independent global weather models (best_match, ECMWF IFS, GFS, ICON)
-  // + official BMKG Sidomukti forecast + real physical airport METAR + live rooftop PV output in parallel
-  const [mBestRes, mEcmwfRes, mGfsRes, mIconRes, bmkgRes, metarRes, pvRatioRes] = await Promise.allSettled([
+  // Query 4 Open-Meteo models (best_match, ECMWF IFS, GFS, ICON) + official BMKG Sidomukti
+  // + MET Norway bias-corrected hourly forecast + real physical airport METAR + live rooftop PV output in parallel
+  const [mBestRes, mEcmwfRes, mGfsRes, mIconRes, bmkgRes, metNoRes, metarRes, pvRatioRes] = await Promise.allSettled([
     fetchSingleOpenMeteoModelCurrent(),
     fetchSingleOpenMeteoModelCurrent("ecmwf_ifs025"),
     fetchSingleOpenMeteoModelCurrent("gfs_seamless"),
     fetchSingleOpenMeteoModelCurrent("icon_seamless"),
     getBmkgSidomuktiForecast(),
+    getMetNoSidomuktiForecast(),
     getNearbyMetarGroundTruth(),
     getLiveFactoryPvClearSkyRatio(wibNow.hour, wibNow.minute),
   ]);
 
-  const samples: any[] = [mBestRes, mEcmwfRes, mGfsRes, mIconRes]
-    .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled" && Boolean(r.value))
-    .map((r) => r.value);
+  type TaggedModelSample = { name: "best_match" | "ecmwf" | "gfs" | "icon"; isPrimary: boolean; data: any };
+  const taggedSamples: TaggedModelSample[] = [];
+  const rawModels: Array<[TaggedModelSample["name"], boolean, PromiseSettledResult<any | null>]> = [
+    ["best_match", true, mBestRes],
+    ["ecmwf", true, mEcmwfRes],
+    ["gfs", false, mGfsRes],
+    ["icon", false, mIconRes],
+  ];
+  for (const [name, isPrimary, res] of rawModels) {
+    if (res.status === "fulfilled" && res.value) {
+      taggedSamples.push({ name, isPrimary, data: res.value });
+    }
+  }
 
-  if (samples.length === 0) return null;
+  if (taggedSamples.length === 0) return null;
 
+  const samples = taggedSamples.map((t) => t.data);
   const bmkg = bmkgRes.status === "fulfilled" ? bmkgRes.value : null;
+  const metNo = metNoRes.status === "fulfilled" ? metNoRes.value : null;
   const metar = metarRes.status === "fulfilled" ? metarRes.value : null;
   const pvInfo = pvRatioRes.status === "fulfilled" ? pvRatioRes.value : null;
   const pvClearSkyRatio = pvInfo?.ratio ?? null;
@@ -940,32 +1026,71 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
   const dayFlags = samples.map((s) => (typeof s.is_day === "number" ? s.is_day === 1 : null)).filter((v): v is boolean => v !== null);
   const isDay = dayFlags.length > 0 ? dayFlags.filter(Boolean).length >= Math.ceil(dayFlags.length / 2) : wibNow.hour >= 6 && wibNow.hour <= 17;
 
-  // Normalize every model's precipitation from its reporting interval (usually 900s = 15 min) to mm/hour!
-  const modelPrecipsHr = samples.map((s) => {
+  // Normalize every model's precipitation from its reporting interval (usually 900s = 15 min) to mm/hour,
+  // and filter out physically invalid ghost votes (e.g. high-anvil-only cirrus L:4%/M:7% or dry-surface GFS RH<72%).
+  const localGroundRainHint = Boolean(bmkg?.hasRain || metar?.hasRain);
+  const minValidModelPrecipHr = localGroundRainHint ? 0.4 : 0.5;
+
+  const modelEvaluations = taggedSamples.map((t) => {
+    const s = t.data;
     const raw = toNum(s.precipitation) ?? toNum(s.rain) ?? toNum(s.showers) ?? 0;
     const intervalSec = toNum(s.interval) ?? 900;
-    return normalizePrecipToHourlyMm(raw, intervalSec);
+    const hrPrecip = normalizePrecipToHourlyMm(raw, intervalSec);
+    const code = Number(s.weather_code ?? 0);
+    const mLow = toNum(s.cloud_cover_low);
+    const mMid = toNum(s.cloud_cover_mid);
+    const mTotal = toNum(s.cloud_cover);
+    const mHum = toNum(s.relative_humidity_2m);
+    const mRainCloud = mLow !== null || mMid !== null ? Math.max(mLow ?? 0, mMid ?? 0) : mTotal;
+
+    const hasRainClouds = mRainCloud === null || mRainCloud >= 20 || hrPrecip >= 2.0;
+    const hasMoistAir = mHum === null || mHum >= 72 || hrPrecip >= 2.5;
+    const isValidRainVote = hrPrecip >= minValidModelPrecipHr && hasRainClouds && hasMoistAir;
+
+    return {
+      name: t.name,
+      isPrimary: t.isPrimary,
+      data: s,
+      hrPrecip,
+      code,
+      isValidRainVote,
+    };
   });
-  const modelCodes = samples.map((s) => Number(s.weather_code ?? 0));
 
-  const pvConfirmsDarkRainSky =
-    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.28;
+  // Distinguish active storm-core blackout (<= 8% clear-sky: e.g. heavy rainstorm dropping PLTS to 7-55 kW)
+  // from post-rain thick anvil overcast (10-48% clear-sky: rain has already stopped even though sky stays dark).
+  const pvConfirmsStormCore =
+    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.08;
 
-  const nwpRainIndices = modelPrecipsHr
-    .map((p, idx) => (p >= 0.4 ? idx : -1))
-    .filter((idx) => idx >= 0);
-  const nwpRainVotes = nwpRainIndices.length;
-  const totalSources = samples.length + (bmkg ? 1 : 0);
-  const totalRainVotes = nwpRainVotes + (bmkg?.hasRain ? 1 : 0);
+  const validNwpRain = modelEvaluations.filter((e) => e.isValidRainVote);
+  const validNwpRainVotes = validNwpRain.length;
+
+  // Primary high-resolution / local anchors: best_match, ECMWF IFS, MET Norway, official BMKG Sidomukti.
+  // Secondary coarse global models (GFS, ICON) are prevented from overriding dry primary anchors once rain stops.
+  const primaryAnchorCount =
+    modelEvaluations.filter((e) => e.isPrimary).length + (bmkg ? 1 : 0) + (metNo ? 1 : 0);
+  const primaryRainVotes =
+    validNwpRain.filter((e) => e.isPrimary).length +
+    (bmkg?.hasRain ? 1 : 0) +
+    (metNo?.hasRain ? 1 : 0);
+
+  const totalSources = modelEvaluations.length + (bmkg ? 1 : 0) + (metNo ? 1 : 0);
+  const totalRainVotes =
+    validNwpRainVotes + (bmkg?.hasRain ? 1 : 0) + (metNo?.hasRain ? 1 : 0);
+
   const thunderVotes =
-    samples.filter((_, idx) => modelCodes[idx] >= 95 && modelPrecipsHr[idx] >= 2.5).length +
-    (bmkg?.hasThunderstorm ? 1 : 0);
+    validNwpRain.filter((e) => e.code >= 95 && e.hrPrecip >= 2.5).length +
+    (bmkg?.hasThunderstorm ? 1 : 0) +
+    (metNo?.hasThunderstorm ? 1 : 0);
 
-  const rainyRates: number[] = nwpRainIndices.map((idx) => modelPrecipsHr[idx]);
+  const rainyRates: number[] = validNwpRain.map((e) => e.hrPrecip);
   if (bmkg?.hasRain && bmkg.precipRateMmH >= 0.4) {
     rainyRates.push(bmkg.precipRateMmH);
   }
-  const maxSinglePrecipHr = Math.max(0, ...modelPrecipsHr, bmkg?.precipRateMmH ?? 0);
+  if (metNo?.hasRain && metNo.precipMm1h >= 0.4) {
+    rainyRates.push(metNo.precipMm1h);
+  }
+  const maxValidPrecipHr = rainyRates.length > 0 ? Math.max(...rainyRates) : 0;
 
   const tempCBase = medianNums(samples.map((s) => toNum(s.temperature_2m)));
   const humPctBase = medianNums(samples.map((s) => toNum(s.relative_humidity_2m)));
@@ -978,30 +1103,48 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
   const dirRad = medianNums(samples.map((s) => toNum(s.direct_radiation)));
 
   // Consensus rain voting (all thresholds in hourly mm/h):
-  // 1. Factory rooftop PLTS dark-sky corroboration (both inverters ON, output plunged >=72%) + >=2 rain sources
-  // 2. Majority of all weather sources (4 global models + official BMKG Sidomukti) agree on rain
-  // 3. Airport METAR rain + >=1 model/BMKG rain
-  // 4. Single strong convective storm cell (>=4.0 mm/h) with thick low/mid clouds & moist air or BMKG rain
-  const majorityAgreesRain = totalRainVotes >= Math.ceil(totalSources / 2) && nwpRainVotes >= 1;
+  // 1. Majority of all 6 weather sources agree on physically valid rain, INCLUDING >= 2 primary/local anchors
+  //    (prevents coarse smeared GFS/ICON tails from keeping "Hujan" stuck after BMKG + best_match + MetNo turn dry)
+  // 2. Rooftop PLTS storm-core blackout (<= 8% clear-sky, both inverters ON) + >= 2 valid rain sources with >= 1 primary anchor
+  // 3. Airport METAR physical rain + >= 1 valid rain source
+  // 4. Strong convective cell (>= 4.5 mm/h) backed by >= 1 primary anchor + thick rain clouds + moist air
+  const requiredPrimaryVotes = Math.min(2, Math.max(1, primaryAnchorCount));
+  const majorityAgreesRain =
+    totalRainVotes >= Math.ceil(totalSources / 2) &&
+    validNwpRainVotes >= 1 &&
+    primaryRainVotes >= requiredPrimaryVotes;
+
+  const stormCoreCorroboratedRain =
+    pvConfirmsStormCore &&
+    totalRainVotes >= 2 &&
+    primaryRainVotes >= 1;
+
+  const metarCorroboratedRain =
+    Boolean(metar?.hasRain) &&
+    totalRainVotes >= 1 &&
+    maxValidPrecipHr >= 0.4;
+
   const rainCloud = Math.max(cloudLow ?? 0, cloudMid ?? 0);
   const extremeSingleStorm =
-    maxSinglePrecipHr >= 4.0 &&
-    rainCloud >= 65 &&
-    ((humPctBase ?? 0) >= 74 || Boolean(bmkg?.hasRain) || pvConfirmsDarkRainSky);
+    maxValidPrecipHr >= 4.5 &&
+    primaryRainVotes >= 1 &&
+    rainCloud >= 70 &&
+    ((humPctBase ?? 0) >= 78 || Boolean(bmkg?.hasRain) || pvConfirmsStormCore);
 
   const rainConfirmedByEnsemble =
-    (pvConfirmsDarkRainSky && totalRainVotes >= 2) ||
     majorityAgreesRain ||
-    (Boolean(metar?.hasRain) && totalRainVotes >= 1 && maxSinglePrecipHr >= 0.4) ||
+    stormCoreCorroboratedRain ||
+    metarCorroboratedRain ||
     extremeSingleStorm;
 
   let consensusPrecipHr = 0;
   let consensusCode: number;
 
   if (rainConfirmedByEnsemble && rainyRates.length > 0) {
-    consensusPrecipHr = medianNums(rainyRates) ?? maxSinglePrecipHr;
-    const rainCodes = modelCodes.filter((c) => c >= 51);
+    consensusPrecipHr = medianNums(rainyRates) ?? maxValidPrecipHr;
+    const rainCodes = validNwpRain.map((e) => e.code).filter((c) => c >= 51);
     if (bmkg?.hasRain && bmkg.weatherCode >= 51) rainCodes.push(bmkg.weatherCode);
+    if (metNo?.hasRain) rainCodes.push(metNo.hasThunderstorm ? 95 : metNo.precipMm1h >= 3.0 ? 63 : metNo.precipMm1h >= 1.0 ? 61 : 53);
     rainCodes.sort((a, b) => a - b);
     const midIdx = Math.max(0, Math.floor((rainCodes.length - 1) / 2));
     consensusCode = rainCodes.length > 0 ? rainCodes[midIdx] : consensusPrecipHr >= 1.0 ? 61 : 53;
@@ -1010,19 +1153,21 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     }
   } else {
     consensusPrecipHr = 0;
-    const dryCodes = modelCodes.filter((c) => c < 51).sort((a, b) => a - b);
+    const dryCodes = modelEvaluations.map((e) => e.code).filter((c) => c < 51).sort((a, b) => a - b);
     consensusCode = dryCodes.length > 0 ? dryCodes[Math.floor(dryCodes.length / 2)] : 3;
   }
 
   // When rain is physically confirmed at the factory, blend rain-cooled temperature & humidity
-  // from agreeing rainy models + BMKG so sunny GFS doesn't skew humidity down to ~55% during rainfall.
+  // from agreeing rainy sources so dry models don't skew humidity down during rainfall.
   let tempC = tempCBase;
   let humPct = humPctBase;
   if (rainConfirmedByEnsemble) {
-    const rainyTemps = nwpRainIndices.map((idx) => toNum(samples[idx]?.temperature_2m));
-    const rainyHums = nwpRainIndices.map((idx) => toNum(samples[idx]?.relative_humidity_2m));
+    const rainyTemps = validNwpRain.map((e) => toNum(e.data?.temperature_2m));
+    const rainyHums = validNwpRain.map((e) => toNum(e.data?.relative_humidity_2m));
     if (bmkg?.tempC !== null && bmkg?.tempC !== undefined) rainyTemps.push(bmkg.tempC);
     if (bmkg?.humidityPct !== null && bmkg?.humidityPct !== undefined) rainyHums.push(bmkg.humidityPct);
+    if (metNo?.tempC !== null && metNo?.tempC !== undefined) rainyTemps.push(metNo.tempC);
+    if (metNo?.humidityPct !== null && metNo?.humidityPct !== undefined) rainyHums.push(metNo.humidityPct);
     const blendedTemp = medianNums(rainyTemps);
     const blendedHum = medianNums(rainyHums);
     if (blendedTemp !== null) tempC = blendedTemp;
@@ -1042,7 +1187,7 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     isDay,
     pvClearSkyRatio,
     pvBothOnline,
-    pvConfirmsDarkRainSky,
+    pvConfirmsDarkRainSky: pvConfirmsStormCore,
     bmkgConfirmedRain: Boolean(bmkg?.hasRain),
     metarConfirmedRain: Boolean(metar?.hasRain),
     metarHasThunderstorm: Boolean(metar?.hasThunderstorm),
@@ -1051,6 +1196,7 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
 
   const sourceParts = [`ensemble(${samples.length})`];
   if (bmkg) sourceParts.push("bmkg");
+  if (metNo) sourceParts.push("metno");
   if (pvClearSkyRatio !== null) sourceParts.push("pv");
   if (metar) sourceParts.push("metar");
 
