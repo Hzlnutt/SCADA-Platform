@@ -154,17 +154,19 @@ export async function getElectricityExportData(params: ElectricityExportParams):
   const lwbpRate = activeTariff.lwbpRate;
   const wbpRate = activeTariff.wbpRate;
 
-  // 2. Query deduplicated hourly telemetry with ±2h boundary buffer so Standar A (Start-of-Interval)
-  //    accurately computes the closing 23:00 hour of `to` via Meter(nextDay 00:00) - Meter(to 23:00)
+  // 2. Query deduplicated hourly telemetry with ±14d boundary buffer so Standar A (Start-of-Interval)
+  //    and multi-day post-disconnect redistribution match the dashboard 100% even across month boundaries.
+  //    Exclude status=false disconnected frozen rows so cumulative reconnect spikes are distributed evenly.
   const [plnRes, wf1Res, wf2Res, pltsRes] = await Promise.all([
     pool.query(`
       SELECT DISTINCT ON (date_trunc('hour', t_stamp))
              to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') as t_stamp_str,
              t_stamp, power_factor, active_energy::float as active_energy
       FROM electric_pln_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
-        AND t_stamp <= $2::timestamp + INTERVAL '2 hours'
+      WHERE t_stamp >= $1::timestamp - INTERVAL '14 days 2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '14 days 2 hours')
         AND active_energy IS NOT NULL AND active_energy > 0
+        AND (status_pm8000 IS TRUE OR status_pm8000 IS NULL)
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromStr, toStr]),
     pool.query(`
@@ -172,9 +174,10 @@ export async function getElectricityExportData(params: ElectricityExportParams):
              to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') as t_stamp_str,
              t_stamp, power_factor, active_energy::float as active_energy
       FROM electric_wf1_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
-        AND t_stamp <= $2::timestamp + INTERVAL '2 hours'
+      WHERE t_stamp >= $1::timestamp - INTERVAL '14 days 2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '14 days 2 hours')
         AND active_energy IS NOT NULL AND active_energy > 0
+        AND (status_pm5500 IS TRUE OR status_pm5500 IS NULL)
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromStr, toStr]),
     pool.query(`
@@ -182,9 +185,10 @@ export async function getElectricityExportData(params: ElectricityExportParams):
              to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') as t_stamp_str,
              t_stamp, power_factor, active_energy::float as active_energy
       FROM electric_wf2_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
-        AND t_stamp <= $2::timestamp + INTERVAL '2 hours'
+      WHERE t_stamp >= $1::timestamp - INTERVAL '14 days 2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '14 days 2 hours')
         AND active_energy IS NOT NULL AND active_energy > 0
+        AND (status_pm5500 IS TRUE OR status_pm5500 IS NULL)
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromStr, toStr]),
     pool.query(`
@@ -257,10 +261,13 @@ export async function getElectricityExportData(params: ElectricityExportParams):
         } else if (dtMs <= 90 * 60 * 1000) {
           totalStepDiff = Math.max(0, currE - prevE);
           distributeSteps = 1;
-        } else if (dtMs <= 6.5 * 60 * 60 * 1000 && dtHours >= 2 && dtHours <= 6) {
-          // Small missing-hour hole (e.g., 1 NULL hourly row): preserve exact meter delta evenly across missing slots
-          totalStepDiff = Math.max(0, currE - prevE);
-          distributeSteps = dtHours;
+        } else if (dtHours >= 2 && dtHours <= 14 * 24) {
+          // Disconnect / missing-hour gap (up to 14 days): conserve 100% of meter delta evenly across gap hours
+          const rawDiff = currE - prevE;
+          if (rawDiff > 0 && rawDiff / dtHours <= 4500) {
+            totalStepDiff = rawDiff;
+            distributeSteps = dtHours;
+          }
         }
       }
 

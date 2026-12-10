@@ -139,7 +139,7 @@ export function getPltsWeatherMeta(key: PltsWeatherKey): {
       return {
         emoji: "⛅",
         label: "Cerah Berawan",
-        pillClass: "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30",
+        pillClass: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
       };
     case "overcast":
       return {
@@ -215,7 +215,7 @@ export function buildPltsWeatherTooltipLines(slot: PltsBarWeatherSlot | null | u
   if (slot.tempC !== null) metrics.push(`Suhu ${fmtId1(slot.tempC)}°C`);
   if (slot.cloudPct !== null) metrics.push(`Awan ${Math.round(slot.cloudPct)}%`);
   if (slot.radiationWm2 !== null && slot.radiationWm2 > 0) metrics.push(`Radiasi ${Math.round(slot.radiationWm2)} W/m²`);
-  if (slot.precipMm !== null && slot.precipMm > 1.0) metrics.push(`Hujan ${fmtId1(slot.precipMm)} mm`);
+  if (slot.precipMm !== null && slot.precipMm >= 0.4) metrics.push(`Hujan ${fmtId1(slot.precipMm)} mm`);
   if (metrics.length > 0) {
     lines.push(metrics.join(" • "));
   }
@@ -228,7 +228,7 @@ export function buildPltsWeatherTooltipLines(slot: PltsBarWeatherSlot | null | u
         const sMeta = getPltsWeatherMeta(seg.weatherKey);
         const detailParts: string[] = [];
         if (seg.avgTempC !== null) detailParts.push(`${fmtId1(seg.avgTempC)}°C`);
-        if (seg.precipMm !== null && seg.precipMm > 1.0) detailParts.push(`Hujan ${fmtId1(seg.precipMm)} mm`);
+        if (seg.precipMm !== null && seg.precipMm >= 0.4) detailParts.push(`Hujan ${fmtId1(seg.precipMm)} mm`);
         else if (seg.avgCloudPct !== null) detailParts.push(`Awan ${Math.round(seg.avgCloudPct)}%`);
         const suffix = detailParts.length > 0 ? ` (${detailParts.join(", ")})` : "";
         lines.push(`• ${seg.range} | ${sMeta.emoji} ${seg.label}${suffix}`);
@@ -241,7 +241,7 @@ export function buildPltsWeatherTooltipLines(slot: PltsBarWeatherSlot | null | u
       const sMeta = getPltsWeatherMeta(only.weatherKey);
       const detailParts: string[] = [];
       if (only.avgTempC !== null) detailParts.push(`${fmtId1(only.avgTempC)}°C`);
-      if (only.precipMm !== null && only.precipMm > 1.0) detailParts.push(`Hujan ${fmtId1(only.precipMm)} mm`);
+      if (only.precipMm !== null && only.precipMm >= 0.4) detailParts.push(`Hujan ${fmtId1(only.precipMm)} mm`);
       else if (only.avgCloudPct !== null) detailParts.push(`Awan ${Math.round(only.avgCloudPct)}%`);
       const suffix = detailParts.length > 0 ? ` (${detailParts.join(", ")})` : "";
       lines.push("Rentang Cuaca:");
@@ -871,10 +871,13 @@ export function createPltsDistributedBarsPlugin(
   options: {
     badgePlacement?: "inside" | "above";
     accentColor?: string;
+    prevFlagsRef?: MutableRefObject<boolean[]>;
+    prevAccentColor?: string;
   } = {}
 ): Plugin<"bar"> {
   const placement = options.badgePlacement ?? "inside";
   const accent = options.accentColor ?? "#0284c7";
+  const prevAccent = options.prevAccentColor ?? "#64748b";
 
   const drawRoundedPill = (
     ctx: CanvasRenderingContext2D,
@@ -901,164 +904,172 @@ export function createPltsDistributedBarsPlugin(
   return {
     id: "pltsDistributedBarsIndicator",
     afterDatasetsDraw(chart) {
-      const flags = flagsRef.current;
-      if (!flags || !flags.some(Boolean)) return;
-
       const { ctx, chartArea } = chart;
       if (!chartArea) return;
       const isDark = isDarkRef.current;
 
-      // Track vertical & horizontal bounds per bar index across all target PLTS datasets
-      const barBounds = new Map<number, { left: number; right: number; top: number; bottom: number }>();
+      const drawGroup = (
+        flags: boolean[] | undefined,
+        targetProp: "_isPltsDistributedTarget" | "_isPrevDistributedTarget",
+        groupAccent: string
+      ) => {
+        if (!flags || !flags.some(Boolean)) return;
 
-      chart.data.datasets.forEach((ds: any, dsIdx: number) => {
-        if (!ds?._isPltsDistributedTarget) return;
-        const meta = chart.getDatasetMeta(dsIdx);
-        if (!meta || meta.hidden) return;
+        // Track vertical & horizontal bounds per bar index across target datasets
+        const barBounds = new Map<number, { left: number; right: number; top: number; bottom: number }>();
 
-        meta.data.forEach((el: any, idx: number) => {
-          if (!flags[idx] || !el) return;
-          const x = el.x;
-          const y = el.y;
-          const base = el.base;
-          const width = el.width;
-          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(base) || !Number.isFinite(width)) return;
+        chart.data.datasets.forEach((ds: any, dsIdx: number) => {
+          if (!ds?.[targetProp]) return;
+          const meta = chart.getDatasetMeta(dsIdx);
+          if (!meta || meta.hidden) return;
 
-          const top = Math.min(y, base);
-          const bottom = Math.max(y, base);
-          const height = bottom - top;
-          if (height < 2 || width < 2) return;
+          meta.data.forEach((el: any, idx: number) => {
+            if (!flags[idx] || !el) return;
+            const x = el.x;
+            const y = el.y;
+            const base = el.base;
+            const width = el.width;
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(base) || !Number.isFinite(width)) return;
 
-          const left = x - width / 2;
-          const right = x + width / 2;
+            const top = Math.min(y, base);
+            const bottom = Math.max(y, base);
+            const height = bottom - top;
+            if (height < 2 || width < 2) return;
 
-          // Subtle diagonal hatch overlay directly on the bar segment
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(left, top, width, height);
-          ctx.clip();
+            const left = x - width / 2;
+            const right = x + width / 2;
 
-          ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.34)" : "rgba(255, 255, 255, 0.45)";
-          ctx.lineWidth = 1.6;
-          const step = 6;
-          for (let d = -height; d < width + height; d += step) {
+            // Subtle diagonal hatch overlay directly on the bar segment
+            ctx.save();
             ctx.beginPath();
-            ctx.moveTo(left + d, bottom);
-            ctx.lineTo(left + d + height, top);
-            ctx.stroke();
-          }
+            ctx.rect(left, top, width, height);
+            ctx.clip();
 
-          // Crisp subtle dashed inner border so equalized bars clearly differ from solid live bars
-          ctx.setLineDash([3, 2]);
-          ctx.strokeStyle = isDark ? "rgba(224, 242, 254, 0.55)" : "rgba(15, 23, 42, 0.22)";
-          ctx.lineWidth = 1;
-          ctx.strokeRect(left + 0.5, top + 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
-          ctx.restore();
+            ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.34)" : "rgba(255, 255, 255, 0.48)";
+            ctx.lineWidth = 1.6;
+            const step = 6;
+            for (let d = -height; d < width + height; d += step) {
+              ctx.beginPath();
+              ctx.moveTo(left + d, bottom);
+              ctx.lineTo(left + d + height, top);
+              ctx.stroke();
+            }
 
-          const prev = barBounds.get(idx);
-          if (!prev) {
-            barBounds.set(idx, { left, right, top, bottom });
-          } else {
-            prev.left = Math.min(prev.left, left);
-            prev.right = Math.max(prev.right, right);
-            prev.top = Math.min(prev.top, top);
-            prev.bottom = Math.max(prev.bottom, bottom);
-          }
+            // Crisp subtle dashed inner border so equalized bars clearly differ from solid live bars
+            ctx.setLineDash([3, 2]);
+            ctx.strokeStyle = isDark ? "rgba(224, 242, 254, 0.55)" : "rgba(15, 23, 42, 0.26)";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(left + 0.5, top + 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
+            ctx.restore();
+
+            const prev = barBounds.get(idx);
+            if (!prev) {
+              barBounds.set(idx, { left, right, top, bottom });
+            } else {
+              prev.left = Math.min(prev.left, left);
+              prev.right = Math.max(prev.right, right);
+              prev.top = Math.min(prev.top, top);
+              prev.bottom = Math.max(prev.bottom, bottom);
+            }
+          });
         });
-      });
 
-      if (barBounds.size === 0) return;
+        if (barBounds.size === 0) return;
 
-      // Group consecutive equalized indices into spans (e.g. Nov 21-24 => 1 clean pill "≈ Rata 4 hr")
-      const runs: Array<{ start: number; end: number }> = [];
-      let runStart = -1;
-      for (let i = 0; i < flags.length; i++) {
-        if (flags[i] && barBounds.has(i)) {
-          if (runStart === -1) runStart = i;
-        } else if (runStart !== -1) {
-          runs.push({ start: runStart, end: i - 1 });
-          runStart = -1;
+        // Group consecutive equalized indices into spans (e.g. Nov 20-23 => 1 clean pill "≈ Rata 4 hr")
+        const runs: Array<{ start: number; end: number }> = [];
+        let runStart = -1;
+        for (let i = 0; i < flags.length; i++) {
+          if (flags[i] && barBounds.has(i)) {
+            if (runStart === -1) runStart = i;
+          } else if (runStart !== -1) {
+            runs.push({ start: runStart, end: i - 1 });
+            runStart = -1;
+          }
         }
-      }
-      if (runStart !== -1) {
-        runs.push({ start: runStart, end: flags.length - 1 });
-      }
-
-      for (const run of runs) {
-        let gLeft = Infinity;
-        let gRight = -Infinity;
-        let gTop = Infinity;
-        let gBottom = -Infinity;
-        for (let i = run.start; i <= run.end; i++) {
-          const b = barBounds.get(i);
-          if (!b) continue;
-          gLeft = Math.min(gLeft, b.left);
-          gRight = Math.max(gRight, b.right);
-          gTop = Math.min(gTop, b.top);
-          gBottom = Math.max(gBottom, b.bottom);
-        }
-        if (!Number.isFinite(gLeft) || !Number.isFinite(gRight)) continue;
-
-        const spanDays = run.end - run.start + 1;
-        const spanW = gRight - gLeft;
-        const segH = gBottom - gTop;
-        const midX = (gLeft + gRight) / 2;
-
-        const label = spanW >= 68 ? `≈ Rata ${spanDays} hr` : "≈ Rata";
-
-        ctx.save();
-        ctx.font = "700 9.5px 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace";
-        const textW = ctx.measureText(label).width;
-        const padX = 6;
-        const pillW = textW + padX * 2;
-        const pillH = 16;
-
-        // Clamp horizontal position cleanly inside chartArea
-        const pillX = Math.max(
-          chartArea.left + 2,
-          Math.min(midX - pillW / 2, chartArea.right - pillW - 2)
-        );
-
-        let pillY: number;
-        if (placement === "above") {
-          const candidateAbove = gTop - pillH - 4;
-          pillY = candidateAbove >= chartArea.top + 2 ? candidateAbove : gTop + Math.max(4, (segH - pillH) / 2);
-        } else {
-          // "inside": safely inside upper band of the equalized bar block, clear of floating weather icons above
-          pillY = segH >= pillH + 10
-            ? gTop + Math.min(10, (segH - pillH) / 2)
-            : Math.max(chartArea.top + 2, gTop + (segH - pillH) / 2);
+        if (runStart !== -1) {
+          runs.push({ start: runStart, end: flags.length - 1 });
         }
 
-        // Subtle dashed span bracket along top of the equalized group
-        if (spanDays >= 2) {
-          ctx.beginPath();
-          ctx.setLineDash([3, 2]);
-          ctx.strokeStyle = isDark ? "rgba(56, 189, 248, 0.75)" : accent;
-          ctx.lineWidth = 1.25;
-          const bracketY = Math.max(chartArea.top + 1, gTop - 1.5);
-          ctx.moveTo(gLeft, bracketY + 3);
-          ctx.lineTo(gLeft, bracketY);
-          ctx.lineTo(gRight, bracketY);
-          ctx.lineTo(gRight, bracketY + 3);
+        for (const run of runs) {
+          let gLeft = Infinity;
+          let gRight = -Infinity;
+          let gTop = Infinity;
+          let gBottom = -Infinity;
+          for (let i = run.start; i <= run.end; i++) {
+            const b = barBounds.get(i);
+            if (!b) continue;
+            gLeft = Math.min(gLeft, b.left);
+            gRight = Math.max(gRight, b.right);
+            gTop = Math.min(gTop, b.top);
+            gBottom = Math.max(gBottom, b.bottom);
+          }
+          if (!Number.isFinite(gLeft) || !Number.isFinite(gRight)) continue;
+
+          const spanDays = run.end - run.start + 1;
+          const spanW = gRight - gLeft;
+          const segH = gBottom - gTop;
+          const midX = (gLeft + gRight) / 2;
+
+          const label = spanW >= 68 ? `≈ Rata ${spanDays} hr` : "≈ Rata";
+
+          ctx.save();
+          ctx.font = "700 9.5px 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace";
+          const textW = ctx.measureText(label).width;
+          const padX = 6;
+          const pillW = textW + padX * 2;
+          const pillH = 16;
+
+          // Clamp horizontal position cleanly inside chartArea
+          const pillX = Math.max(
+            chartArea.left + 2,
+            Math.min(midX - pillW / 2, chartArea.right - pillW - 2)
+          );
+
+          let pillY: number;
+          if (placement === "above") {
+            const candidateAbove = gTop - pillH - 4;
+            pillY = candidateAbove >= chartArea.top + 2 ? candidateAbove : gTop + Math.max(4, (segH - pillH) / 2);
+          } else {
+            // "inside": safely inside upper band of the equalized bar block, clear of floating weather icons above
+            pillY = segH >= pillH + 10
+              ? gTop + Math.min(10, (segH - pillH) / 2)
+              : Math.max(chartArea.top + 2, gTop + (segH - pillH) / 2);
+          }
+
+          // Subtle dashed span bracket along top of the equalized group
+          if (spanDays >= 2) {
+            ctx.beginPath();
+            ctx.setLineDash([3, 2]);
+            ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.85)" : groupAccent;
+            ctx.lineWidth = 1.25;
+            const bracketY = Math.max(chartArea.top + 1, gTop - 1.5);
+            ctx.moveTo(gLeft, bracketY + 3);
+            ctx.lineTo(gLeft, bracketY);
+            ctx.lineTo(gRight, bracketY);
+            ctx.lineTo(gRight, bracketY + 3);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          // Compact high-contrast pill
+          drawRoundedPill(ctx, pillX, pillY, pillW, pillH, 5);
+          ctx.fillStyle = isDark ? "rgba(15, 23, 42, 0.90)" : "rgba(255, 255, 255, 0.95)";
+          ctx.fill();
+          ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.75)" : groupAccent;
+          ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.setLineDash([]);
+
+          ctx.fillStyle = isDark ? "#e2e8f0" : groupAccent;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+          ctx.restore();
         }
+      };
 
-        // Compact high-contrast pill
-        drawRoundedPill(ctx, pillX, pillY, pillW, pillH, 5);
-        ctx.fillStyle = isDark ? "rgba(15, 23, 42, 0.90)" : "rgba(255, 255, 255, 0.95)";
-        ctx.fill();
-        ctx.strokeStyle = isDark ? "rgba(56, 189, 248, 0.7)" : accent;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        ctx.fillStyle = isDark ? "#7dd3fc" : accent;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
-        ctx.restore();
-      }
+      drawGroup(flagsRef.current, "_isPltsDistributedTarget", accent);
+      drawGroup(options.prevFlagsRef?.current, "_isPrevDistributedTarget", prevAccent);
     }
   };
 }

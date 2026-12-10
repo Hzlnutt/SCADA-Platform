@@ -260,7 +260,7 @@ export interface ElectricityAnalyticsResult {
     hourlyWbp: number[];
     hourlyLwbp: number[];
     prevHourly: number[];
-    daily: { day: string; value: number; wbp: number; lwbp: number }[];
+    daily: { day: string; value: number; wbp: number; lwbp: number; isDistributed?: boolean; distributedNote?: string }[];
     monthly: { month: string; value: number; wbp: number; lwbp: number }[];
     breakdown: { label: string; value: number; color: string }[];
     voltage24h?: { hour: string; value: number }[];
@@ -321,6 +321,17 @@ function getWibDateString(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+const MONTH_SHORT_ID_ELEC = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+function formatIncomingDistributedSpanNote(fromDay: string, toDay: string, spanDays: number): string {
+  const [, fm, fd] = fromDay.split("-").map(Number);
+  const [, tm, td] = toDay.split("-").map(Number);
+  const fMon = MONTH_SHORT_ID_ELEC[Math.max(0, (fm || 1) - 1)] || "";
+  const tMon = MONTH_SHORT_ID_ELEC[Math.max(0, (tm || 1) - 1)] || "";
+  const rangeLabel = fm === tm ? `${fd}–${td} ${tMon}` : `${fd} ${fMon}–${td} ${tMon}`;
+  return `Distribusi rata ${spanDays} hari (${rangeLabel}, pasca-disconnect)`;
+}
+
 /** Get number of days in a given month (1-indexed) of a given year */
 function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
@@ -357,7 +368,8 @@ export const getElectricityAnalytics = async (
         poi1: 0,
         poi2: 0,
         pvWbp: 0,
-        pvLwbp: 0
+        pvLwbp: 0,
+        ...(d.isDistributed ? { isDistributed: true, distributedNote: d.distributedNote } : {})
       });
     });
     (solar.charts?.daily || []).forEach(d => {
@@ -381,7 +393,12 @@ export const getElectricityAnalytics = async (
       existing.lwbp += (d.lwbp || 0);
       existing.wbp += (d.wbp || 0);
       existing.value += (d.total || (existing.poi1 + existing.poi2));
-      if (d.isDistributed) { existing.isDistributed = true; existing.distributedNote = d.distributedNote; }
+      if (d.isDistributed) {
+        existing.isDistributed = true;
+        existing.distributedNote = existing.distributedNote && d.distributedNote && existing.distributedNote !== d.distributedNote
+          ? `PLN: ${existing.distributedNote} | PLTS: ${d.distributedNote}`
+          : (d.distributedNote || existing.distributedNote);
+      }
       dailyMap.set(d.day, existing);
     });
     const mergedDaily = Array.from(dailyMap.values()).sort((a, b) => a.day.localeCompare(b.day));
@@ -502,19 +519,24 @@ export const getElectricityAnalytics = async (
   const fromBase = fromStr ? `${fromStr} 00:00:00` : `${selectedYear}-01-01 00:00:00`;
   const toBase = toStr ? `${toStr} 23:59:59` : `${selectedYear}-12-31 23:59:59`;
 
-  // Fetch baseline starting 2 hours before range and 2 hours after range for accurate hourly difference calculation
+  // Fetch baseline starting 14 days + 2 hours before range and 14 days + 2 hours after range
+  // so multi-day post-disconnect catch-up spikes crossing month boundaries are redistributed cleanly without loss.
   const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00`);
-  const baselineDate = new Date(fromDate.getTime() - 2 * 60 * 60 * 1000);
+  const baselineDate = new Date(fromDate.getTime() - (14 * 24 + 2) * 60 * 60 * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   const fromQueryVal = `${baselineDate.getFullYear()}-${pad(baselineDate.getMonth() + 1)}-${pad(baselineDate.getDate())} ${pad(baselineDate.getHours())}:${pad(baselineDate.getMinutes())}:${pad(baselineDate.getSeconds())}`;
   
   const toDate = new Date(`${toStr || `${selectedYear}-12-31`}T23:59:59`);
-  const toPlusDate = new Date(toDate.getTime() + 2 * 60 * 60 * 1000);
+  const nowCap = new Date(new Date().getTime() + 2 * 60 * 60 * 1000);
+  const toPlusCandidate = new Date(toDate.getTime() + (14 * 24 + 2) * 60 * 60 * 1000);
+  const toPlusDate = toPlusCandidate < nowCap ? toPlusCandidate : nowCap;
   const toQueryVal = `${toPlusDate.getFullYear()}-${pad(toPlusDate.getMonth() + 1)}-${pad(toPlusDate.getDate())} ${pad(toPlusDate.getHours())}:${pad(toPlusDate.getMinutes())}:${pad(toPlusDate.getSeconds())}`;
 
-  // Select appropriate PostgreSQL table based on device
+  // Select appropriate PostgreSQL table & status column based on device
   let tableName = "electric_pln_telemetry";
   let energyCol = "active_energy";
+  let statusCol: string | null = "status_pm8000";
+  let maxPhysicalKw = 4500;
   let poiFilter: string | null = null;
 
   const normDev = (deviceId || "").toLowerCase();
@@ -757,23 +779,32 @@ export const getElectricityAnalytics = async (
   if (normDev.includes("wf1")) {
     tableName = "electric_wf1_telemetry";
     energyCol = "active_energy";
+    statusCol = "status_pm5500";
+    maxPhysicalKw = 2500;
   } else if (normDev.includes("wf2")) {
     tableName = "electric_wf2_telemetry";
     energyCol = "active_energy";
+    statusCol = "status_pm5500";
+    maxPhysicalKw = 2500;
   } else if (normDev.includes("pln") || normDev.includes("pm8000")) {
     tableName = "electric_pln_telemetry";
     energyCol = "active_energy";
+    statusCol = "status_pm8000";
+    maxPhysicalKw = 4500;
   } else {
     tableName = "electric_pln_telemetry";
     energyCol = "active_energy";
+    statusCol = "status_pm8000";
+    maxPhysicalKw = 4500;
   }
 
   // Always calculate using Active Energy Delivered of PLN (PM8000)
   const activeEnergyTag = "electricity/Cubicle_PLN_PM8000/active_energy";
 
-  // 1. Fetch hourly values of active energy for the range
+  // 1. Fetch hourly values of active energy for the range (excluding disconnected status=false frozen rows)
   let hourlyRecords: { ts_text: string; value: number }[] = [];
   const pool = getPostgresPool();
+  const statusFilterSql = statusCol ? `AND (${statusCol} IS TRUE OR ${statusCol} IS NULL)` : "";
   try {
     if (poiFilter) {
       const res = await pool.query(`
@@ -783,6 +814,7 @@ export const getElectricityAnalytics = async (
         FROM ${tableName}
         WHERE t_stamp >= $1 AND t_stamp <= $2 AND poi_id = $3
           AND ${energyCol} IS NOT NULL AND ${energyCol} > 0
+          ${statusFilterSql}
         ORDER BY date_trunc('hour', t_stamp), t_stamp ASC
       `, [fromQueryVal, toQueryVal, poiFilter]);
       hourlyRecords = res.rows;
@@ -794,6 +826,7 @@ export const getElectricityAnalytics = async (
         FROM ${tableName}
         WHERE t_stamp >= $1 AND t_stamp <= $2
           AND ${energyCol} IS NOT NULL AND ${energyCol} > 0
+          ${statusFilterSql}
         ORDER BY date_trunc('hour', t_stamp), t_stamp ASC
       `, [fromQueryVal, toQueryVal]);
       hourlyRecords = res.rows;
@@ -853,6 +886,7 @@ export const getElectricityAnalytics = async (
   const dailyMap = new Map<string, number>();
   const dailyWbpMap = new Map<string, number>();
   const dailyLwbpMap = new Map<string, number>();
+  const dailyDistributedNoteMap = new Map<string, string>();
   const monthlyMap = new Map<string, number>();
   const monthlyWbpMap = new Map<string, number>();
   const monthlyLwbpMap = new Map<string, number>();
@@ -896,9 +930,14 @@ export const getElectricityAnalytics = async (
 
     let totalStepDiff = 0;
     let distributeSteps = 1;
+    let isDisconnectRedistributed = false;
+    let disconnectSpanNote: string | null = null;
     // Sesuai aturan: data sebelumnya dan data saat ini harus tidak 0 dan tidak null baru bisa dihitung selisihnya.
-    // Jika terjadi jeda singkat (<= 6 jam, misal 1 baris active_energy NULL di tengah hari),
-    // selisih aktual meter tetap dipertahankan dan dibagi merata ke slot jam yang terlewat agar total kWh 100% akurat sesuai DB.
+    // Jika terjadi disconnect (status=false atau baris NULL/hilang selama 2 jam s/d 14 hari),
+    // total selisih kumulatif meter pasca-disconnect (currVal - prevVal) tetap dikonservasi 100% dan dibagi rata
+    // per jam ke seluruh slot jam yang terputus (identik dengan logika pasca-disconnect PLTS PV),
+    // dengan validasi batas daya fisik (avgHourlyKw <= maxPhysicalKw) agar reset meter tidak pernah masuk.
+    const MAX_GAP_HOURS = 14 * 24;
     if (
       currVal !== null &&
       prevVal !== null &&
@@ -908,12 +947,30 @@ export const getElectricityAnalytics = async (
       prevVal > 0 &&
       timeDiffMs > 0
     ) {
+      const rawDiff = currVal - prevVal;
       if (timeDiffMs <= 90 * 60 * 1000) {
-        totalStepDiff = Math.max(0, currVal - prevVal);
+        totalStepDiff = Math.max(0, rawDiff);
         distributeSteps = 1;
-      } else if (timeDiffMs <= 6.5 * 60 * 60 * 1000 && dtHours >= 2 && dtHours <= 6) {
-        totalStepDiff = Math.max(0, currVal - prevVal);
-        distributeSteps = dtHours;
+      } else if (dtHours >= 2 && dtHours <= MAX_GAP_HOURS && rawDiff > 0) {
+        const avgHourlyKw = rawDiff / dtHours;
+        if (avgHourlyKw <= maxPhysicalKw) {
+          totalStepDiff = rawDiff;
+          distributeSteps = dtHours;
+          // Mark visually as post-disconnect equalized span for genuine multi-hour/multi-day disconnects
+          const lastSlotDt = new Date(prevHourUtcMs + (dtHours - 1) * 3600000);
+          const firstDayKey = `${prevDateStr}`;
+          const lastDayKey = `${lastSlotDt.getUTCFullYear()}-${String(lastSlotDt.getUTCMonth() + 1).padStart(2, "0")}-${String(lastSlotDt.getUTCDate()).padStart(2, "0")}`;
+          const spansMultiDay = firstDayKey !== lastDayKey;
+          if (dtHours >= 8 || (spansMultiDay && dtHours >= 4)) {
+            isDisconnectRedistributed = true;
+            const spanDaysSet = new Set<string>();
+            for (let s = 0; s < dtHours; s++) {
+              const sd = new Date(prevHourUtcMs + s * 3600000);
+              spanDaysSet.add(`${sd.getUTCFullYear()}-${String(sd.getUTCMonth() + 1).padStart(2, "0")}-${String(sd.getUTCDate()).padStart(2, "0")}`);
+            }
+            disconnectSpanNote = formatIncomingDistributedSpanNote(firstDayKey, lastDayKey, spanDaysSet.size);
+          }
+        }
       }
     }
 
@@ -930,6 +987,10 @@ export const getElectricityAnalytics = async (
       const monthStr = dateStr.substring(0, 7);
       const isToday = dateStr === todayStr;
       const isCurrentMonth = monthStr === currentMonthStr;
+
+      if (isDisconnectRedistributed && disconnectSpanNote && diff > 0 && !dailyDistributedNoteMap.has(dateStr)) {
+        dailyDistributedNoteMap.set(dateStr, disconnectSpanNote);
+      }
 
       // Check if current interval falls within the requested date range [fromStr, toStr]
       const inRange = (!fromStr || dateStr >= fromStr) && (!toStr || dateStr <= toStr);
@@ -981,16 +1042,18 @@ export const getElectricityAnalytics = async (
           monthlyLwbpMap.set(monthStr, (monthlyLwbpMap.get(monthStr) || 0) + diff);
         }
 
-        // Track peak demand
-        const slotIso = `${dateStr}T${String(targetHour).padStart(2, "0")}:00:00+07:00`;
-        if (diff > maxDiff) {
-          maxDiff = diff;
-          peakDemandTs = new Date(slotIso);
-        }
-        const currentMonthPeak = monthlyPeakMap.get(monthStr) || 0;
-        if (diff > currentMonthPeak) {
-          monthlyPeakMap.set(monthStr, diff);
-          monthlyPeakTsMap.set(monthStr, new Date(slotIso));
+        // Track peak demand strictly from real measured hourly intervals (skip equalized disconnect slots)
+        if (!isDisconnectRedistributed) {
+          const slotIso = `${dateStr}T${String(targetHour).padStart(2, "0")}:00:00+07:00`;
+          if (diff > maxDiff) {
+            maxDiff = diff;
+            peakDemandTs = new Date(slotIso);
+          }
+          const currentMonthPeak = monthlyPeakMap.get(monthStr) || 0;
+          if (diff > currentMonthPeak) {
+            monthlyPeakMap.set(monthStr, diff);
+            monthlyPeakTsMap.set(monthStr, new Date(slotIso));
+          }
         }
       }
 
@@ -1247,7 +1310,7 @@ export const getElectricityAnalytics = async (
   }
 
   // ===== ALWAYS populate all days in the queried range with 0 for missing =====
-  const daily: { day: string; value: number; wbp: number; lwbp: number }[] = [];
+  const daily: { day: string; value: number; wbp: number; lwbp: number; isDistributed?: boolean; distributedNote?: string }[] = [];
   const wibStartCursor = new Date(startY, startM - 1, startD);
   const wibEndCursor = new Date(endY, endM - 1, endD);
   const currentCursor = new Date(wibStartCursor);
@@ -1261,7 +1324,14 @@ export const getElectricityAnalytics = async (
     const val = dailyMap.get(dayKey) || 0;
     const dWbp = dailyWbpMap.get(dayKey) || 0;
     const dLwbp = dailyLwbpMap.get(dayKey) || 0;
-    daily.push({ day: dayKey, value: val, wbp: dWbp, lwbp: dLwbp });
+    const distNote = dailyDistributedNoteMap.get(dayKey);
+    daily.push({
+      day: dayKey,
+      value: val,
+      wbp: dWbp,
+      lwbp: dLwbp,
+      ...(distNote ? { isDistributed: true, distributedNote: distNote } : {})
+    });
     
     currentCursor.setDate(currentCursor.getDate() + 1);
   }

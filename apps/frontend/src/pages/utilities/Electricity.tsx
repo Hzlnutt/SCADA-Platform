@@ -393,6 +393,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
               },
               {
                 label: prevMonthName ? `Solar PLTS (${prevMonthName})` : "Solar Bulan Lalu",
+                _isPrevDistributedTarget: true,
                 data: paddedSolarPrev,
                 backgroundColor: pvPrevBg,
                 hoverBackgroundColor: pvPrevHover,
@@ -406,6 +407,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
           : [
               {
                 label: prevMonthName ? `Bulan Lalu (${prevMonthName})` : "Bulan Lalu",
+                _isPrevDistributedTarget: true,
                 data: paddedPreviousData,
                 backgroundColor: plnPrevBg,
                 hoverBackgroundColor: plnPrevHover,
@@ -455,7 +457,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
       datasets: [
         {
           label: currMonthName ? `Bulan Ini (${currMonthName})` : "Bulan Ini",
-          ...(isPvSelector ? { _isPltsDistributedTarget: true } : {}),
+          _isPltsDistributedTarget: true,
           data: paddedCurrentData,
           backgroundColor: "rgba(59, 130, 246, 0.85)",
           hoverBackgroundColor: "rgba(37, 99, 235, 1)",
@@ -467,6 +469,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
         },
         ...(showPrevious ? [{
           label: prevMonthName ? `Bulan Lalu (${prevMonthName})` : "Bulan Lalu",
+          _isPrevDistributedTarget: true,
           data: paddedPreviousData,
           backgroundColor: isPvSelector ? pvPrevBg : plnPrevBg,
           hoverBackgroundColor: isPvSelector ? pvPrevHover : plnPrevHover,
@@ -491,11 +494,24 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
   );
   const monthlyDistributedFlagsRef = useRef<boolean[]>(monthlyDistributedFlags);
   monthlyDistributedFlagsRef.current = monthlyDistributedFlags;
+  const monthlyPrevDistributedFlags = useMemo(
+    () =>
+      showPrevious
+        ? Array.from({ length: daysInMonth }, (_, i) =>
+            Boolean(previousBreakdown?.[i]?.distributedNote)
+          )
+        : [],
+    [previousBreakdown, showPrevious, daysInMonth]
+  );
+  const monthlyPrevDistributedFlagsRef = useRef<boolean[]>(monthlyPrevDistributedFlags);
+  monthlyPrevDistributedFlagsRef.current = monthlyPrevDistributedFlags;
   const monthlyDistributedPlugin = useMemo(
     () =>
       createPltsDistributedBarsPlugin(monthlyDistributedFlagsRef, innerIsDarkRef, {
         badgePlacement: "above",
-        accentColor: "#059669"
+        accentColor: "#0284c7",
+        prevFlagsRef: monthlyPrevDistributedFlagsRef,
+        prevAccentColor: "#475569"
       }),
     []
   );
@@ -603,6 +619,9 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
               const pb = previousBreakdown?.[idx];
               if (showPrevious && pb && (pb.poi1 > 0 || pb.poi2 > 0)) {
                 lines.push(`• Rincian PLTS ${prevMonthName || "Pembanding"}: POI-1 ${pb.poi1.toLocaleString("id-ID", { maximumFractionDigits: 2 })} | POI-2 ${pb.poi2.toLocaleString("id-ID", { maximumFractionDigits: 2 })} kWh`);
+                if (pb.distributedNote) {
+                  lines.push(`ℹ ${prevMonthName || "Pembanding"}: ${pb.distributedNote}`);
+                }
               }
               lines.push(`Total Konsumsi ${currMonthName || "Bulan Ini"}: ${curVal.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 3 })} kWh`);
               if (showPrevious && prevVal > 0) {
@@ -617,24 +636,37 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
               lines.push(`Selisih vs ${prevMonthName || "Bulan Pembanding"}: ${diffSign}${diff.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 3 })} kWh (${diffSign}${pct}%)`);
             }
 
-            if ((selectorType === "pln" || selectorType === "wf1" || selectorType === "wf2") && currentBreakdown?.[idx]) {
-              const b = currentBreakdown[idx];
-              if (b.wbp > 0 || b.lwbp > 0) {
+            if (selectorType === "pln" || selectorType === "wf1" || selectorType === "wf2") {
+              const b = currentBreakdown?.[idx];
+              if (b && (b.wbp > 0 || b.lwbp > 0)) {
                 lines.push(`• LWBP: ${b.lwbp.toLocaleString("id-ID", { maximumFractionDigits: 1 })} | WBP: ${b.wbp.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kWh`);
               }
-            } else if ((selectorType === "poi1" || selectorType === "poi2") && currentBreakdown?.[idx]) {
-              const b = currentBreakdown[idx];
-              const kwh = selectorType === "poi1" ? b.poi1 : b.poi2;
-              const plnRate = solarRate || 1112;
-              const currentPvRate = pvRate || 0;
-              const pvCost = kwh * currentPvRate;
-              const savings = kwh * (plnRate - currentPvRate);
-              if (currentPvRate > 0) {
-                lines.push(`• Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+              if (b?.distributedNote) {
+                lines.push(`ℹ ${currMonthName || "Bulan Ini"}: ${b.distributedNote}`);
               }
-              lines.push(`• Estimasi Hemat: Rp ${savings.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-              if (b.distributedNote) {
-                lines.push(`ℹ ${b.distributedNote}`);
+              const pb = showPrevious ? previousBreakdown?.[idx] : undefined;
+              if (pb?.distributedNote) {
+                lines.push(`ℹ ${prevMonthName || "Pembanding"}: ${pb.distributedNote}`);
+              }
+            } else if (selectorType === "poi1" || selectorType === "poi2") {
+              const b = currentBreakdown?.[idx];
+              if (b) {
+                const kwh = selectorType === "poi1" ? b.poi1 : b.poi2;
+                const plnRate = solarRate || 1112;
+                const currentPvRate = pvRate || 0;
+                const pvCost = kwh * currentPvRate;
+                const savings = kwh * (plnRate - currentPvRate);
+                if (currentPvRate > 0) {
+                  lines.push(`• Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                }
+                lines.push(`• Estimasi Hemat: Rp ${savings.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                if (b.distributedNote) {
+                  lines.push(`ℹ ${currMonthName || "Bulan Ini"}: ${b.distributedNote}`);
+                }
+              }
+              const pb = showPrevious ? previousBreakdown?.[idx] : undefined;
+              if (pb?.distributedNote) {
+                lines.push(`ℹ ${prevMonthName || "Pembanding"}: ${pb.distributedNote}`);
               }
             }
 
@@ -827,20 +859,22 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
 
         {/* Top-Right: Month badge & Zoom Button */}
         <div className="flex flex-wrap items-center gap-2">
-          {(selectorType === "all" || selectorType === "poi1" || selectorType === "poi2") &&
-            currentBreakdown?.some((b) => Boolean(b.distributedNote)) && (
+          {(currentBreakdown?.some((b) => Boolean(b.distributedNote)) ||
+            (showPrevious && previousBreakdown?.some((b) => Boolean(b.distributedNote)))) && (
               <span
-                title="Bar berpola garis diagonal menandakan produksi PLTS yang dibagi rata dari akumulasi lonjakan setelah koneksi terputus"
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+                title="Bar berpola garis diagonal menandakan konsumsi yang dibagi rata dari akumulasi lonjakan setelah koneksi power meter terputus"
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25"
               >
                 <span
-                  className="inline-block w-3.5 h-2.5 rounded-[3px] border border-emerald-500/60 shrink-0"
+                  className="inline-block w-3.5 h-2.5 rounded-[3px] border border-sky-500/60 shrink-0"
                   style={{
                     background:
-                      "repeating-linear-gradient(-45deg, rgba(16,185,129,0.85) 0 2px, rgba(255,255,255,0.85) 2px 4px)"
+                      "repeating-linear-gradient(-45deg, rgba(2,132,199,0.85) 0 2px, rgba(255,255,255,0.85) 2px 4px)"
                   }}
                 />
-                <span><strong>≈ Rata PLTS</strong> = bagi rata pasca-disconnect</span>
+                <span>
+                  <strong>{selectorType === "all" || selectorType === "poi1" || selectorType === "poi2" ? "≈ Rata PLTS" : "≈ Rata"}</strong> = bagi rata pasca-disconnect
+                </span>
               </span>
             )}
           {showPrevious && (
@@ -3344,6 +3378,7 @@ export default function Electricity() {
         ? (typeof d.plnLwbp === "number" ? d.plnLwbp : (plnDailyMap[d.day]?.lwbp ?? Math.max(0, (d.lwbp || 0) - pvLwbpVal)))
         : (d.lwbp || 0);
 
+      const isSolarRelated = cubicleSelector === "all" || cubicleSelector === "poi1" || cubicleSelector === "poi2";
       const entry: DayDetail = {
         val: totalVal,
         pln: plnVal,
@@ -3355,7 +3390,7 @@ export default function Electricity() {
         plnLwbp: plnLwbpVal,
         pvWbp: pvWbpVal,
         pvLwbp: pvLwbpVal,
-        distributedNote: d.distributedNote || solarDailyMap[d.day]?.distributedNote
+        distributedNote: d.distributedNote || (isSolarRelated ? solarDailyMap[d.day]?.distributedNote : undefined)
       };
 
       if (isCurr) currMap[dayNum] = entry;
@@ -5493,6 +5528,7 @@ export default function Electricity() {
         label: w.current.label,
         temperatureC: w.current.temperatureC,
         radiationWm2: w.current.radiationWm2,
+        precipitationMm: w.current.precipitationMm,
         tooltip: `${w.location.address} (${w.location.lat}, ${w.location.lon}) • Sumber: ${w.current.source.toUpperCase()} • Update: ${w.current.t_stamp.slice(11, 16)} WIB`
       };
     }
@@ -5508,6 +5544,7 @@ export default function Electricity() {
           label: dp.dominantLabel,
           temperatureC: dp.avgTempC,
           radiationWm2: dp.avgRadiationWm2,
+          precipitationMm: dp.totalPrecipMm,
           tooltip: `Rekap cuaca ${activeDate} • ${w.location.address}`
         };
       }
@@ -7145,6 +7182,15 @@ export default function Electricity() {
                         {solarHeaderWeatherBadge.temperatureC !== null && (
                           <span className="font-mono">{solarHeaderWeatherBadge.temperatureC.toLocaleString("id-ID", { maximumFractionDigits: 1 })}°C</span>
                         )}
+                        {"precipitationMm" in solarHeaderWeatherBadge &&
+                          solarHeaderWeatherBadge.precipitationMm !== null &&
+                          solarHeaderWeatherBadge.precipitationMm !== undefined &&
+                          solarHeaderWeatherBadge.precipitationMm >= 0.4 && (
+                            <span className="font-mono opacity-90">
+                              • {solarHeaderWeatherBadge.precipitationMm.toLocaleString("id-ID", { maximumFractionDigits: 1 })}{" "}
+                              {solarHeaderWeatherBadge.prefix === "Saat Ini" ? "mm/jam" : "mm"}
+                            </span>
+                          )}
                         {solarHeaderWeatherBadge.radiationWm2 !== null && solarHeaderWeatherBadge.radiationWm2 > 0 && (
                           <span className="hidden sm:inline font-mono opacity-80">• {Math.round(solarHeaderWeatherBadge.radiationWm2)} W/m²</span>
                         )}
