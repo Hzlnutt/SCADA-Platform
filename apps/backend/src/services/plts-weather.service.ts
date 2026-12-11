@@ -328,13 +328,21 @@ export function classifyWeatherCondition(params: {
   // CRITICAL: When live rooftop PLTS confirms a dark storm sky (pvRatio <= 0.28, both inverters ON),
   // never let dry GFS surface humidity or coastal Juanda (WARR, 28 km away) veto genuine Pandaan rain!
   const isRainOrTrace = code >= 51 || precip >= DRIZZLE_THRESHOLD_MM_H;
+  // Rooftop PLTS bright-sky shield ALWAYS applies when solar roof receives strong daylight (>=30% clear-sky,
+  // e.g. 420-1,660 kW on PT Widatra's 1.8 MWp array) — active rainfall over the factory roof consistently
+  // suppresses PV below ~25% clear-sky. Never let off-site airport METAR (WARR, 28 km away) override
+  // actual bright daylight measured directly on the factory roof!
+  const factoryPvProvesBrightSky =
+    params.isDay && pvBothOnline && pvRatio !== null && pvRatio >= 0.30 && precip < 4.5;
+
   const localRainCorroborated =
-    Boolean(params.metarConfirmedRain) || pvConfirmsDarkRainSky || (bmkgConfirmedRain && precip >= 0.6);
+    !factoryPvProvesBrightSky &&
+    (Boolean(params.metarConfirmedRain) || pvConfirmsDarkRainSky || (bmkgConfirmedRain && precip >= 0.6));
 
   if (isRainOrTrace && code < 95) {
-    // Rooftop PLTS bright-sun shield ALWAYS applies when solar roof is bathed in strong sunlight
     const factoryPvProvesBrightSun =
-      params.isDay && pvRatio !== null && pvRatio >= 0.50 && precip < 2.5;
+      factoryPvProvesBrightSky ||
+      (params.isDay && pvRatio !== null && pvRatio >= 0.50 && precip < 4.5);
 
     const drySurfaceVirga =
       !localRainCorroborated &&
@@ -382,11 +390,15 @@ export function classifyWeatherCondition(params: {
 
   // Step 5: Rooftop PLTS ground-truth cloud calibration (only when BOTH POI_1 & POI_2 are online)
   // - Bright sun (>=72% clear-sky): prevent false dark overcast.
-  // - Heavy cloud dimming (<=48% clear-sky while NWP shows >=60% cloud cover or convective build-up):
-  //   confirm "Berawan / Mendung" (overcast) accurately when factory sky is overcast without rain.
+  // - Heavy cloud dimming (<=35% clear-sky): confirm "Berawan / Mendung" even if 25 km API grid misses local cloud.
+  // - Moderate cloud dimming (36-48% clear-sky while NWP shows >=45% cloud, or 36-55% while NWP claims clear):
+  //   confirm overcast / partly cloudy accurately so rooftop shade matches the displayed weather icon.
   if (params.isDay && pvRatio !== null) {
     if (pvRatio >= 0.72 && effectiveCloudPct !== null && effectiveCloudPct > 48) {
       effectiveCloudPct = Math.min(effectiveCloudPct, pvRatio >= 0.88 ? 30 : 44);
+    } else if (pvBothOnline && pvRatio <= 0.35 && code < 51) {
+      effectiveCloudPct = Math.max(effectiveCloudPct ?? 80, 80);
+      code = 3;
     } else if (
       pvBothOnline &&
       pvRatio <= 0.48 &&
@@ -395,6 +407,9 @@ export function classifyWeatherCondition(params: {
     ) {
       effectiveCloudPct = Math.max(effectiveCloudPct ?? 78, 78);
       code = 3;
+    } else if (pvBothOnline && pvRatio <= 0.55 && code < 51 && (effectiveCloudPct ?? 0) < 50) {
+      effectiveCloudPct = 55;
+      code = 2;
     } else if (pvConfirmsDarkRainSky && precip >= DRIZZLE_THRESHOLD_MM_H) {
       effectiveCloudPct = Math.max(effectiveCloudPct ?? 90, 90);
     }
@@ -794,18 +809,22 @@ async function getBmkgSidomuktiForecast(): Promise<BmkgLocalForecast | null> {
     if (!Array.isArray(slots) || slots.length === 0) return cachedBmkg;
 
     const nowMs = Date.now();
-    let best = slots[0];
-    let bestDiff = Infinity;
+    // Pick the active 3-hour BMKG slot covering current time: prefer past/current slots (0..180 min ago)
+    // and only accept an upcoming future slot within 45 minutes so e.g. a 15:00 forecast never triggers early at 13:30!
+    let best: any = null;
+    let bestScore = Infinity;
     for (const s of slots) {
       const dtMs = Date.parse(s.datetime || s.utc_datetime || "");
       if (!Number.isFinite(dtMs)) continue;
-      const diff = Math.abs(dtMs - nowMs);
-      if (diff < bestDiff) {
-        bestDiff = diff;
+      const ageMs = nowMs - dtMs; // positive = slot started in the past, negative = future slot
+      if (ageMs < -45 * 60_000 || ageMs > 3.5 * 3600_000) continue;
+      const score = ageMs >= 0 ? ageMs : Math.abs(ageMs) + 30 * 60_000;
+      if (score < bestScore) {
+        bestScore = score;
         best = s;
       }
     }
-    if (bestDiff > 4 * 3600_000) return cachedBmkg;
+    if (!best) return null;
 
     const weatherCode = Number(best.weather ?? 0);
     const desc = String(best.weather_desc || "");
@@ -1057,10 +1076,26 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     };
   });
 
-  // Distinguish active storm-core blackout (<= 8% clear-sky: e.g. heavy rainstorm dropping PLTS to 7-55 kW)
-  // from post-rain thick anvil overcast (10-48% clear-sky: rain has already stopped even though sky stays dark).
+  // Distinguish rooftop PV regimes (only when BOTH POI_1 & POI_2 are online):
+  // - Bright sky (>= 30% clear-sky, e.g. 420-1,660 kW midday): actively vetoes forecast/off-site rain!
+  // - Rain-dark sky (<= 25% clear-sky, e.g. 140-420 kW midday rain): allows high-res best_match (>=0.8 mm/h)
+  //   corroborated by >=1 primary source (ECMWF >=0.3, BMKG, or MET Norway) to confirm local rain even when
+  //   coarse GFS/ICON miss it.
+  // - Storm-core blackout (<= 8% clear-sky, e.g. 7-80 kW heavy downpour): strongest local rain corroboration.
+  const pvProvesBrightSky =
+    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio >= 0.30;
+  const pvConfirmsDarkRainSky =
+    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.25;
   const pvConfirmsStormCore =
     isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.08;
+
+  const bestMatchEval = modelEvaluations.find((e) => e.name === "best_match") || null;
+  const ecmwfEval = modelEvaluations.find((e) => e.name === "ecmwf") || null;
+  const rooftopMiddayRainConfirmed =
+    pvConfirmsDarkRainSky &&
+    Boolean(bestMatchEval?.isValidRainVote) &&
+    (bestMatchEval?.hrPrecip ?? 0) >= 0.8 &&
+    ((ecmwfEval?.hrPrecip ?? 0) >= 0.3 || Boolean(bmkg?.hasRain) || Boolean(metNo?.hasRain));
 
   const validNwpRain = modelEvaluations.filter((e) => e.isValidRainVote);
   const validNwpRainVotes = validNwpRain.length;
@@ -1104,10 +1139,10 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
 
   // Consensus rain voting (all thresholds in hourly mm/h):
   // 1. Majority of all 6 weather sources agree on physically valid rain, INCLUDING >= 2 primary/local anchors
-  //    (prevents coarse smeared GFS/ICON tails from keeping "Hujan" stuck after BMKG + best_match + MetNo turn dry)
-  // 2. Rooftop PLTS storm-core blackout (<= 8% clear-sky, both inverters ON) + >= 2 valid rain sources with >= 1 primary anchor
-  // 3. Airport METAR physical rain + >= 1 valid rain source
-  // 4. Strong convective cell (>= 4.5 mm/h) backed by >= 1 primary anchor + thick rain clouds + moist air
+  // 2. Rooftop PLTS rain-dark sky (<= 25% clear-sky) + high-res best_match (>= 0.8 mm/h) + >= 1 corroborating primary source
+  // 3. Rooftop PLTS storm-core blackout (<= 8% clear-sky, both inverters ON) + >= 2 valid rain sources with >= 1 primary anchor
+  // 4. Airport METAR physical rain (ONLY when factory roof does NOT prove bright sky >= 34%!) + >= 1 valid rain source
+  // 5. Strong convective cell (>= 4.5 mm/h) backed by >= 1 primary anchor + thick rain clouds + moist air
   const requiredPrimaryVotes = Math.min(2, Math.max(1, primaryAnchorCount));
   const majorityAgreesRain =
     totalRainVotes >= Math.ceil(totalSources / 2) &&
@@ -1120,6 +1155,7 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     primaryRainVotes >= 1;
 
   const metarCorroboratedRain =
+    !pvProvesBrightSky &&
     Boolean(metar?.hasRain) &&
     totalRainVotes >= 1 &&
     maxValidPrecipHr >= 0.4;
@@ -1132,10 +1168,12 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     ((humPctBase ?? 0) >= 78 || Boolean(bmkg?.hasRain) || pvConfirmsStormCore);
 
   const rainConfirmedByEnsemble =
-    majorityAgreesRain ||
-    stormCoreCorroboratedRain ||
-    metarCorroboratedRain ||
-    extremeSingleStorm;
+    !pvProvesBrightSky &&
+    (majorityAgreesRain ||
+      rooftopMiddayRainConfirmed ||
+      stormCoreCorroboratedRain ||
+      metarCorroboratedRain ||
+      extremeSingleStorm);
 
   let consensusPrecipHr = 0;
   let consensusCode: number;
@@ -1187,7 +1225,7 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     isDay,
     pvClearSkyRatio,
     pvBothOnline,
-    pvConfirmsDarkRainSky: pvConfirmsStormCore,
+    pvConfirmsDarkRainSky: pvConfirmsStormCore || rooftopMiddayRainConfirmed,
     bmkgConfirmedRain: Boolean(bmkg?.hasRain),
     metarConfirmedRain: Boolean(metar?.hasRain),
     metarHasThunderstorm: Boolean(metar?.hasThunderstorm),
