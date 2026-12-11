@@ -146,6 +146,10 @@ type TransformerData = {
   voltageUnbalance?: number | null;
   currentUnbalance?: number | null;
   kwh: number | null;
+  lwbpKwh?: number | null;
+  wbpKwh?: number | null;
+  estimatedCost?: number | null;
+  sinceTs?: string | null;
   status: "online" | "warning" | "offline";
   pmStatus?: boolean | null;
   vectorGroup?: string;
@@ -187,10 +191,19 @@ const decodePf = (val: number | null | undefined): number | null => {
 };
 
 
+type TrafoCumulativeSummary = {
+  totalKwh: number;
+  lwbpKwh: number;
+  wbpKwh: number;
+  estimatedCost: number;
+  sinceTs: string;
+};
+
 function mapPmToTransformer(
   initialTx: TransformerData,
   pm?: ElectricPmItem,
-  incomingVolts?: { wf1Volt: number | null; wf2Volt: number | null }
+  incomingVolts?: { wf1Volt: number | null; wf2Volt: number | null },
+  cumulative?: TrafoCumulativeSummary | null
 ): TransformerData {
   if (!pm) return initialTx;
 
@@ -243,7 +256,20 @@ function mapPmToTransformer(
   const vUnb = pm.voltage_unbalance !== null && pm.voltage_unbalance !== undefined ? Number(pm.voltage_unbalance) : null;
   const iUnb = pm.current_unbalance !== null && pm.current_unbalance !== undefined ? Number(pm.current_unbalance) : null;
 
-  const kwh = pm.active_energy !== null && pm.active_energy !== undefined ? Number(Number(pm.active_energy).toFixed(0)) : null;
+  // Konsumsi main trafo dihitung kumulatif dari awal data valid di database (bukan register odometer mentah active_energy)
+  const kwh = cumulative && Number.isFinite(cumulative.totalKwh)
+    ? Number(cumulative.totalKwh.toFixed(1))
+    : initialTx.kwh;
+  const lwbpKwh = cumulative && Number.isFinite(cumulative.lwbpKwh)
+    ? Number(cumulative.lwbpKwh.toFixed(1))
+    : (initialTx.lwbpKwh ?? null);
+  const wbpKwh = cumulative && Number.isFinite(cumulative.wbpKwh)
+    ? Number(cumulative.wbpKwh.toFixed(1))
+    : (initialTx.wbpKwh ?? null);
+  const estimatedCost = cumulative && Number.isFinite(cumulative.estimatedCost)
+    ? Math.round(cumulative.estimatedCost)
+    : (initialTx.estimatedCost ?? null);
+  const sinceTs = cumulative?.sinceTs ?? initialTx.sinceTs ?? null;
   const pmStatus = pm.status !== null && pm.status !== undefined ? Boolean(pm.status) : null;
   const isOfflinePm = pmStatus === false;
   const isOnline = pmStatus !== null
@@ -281,6 +307,10 @@ function mapPmToTransformer(
     currentUnbalance: isOfflinePm ? null : iUnb,
     tempCc: null,
     kwh,
+    lwbpKwh,
+    wbpKwh,
+    estimatedCost,
+    sinceTs,
     pmStatus,
     status: isOnline ? "online" : "offline",
   };
@@ -1720,7 +1750,20 @@ function TransformerDetailCard({
 
   const storeLwbpRate = useConfigStore((state) => state.lwbpRate);
   const effectiveRate = typeof storeLwbpRate === "number" && storeLwbpRate > 0 ? storeLwbpRate : TARIF_PER_KWH;
-  const estimatedCost = tx.kwh !== null ? tx.kwh * effectiveRate : null;
+  const estimatedCost =
+    tx.estimatedCost !== null && tx.estimatedCost !== undefined
+      ? tx.estimatedCost
+      : (tx.kwh !== null ? Math.round(tx.kwh * effectiveRate) : null);
+
+  const formattedSinceLabel = useMemo(() => {
+    if (!tx.sinceTs) return null;
+    const [dPart, tPart = ""] = tx.sinceTs.split(" ");
+    const [y, m, d] = (dPart || "").split("-").map(Number);
+    if (!y || !m || !d) return null;
+    const months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+    const hhmm = tPart ? tPart.slice(0, 5) : "";
+    return `${d} ${months[m - 1] || ""} ${y}${hhmm ? ` ${hhmm} WIB` : ""}`;
+  }, [tx.sinceTs]);
 
   return (
     <div className={`rounded-2xl border bg-white dark:bg-slate-900 shadow-sm overflow-hidden ${
@@ -1972,13 +2015,29 @@ function TransformerDetailCard({
         {/* Cost & kWh */}
         <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
           <div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-bold mb-0.5">Total Konsumsi</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-bold mb-0.5">
+              Total Konsumsi
+            </span>
             {isLoading ? (
               <div className="h-5 w-36 bg-slate-200 dark:bg-slate-700/70 rounded-md animate-pulse mt-1" />
             ) : tx.kwh !== null ? (
-              <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100 font-mono">
-                {tx.kwh.toLocaleString("id-ID")} <span className="text-xs text-slate-500 dark:text-slate-400 font-bold font-sans">kWh</span>
-              </span>
+              <>
+                <span
+                  className="text-sm font-extrabold text-slate-800 dark:text-slate-100 font-mono"
+                  title={
+                    formattedSinceLabel
+                      ? `Akumulasi konsumsi aktual di database sejak ${formattedSinceLabel}`
+                      : "Akumulasi konsumsi aktual sejak data masuk ke database"
+                  }
+                >
+                  {tx.kwh.toLocaleString("id-ID", { maximumFractionDigits: 1 })} <span className="text-xs text-slate-500 dark:text-slate-400 font-bold font-sans">kWh</span>
+                </span>
+                {formattedSinceLabel && (
+                  <span className="block text-[10px] font-medium text-slate-400 dark:text-slate-500 mt-0.5">
+                    Sejak {formattedSinceLabel}
+                  </span>
+                )}
+              </>
             ) : (
               <span className="text-[11px] font-bold text-amber-500">{NO_REALTIME_API}</span>
             )}
@@ -1988,12 +2047,23 @@ function TransformerDetailCard({
             {isLoading ? (
               <div className="h-5 w-40 bg-emerald-500/20 dark:bg-emerald-400/20 rounded-md animate-pulse mt-1" />
             ) : estimatedCost !== null ? (
-              <span
-                className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 font-mono"
-                title={`Kalkulasi: ${tx.kwh?.toLocaleString("id-ID")} kWh × Rp ${effectiveRate.toLocaleString("id-ID")}/kWh (Tarif Industri)`}
-              >
-                {formatCurrencyIDR(estimatedCost)}
-              </span>
+              <>
+                <span
+                  className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 font-mono"
+                  title={
+                    tx.lwbpKwh !== null && tx.lwbpKwh !== undefined && tx.wbpKwh !== null && tx.wbpKwh !== undefined
+                      ? `Tarif WBP/LWBP aktual — LWBP: ${tx.lwbpKwh.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kWh + WBP: ${tx.wbpKwh.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kWh${formattedSinceLabel ? ` (sejak ${formattedSinceLabel})` : ""}`
+                      : `Kalkulasi: ${tx.kwh?.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kWh × Rp ${effectiveRate.toLocaleString("id-ID")}/kWh`
+                  }
+                >
+                  {formatCurrencyIDR(estimatedCost)}
+                </span>
+                {tx.lwbpKwh !== null && tx.lwbpKwh !== undefined && tx.wbpKwh !== null && tx.wbpKwh !== undefined && (
+                  <span className="block text-[10px] font-medium text-slate-400 dark:text-slate-500 mt-0.5">
+                    LWBP + WBP aktual
+                  </span>
+                )}
+              </>
             ) : (
               <span className="text-[11px] font-bold text-amber-500">
                 {NO_REALTIME_API}
@@ -2397,13 +2467,15 @@ export default function PowerDistribution() {
           poi2?: { status?: boolean | null; activePower?: number | null; powerFactor?: number | null };
         };
         powerMeters?: ElectricPmItem[];
+        trafoCumulative?: Record<string, TrafoCumulativeSummary>;
       };
     };
 
     const applyAtomicSnapshot = (
       nextIncoming: typeof incomingData,
       nextSolar: typeof solarData,
-      pmList: ElectricPmItem[] | null
+      pmList: ElectricPmItem[] | null,
+      trafoCumulative?: Record<string, TrafoCumulativeSummary> | null
     ) => {
       incomingDataRef.current = nextIncoming;
 
@@ -2452,15 +2524,33 @@ export default function PowerDistribution() {
           prevTrafos.map((tx) => {
             const mapping = TRAFO_PM_MAP[tx.id];
             if (!mapping) return tx;
-            const pmRecord = pmMap.get(mapping.pmId.toUpperCase());
+            const pmKey = mapping.pmId.toUpperCase();
+            const pmRecord = pmMap.get(pmKey);
+            const cumItem = trafoCumulative?.[pmKey] ?? null;
             if (!pmRecord) {
               const nextVolt = tx.factory === 1 ? (nextIncoming.wf1Volt ?? tx.voltageInKv) : (nextIncoming.wf2Volt ?? tx.voltageInKv);
+              if (cumItem) {
+                return {
+                  ...tx,
+                  voltageInKv: nextVolt,
+                  kwh: Number(cumItem.totalKwh.toFixed(1)),
+                  lwbpKwh: Number(cumItem.lwbpKwh.toFixed(1)),
+                  wbpKwh: Number(cumItem.wbpKwh.toFixed(1)),
+                  estimatedCost: Math.round(cumItem.estimatedCost),
+                  sinceTs: cumItem.sinceTs,
+                };
+              }
               return nextVolt === tx.voltageInKv ? tx : { ...tx, voltageInKv: nextVolt };
             }
-            return mapPmToTransformer(tx, pmRecord, {
-              wf1Volt: nextIncoming.wf1Volt,
-              wf2Volt: nextIncoming.wf2Volt,
-            });
+            return mapPmToTransformer(
+              tx,
+              pmRecord,
+              {
+                wf1Volt: nextIncoming.wf1Volt,
+                wf2Volt: nextIncoming.wf2Volt,
+              },
+              cumItem
+            );
           })
         );
 
@@ -2604,7 +2694,8 @@ export default function PowerDistribution() {
           applyAtomicSnapshot(
             nextIncoming,
             nextSolar,
-            Array.isArray(snap.powerMeters) ? snap.powerMeters : null
+            Array.isArray(snap.powerMeters) ? snap.powerMeters : null,
+            snap.trafoCumulative ?? null
           );
         }
       } catch (err: any) {
@@ -3224,16 +3315,35 @@ export default function PowerDistribution() {
     return Number(valid.reduce((sum, tx) => sum + Number(tx.activePowerKw || 0), 0).toFixed(1));
   }, [factory2]);
 
-  const isSystemAllOff = incomingData.plnStatus === false && isAllF1Off && isAllF2Off;
+  const isSystemAllOff = incomingData.plnStatus === false && isAllSolarOff && isAllF1Off && isAllF2Off;
   const systemTotalKw = useMemo(() => {
-    if (incomingData.plnStatus !== false && incomingData.plnKw !== null && incomingData.plnKw !== undefined && incomingData.plnKw > 0) {
-      return incomingData.plnKw;
+    const plnActiveKw =
+      incomingData.plnStatus !== false &&
+      incomingData.plnKw !== null &&
+      incomingData.plnKw !== undefined &&
+      incomingData.plnKw > 0
+        ? Number(incomingData.plnKw)
+        : null;
+    const pvActiveKw =
+      !isAllSolarOff && totalSolarKw !== null && totalSolarKw > 0
+        ? Number(totalSolarKw)
+        : 0;
+
+    // Total beban sistem = beban Incoming PLN + Total Solar PV (POI-1 + POI-2)
+    if (plnActiveKw !== null) {
+      return Number((plnActiveKw + pvActiveKw).toFixed(1));
+    }
+    if (incomingData.plnStatus === false && pvActiveKw > 0) {
+      return Number(pvActiveKw.toFixed(1));
     }
     if (f1TotalKw !== null || f2TotalKw !== null) {
       return Number(((f1TotalKw || 0) + (f2TotalKw || 0)).toFixed(1));
     }
+    if (pvActiveKw > 0) {
+      return Number(pvActiveKw.toFixed(1));
+    }
     return null;
-  }, [incomingData.plnStatus, incomingData.plnKw, f1TotalKw, f2TotalKw]);
+  }, [incomingData.plnStatus, incomingData.plnKw, isAllSolarOff, totalSolarKw, f1TotalKw, f2TotalKw]);
 
   const activeLineColor = isDark ? "#06b6d4" : "#3b82f6";
 
@@ -3245,7 +3355,7 @@ export default function PowerDistribution() {
           title={t("electricity.distributionSldTitle")}
           description={t("electricity.distributionSldDesc")}
         />
-        <div className="flex items-center gap-4">
+        <div className="flex items-center flex-wrap gap-2 sm:gap-3">
           {canAccessConfig && (
             <button
               onClick={handleOpenConfig}
@@ -3254,9 +3364,12 @@ export default function PowerDistribution() {
               ⚙️ {t("electricity.configLoad")}
             </button>
           )}
-          <div className="px-4 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm flex items-center gap-3">
+          <div
+            className="px-4 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm flex items-center gap-3"
+            title={`PLN: ${incomingData.plnStatus !== false && incomingData.plnKw !== null ? incomingData.plnKw.toLocaleString("id-ID", { maximumFractionDigits: 1 }) : "0"} kW + Solar PV: ${!isAllSolarOff && totalSolarKw !== null ? totalSolarKw.toLocaleString("id-ID", { maximumFractionDigits: 1 }) : "0"} kW`}
+          >
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">{t("electricity.totalLoad")}</span>
-            {loadingSld ? (
+            {loadingSld || (loadingIncoming && loadingSolar) ? (
               <span className="inline-block h-5 w-24 bg-sky-500/20 dark:bg-sky-400/20 rounded-lg animate-pulse" />
             ) : isSystemAllOff ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold font-mono text-rose-500">
@@ -3265,7 +3378,7 @@ export default function PowerDistribution() {
               </span>
             ) : systemTotalKw !== null ? (
               <span className="text-base font-extrabold font-mono text-slate-800 dark:text-white">
-                {systemTotalKw.toLocaleString("id-ID")} <span className="text-xs text-slate-500 dark:text-slate-400 font-bold">kW</span>
+                {systemTotalKw.toLocaleString("id-ID", { maximumFractionDigits: 1 })} <span className="text-xs text-slate-500 dark:text-slate-400 font-bold">kW</span>
               </span>
             ) : (
               <span className="text-xs font-bold text-amber-500">

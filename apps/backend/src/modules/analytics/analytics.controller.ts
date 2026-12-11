@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { getAnalyticsSummary } from "./analytics.service";
-import { getElectricityAnalytics } from "./electricity.analytics";
+import { getElectricityAnalytics, getTariffForDate, ElectricityTariff } from "./electricity.analytics";
 import { getWaterAnalytics } from "./water.analytics";
 import { getGasAnalytics } from "./gas.analytics";
 import { getSolarAnalytics, getLatestSolarLiveState } from "./solar.analytics";
@@ -3205,6 +3205,233 @@ export const getElectricityLiveHandler = async (
 
 let coldStartDistCache: { data: any; expiresAt: number } | null = null;
 
+const MAIN_TRAFO_PM_IDS = ["PM139", "PM136", "PM135", "PM133", "PM201", "PM202", "PM327"] as const;
+const MAX_SINGLE_TRAFO_KW = 2500; // Largest main trafo is 2,000 kVA; guards against resets / pre-fix jumps
+
+interface MainTrafoCumulativeBaseline {
+  pmId: string;
+  sinceTs: string;
+  lastHourlyTs: string;
+  lastHourlyMs: number;
+  lastHourlyAe: number;
+  latestMinuteAe: number | null;
+  completedKwh: number;
+  completedLwbpKwh: number;
+  completedWbpKwh: number;
+  completedCost: number;
+}
+
+interface MainTrafoCumulativeCache {
+  expiresAt: number;
+  tariffs: ElectricityTariff[];
+  byPm: Map<string, MainTrafoCumulativeBaseline>;
+}
+
+export interface MainTrafoCumulativeItem {
+  totalKwh: number;
+  lwbpKwh: number;
+  wbpKwh: number;
+  estimatedCost: number;
+  sinceTs: string;
+}
+
+let mainTrafoCumulativeCache: MainTrafoCumulativeCache | null = null;
+let mainTrafoCumulativeInflight: Promise<MainTrafoCumulativeCache | null> | null = null;
+
+async function getMainTrafoCumulativeCache(): Promise<MainTrafoCumulativeCache | null> {
+  const now = Date.now();
+  if (mainTrafoCumulativeCache && mainTrafoCumulativeCache.expiresAt > now) {
+    return mainTrafoCumulativeCache;
+  }
+  if (mainTrafoCumulativeInflight) {
+    return mainTrafoCumulativeInflight;
+  }
+
+  mainTrafoCumulativeInflight = (async () => {
+    try {
+      const pool = getPostgresPool();
+      const [cfgRes, hourlyRes, latestMinRes] = await Promise.all([
+        pool.query("SELECT value FROM global_configs WHERE key = 'utility' LIMIT 1").catch(() => ({ rows: [] as any[] })),
+        pool.query(
+          `
+          SELECT DISTINCT ON (UPPER(pm_id), date_trunc('hour', t_stamp))
+            UPPER(pm_id) AS pm_id,
+            to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') AS ts_str,
+            active_energy::float AS ae
+          FROM electric_pm_telemetry
+          WHERE UPPER(pm_id) = ANY($1::text[])
+            AND active_energy IS NOT NULL AND active_energy > 0
+            AND (status IS TRUE OR status IS NULL)
+          ORDER BY UPPER(pm_id), date_trunc('hour', t_stamp) ASC, t_stamp ASC
+          `,
+          [Array.from(MAIN_TRAFO_PM_IDS)]
+        ),
+        pool.query(
+          `
+          SELECT DISTINCT ON (UPPER(pm_id))
+            UPPER(pm_id) AS pm_id,
+            active_energy::float AS ae
+          FROM electric_pm_telemetry_minute
+          WHERE UPPER(pm_id) = ANY($1::text[])
+            AND active_energy IS NOT NULL AND active_energy > 0
+            AND (status IS TRUE OR status IS NULL)
+          ORDER BY UPPER(pm_id), t_stamp DESC
+          `,
+          [Array.from(MAIN_TRAFO_PM_IDS)]
+        ).catch(() => ({ rows: [] as any[] }))
+      ]);
+
+      const configDoc = cfgRes.rows[0]?.value;
+      const baseWbpRate = typeof configDoc?.wbpRate === "number" && configDoc.wbpRate > 0 ? configDoc.wbpRate : 1553.67;
+      const baseLwbpRate = typeof configDoc?.lwbpRate === "number" && configDoc.lwbpRate > 0 ? configDoc.lwbpRate : 1035.78;
+      const tariffs: ElectricityTariff[] =
+        Array.isArray(configDoc?.electricityTariffs) && configDoc.electricityTariffs.length > 0
+          ? configDoc.electricityTariffs
+          : [{ validFrom: "2026-01", wbpRate: baseWbpRate, lwbpRate: baseLwbpRate }];
+
+      const latestMinByPm = new Map<string, number>();
+      for (const r of latestMinRes.rows) {
+        const ae = Number(r.ae);
+        if (r.pm_id && Number.isFinite(ae) && ae > 0) {
+          latestMinByPm.set(String(r.pm_id).toUpperCase(), ae);
+        }
+      }
+
+      const rowsByPm = new Map<string, { tsStr: string; tsMs: number; ae: number }[]>();
+      for (const r of hourlyRes.rows) {
+        const pmId = String(r.pm_id || "").toUpperCase();
+        const tsStr = String(r.ts_str || "").split(".")[0];
+        const ae = Number(r.ae);
+        if (!pmId || !tsStr || !Number.isFinite(ae) || ae <= 0) continue;
+        const tsMs = Date.parse(tsStr.replace(" ", "T") + "+07:00");
+        if (!Number.isFinite(tsMs)) continue;
+        const list = rowsByPm.get(pmId) || [];
+        list.push({ tsStr, tsMs, ae });
+        rowsByPm.set(pmId, list);
+      }
+
+      const byPm = new Map<string, MainTrafoCumulativeBaseline>();
+      for (const pmId of MAIN_TRAFO_PM_IDS) {
+        const rows = rowsByPm.get(pmId);
+        if (!rows || rows.length === 0) continue;
+        rows.sort((a, b) => a.tsMs - b.tsMs);
+
+        let completedKwh = 0;
+        let completedLwbpKwh = 0;
+        let completedWbpKwh = 0;
+        let completedCost = 0;
+
+        for (let i = 1; i < rows.length; i++) {
+          const prev = rows[i - 1];
+          const curr = rows[i];
+          const dtMs = curr.tsMs - prev.tsMs;
+          if (dtMs <= 0) continue;
+          const dtHours = Math.max(1, Math.round(dtMs / 3600_000));
+          const diff = curr.ae - prev.ae;
+          if (diff <= 0) continue;
+          const avgKw = diff / dtHours;
+          if (avgKw > MAX_SINGLE_TRAFO_KW) continue; // Ignore meter resets / unfixed register jumps
+
+          // Attribute consumption hour-by-hour (Standar A: Meter(T+1) - Meter(T) belongs to hour T)
+          // so WBP (17:00-21:59 WIB) vs LWBP tariff split is exact even across brief disconnects.
+          const perHourKwh = diff / dtHours;
+          for (let step = 0; step < dtHours; step++) {
+            const slotWib = getWibDateTime(new Date(prev.tsMs + step * 3600_000));
+            const tariff = getTariffForDate(slotWib.dateStr, tariffs);
+            const isWbp = slotWib.hour >= 17 && slotWib.hour <= 21;
+            completedKwh += perHourKwh;
+            if (isWbp) {
+              completedWbpKwh += perHourKwh;
+              completedCost += perHourKwh * tariff.wbpRate;
+            } else {
+              completedLwbpKwh += perHourKwh;
+              completedCost += perHourKwh * tariff.lwbpRate;
+            }
+          }
+        }
+
+        const first = rows[0];
+        const last = rows[rows.length - 1];
+        byPm.set(pmId, {
+          pmId,
+          sinceTs: first.tsStr,
+          lastHourlyTs: last.tsStr,
+          lastHourlyMs: last.tsMs,
+          lastHourlyAe: last.ae,
+          latestMinuteAe: latestMinByPm.get(pmId) ?? null,
+          completedKwh,
+          completedLwbpKwh,
+          completedWbpKwh,
+          completedCost,
+        });
+      }
+
+      const nextCache: MainTrafoCumulativeCache = {
+        expiresAt: Date.now() + 5 * 60_000,
+        tariffs,
+        byPm,
+      };
+      mainTrafoCumulativeCache = nextCache;
+      return nextCache;
+    } catch (err) {
+      console.warn("[getMainTrafoCumulativeCache] Failed to compute main trafo cumulative consumption:", err);
+      return mainTrafoCumulativeCache;
+    } finally {
+      mainTrafoCumulativeInflight = null;
+    }
+  })();
+
+  return mainTrafoCumulativeInflight;
+}
+
+function buildMainTrafoCumulativePayload(
+  cache: MainTrafoCumulativeCache | null,
+  powerMeters: any[] | null | undefined
+): Record<string, MainTrafoCumulativeItem> {
+  const result: Record<string, MainTrafoCumulativeItem> = {};
+  if (!cache || cache.byPm.size === 0) return result;
+
+  const liveAeByPm = new Map<string, number>();
+  if (Array.isArray(powerMeters)) {
+    for (const pm of powerMeters) {
+      const id = String(pm?.pm_id || "").toUpperCase();
+      if (!id || pm?.status === false) continue;
+      const ae = Number(pm?.active_energy);
+      if (Number.isFinite(ae) && ae > 0) {
+        liveAeByPm.set(id, ae);
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const nowWib = getWibDateTime(new Date(nowMs));
+  const isLiveWbp = nowWib.hour >= 17 && nowWib.hour <= 21;
+  const liveTariff = getTariffForDate(nowWib.dateStr, cache.tariffs);
+  const liveRate = isLiveWbp ? liveTariff.wbpRate : liveTariff.lwbpRate;
+
+  for (const [pmId, base] of cache.byPm.entries()) {
+    const candidateAe = liveAeByPm.get(pmId) ?? base.latestMinuteAe ?? base.lastHourlyAe;
+    const elapsedHours = Math.max(1, Math.min(24, Math.ceil((nowMs - base.lastHourlyMs) / 3600_000)));
+    const rawExtra = candidateAe - base.lastHourlyAe;
+    const liveExtraKwh = rawExtra > 0 && rawExtra <= MAX_SINGLE_TRAFO_KW * elapsedHours ? rawExtra : 0;
+
+    const totalKwh = Number((base.completedKwh + liveExtraKwh).toFixed(1));
+    const lwbpKwh = Number((base.completedLwbpKwh + (isLiveWbp ? 0 : liveExtraKwh)).toFixed(1));
+    const wbpKwh = Number((base.completedWbpKwh + (isLiveWbp ? liveExtraKwh : 0)).toFixed(1));
+    const estimatedCost = Math.round(base.completedCost + liveExtraKwh * liveRate);
+
+    result[pmId] = {
+      totalKwh,
+      lwbpKwh,
+      wbpKwh,
+      estimatedCost,
+      sinceTs: base.sinceTs,
+    };
+  }
+
+  return result;
+}
+
 /**
  * Single atomic 1-second live snapshot endpoint for Power Distribution (/listrik/distribusi).
  * Reads exclusively from the scheduler's atomic in-memory snapshot (0 DB queries, <2ms latency),
@@ -3218,14 +3445,17 @@ export const getPowerDistributionLiveHandler = async (
   try {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     const liveSnapshot = getLatestPowerDistributionLive();
+    const trafoCache = await getMainTrafoCumulativeCache();
     if (liveSnapshot) {
-      return res.json({ success: true, data: liveSnapshot });
+      const trafoCumulative = buildMainTrafoCumulativePayload(trafoCache, liveSnapshot.powerMeters);
+      return res.json({ success: true, data: { ...liveSnapshot, trafoCumulative } });
     }
 
     // Cold-start fallback only during the very first second after backend boot before scheduler commits snapshot #1
     const now = Date.now();
     if (coldStartDistCache && coldStartDistCache.expiresAt > now) {
-      return res.json({ success: true, data: coldStartDistCache.data });
+      const trafoCumulative = buildMainTrafoCumulativePayload(trafoCache, coldStartDistCache.data?.powerMeters);
+      return res.json({ success: true, data: { ...coldStartDistCache.data, trafoCumulative } });
     }
 
     const pool = getPostgresPool();
@@ -3287,7 +3517,8 @@ export const getPowerDistributionLiveHandler = async (
           powerFactor: p2?.status && p2?.power_factor !== null ? Number(p2.power_factor) : null
         }
       },
-      powerMeters: pmRes.rows
+      powerMeters: pmRes.rows,
+      trafoCumulative: buildMainTrafoCumulativePayload(trafoCache, pmRes.rows)
     };
 
     coldStartDistCache = { data: coldData, expiresAt: now + 3000 };
