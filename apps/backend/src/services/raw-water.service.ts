@@ -373,7 +373,7 @@ export async function rollupRawWaterHourly(): Promise<void> {
     // Retain 45 days of minute-level granularity (hourly rollup retains forever)
     await pool.query(`
       DELETE FROM raw_water_telemetry_minute
-      WHERE t_stamp < NOW() - INTERVAL '45 days';
+      WHERE t_stamp < (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '45 days';
     `);
   } catch (err: any) {
     logger.warn({ err: err?.message }, "raw_water hourly rollup note");

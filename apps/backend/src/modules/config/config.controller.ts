@@ -1777,7 +1777,7 @@ const seedBoiler5GasSamplesFromDb = async () => {
       SELECT t_stamp, gas_total
       FROM boiler5_telemetry_minute
       WHERE gas_total IS NOT NULL
-        AND t_stamp >= NOW() - INTERVAL '10 minutes'
+        AND t_stamp >= (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '10 minutes'
       ORDER BY t_stamp ASC
       LIMIT 15
     `);

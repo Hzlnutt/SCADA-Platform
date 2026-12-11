@@ -2237,8 +2237,8 @@ export async function getPltsWeatherForAnalytics(params: {
       ORDER BY t_stamp ASC
       `,
       [
-        `${(params.fromDate && params.fromDate < `${(params.year || parseInt(targetDate.slice(0, 4), 10) || new Date().getFullYear())}-01-01` ? params.fromDate : `${(params.year || parseInt(targetDate.slice(0, 4), 10) || new Date().getFullYear())}-01-01`)} 00:00:00`,
-        `${(params.toDate && params.toDate > `${(params.year || parseInt(targetDate.slice(0, 4), 10) || new Date().getFullYear())}-12-31` ? params.toDate : `${(params.year || parseInt(targetDate.slice(0, 4), 10) || new Date().getFullYear())}-12-31`)} 23:59:59`,
+        `${(params.fromDate && params.fromDate < `${(params.year || parseInt(targetDate.slice(0, 4), 10) || parseInt(wibNow.dateStr.slice(0, 4), 10))}-01-01` ? params.fromDate : `${(params.year || parseInt(targetDate.slice(0, 4), 10) || parseInt(wibNow.dateStr.slice(0, 4), 10))}-01-01`)} 00:00:00`,
+        `${(params.toDate && params.toDate > `${(params.year || parseInt(targetDate.slice(0, 4), 10) || parseInt(wibNow.dateStr.slice(0, 4), 10))}-12-31` ? params.toDate : `${(params.year || parseInt(targetDate.slice(0, 4), 10) || parseInt(wibNow.dateStr.slice(0, 4), 10))}-12-31`)} 23:59:59`,
       ]
     )
     .catch(() => ({ rows: [] as any[] }));

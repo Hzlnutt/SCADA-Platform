@@ -89,7 +89,7 @@ export async function testPmHealthDbConnection(): Promise<{
       queryReadOnly<{ latest: string | null; active_cnt: string }>(
         `SELECT
            to_char(MAX(r.t_stamp), 'YYYY-MM-DD HH24:MI:SS') AS latest,
-           COUNT(*) FILTER (WHERE r.t_stamp >= NOW() - INTERVAL '7 days')::text AS active_cnt
+           COUNT(*) FILTER (WHERE r.t_stamp >= (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days')::text AS active_cnt
          FROM UNNEST($1::text[]) AS target(pm_id)
          CROSS JOIN LATERAL (
            SELECT t_stamp
@@ -103,7 +103,7 @@ export async function testPmHealthDbConnection(): Promise<{
       queryReadOnly<{ latest: string | null; active_cnt: string }>(
         `SELECT
            to_char(MAX(r.t_stamp), 'YYYY-MM-DD HH24:MI:SS') AS latest,
-           COUNT(*) FILTER (WHERE r.t_stamp >= NOW() - INTERVAL '7 days')::text AS active_cnt
+           COUNT(*) FILTER (WHERE r.t_stamp >= (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days')::text AS active_cnt
          FROM UNNEST($1::text[]) AS target(pm_id)
          CROSS JOIN LATERAL (
            SELECT t_stamp

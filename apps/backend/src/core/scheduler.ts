@@ -4589,7 +4589,7 @@ const seedBoiler5GasSamplesFromDb = async () => {
     const res = await pool.query(`
       SELECT t_stamp, flowmeter_gas, flowmeter_gas_4
       FROM boiler5_telemetry_minute
-      WHERE t_stamp >= NOW() - INTERVAL '10 minutes'
+      WHERE t_stamp >= (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '10 minutes'
       ORDER BY t_stamp ASC
       LIMIT 15
     `);
@@ -5030,7 +5030,7 @@ export const runBoiler5RollupAndCleanup = async () => {
     }
 
     // Retain 7 days of minute-level Boiler-5 data for high-resolution trends
-    await pool.query(`DELETE FROM boiler5_telemetry_minute WHERE t_stamp < NOW() - INTERVAL '7 days';`);
+    await pool.query(`DELETE FROM boiler5_telemetry_minute WHERE t_stamp < (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '7 days';`);
   } catch (err: any) {
     logger.error({ err: err.message }, "Error during Boiler-5 rollup check");
   }
