@@ -506,8 +506,9 @@ export const getElectricityAnalytics = async (
     }
   } catch {}
 
-  // If year is provided, use full year range; otherwise use from/to or default to current year
-  const selectedYear = year || (fromStr ? parseInt(fromStr.split("-")[0]) : new Date().getFullYear());
+  // If year is provided, use full year range; otherwise use from/to or default to current WIB year
+  const todayWibYear = parseInt(todayStr.slice(0, 4), 10);
+  const selectedYear = year || (fromStr ? parseInt(fromStr.split("-")[0], 10) : todayWibYear);
   const from = fromStr
     ? new Date(fromStr.includes("T") ? fromStr : `${fromStr}T00:00:00.000+07:00`)
     : new Date(`${selectedYear}-01-01T00:00:00.000+07:00`);
@@ -521,16 +522,17 @@ export const getElectricityAnalytics = async (
 
   // Fetch baseline starting 14 days + 2 hours before range and 14 days + 2 hours after range
   // so multi-day post-disconnect catch-up spikes crossing month boundaries are redistributed cleanly without loss.
-  const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00`);
+  // CRITICAL: Always parse with explicit +07:00 and format via getWibDateTime() so server OS timezone
+  // (UTC on Linux production vs WIB on Windows local) can NEVER truncate WIB timestamps!
+  const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00+07:00`);
   const baselineDate = new Date(fromDate.getTime() - (14 * 24 + 2) * 60 * 60 * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const fromQueryVal = `${baselineDate.getFullYear()}-${pad(baselineDate.getMonth() + 1)}-${pad(baselineDate.getDate())} ${pad(baselineDate.getHours())}:${pad(baselineDate.getMinutes())}:${pad(baselineDate.getSeconds())}`;
-  
-  const toDate = new Date(`${toStr || `${selectedYear}-12-31`}T23:59:59`);
-  const nowCap = new Date(new Date().getTime() + 2 * 60 * 60 * 1000);
+  const fromQueryVal = getWibDateTime(baselineDate).tStampStr;
+
+  const toDate = new Date(`${toStr || `${selectedYear}-12-31`}T23:59:59+07:00`);
+  const nowCap = new Date(Date.now() + 2 * 60 * 60 * 1000);
   const toPlusCandidate = new Date(toDate.getTime() + (14 * 24 + 2) * 60 * 60 * 1000);
   const toPlusDate = toPlusCandidate < nowCap ? toPlusCandidate : nowCap;
-  const toQueryVal = `${toPlusDate.getFullYear()}-${pad(toPlusDate.getMonth() + 1)}-${pad(toPlusDate.getDate())} ${pad(toPlusDate.getHours())}:${pad(toPlusDate.getMinutes())}:${pad(toPlusDate.getSeconds())}`;
+  const toQueryVal = getWibDateTime(toPlusDate).tStampStr;
 
   // Select appropriate PostgreSQL table & status column based on device
   let tableName = "electric_pln_telemetry";
@@ -908,6 +910,15 @@ export const getElectricityAnalytics = async (
     return Date.UTC(y || 1970, (m || 1) - 1, d || 1, hh || 0, mm || 0, ss || 0);
   };
 
+  const hourlyRecordHourKeys = new Set<string>();
+  for (const rec of hourlyRecords) {
+    const cleanTs = (rec.ts_text || "").split(".")[0].trim();
+    const [dPart, tPart = "00:00:00"] = cleanTs.split(" ");
+    if (dPart && rec.value !== null && !isNaN(rec.value) && rec.value > 0) {
+      hourlyRecordHourKeys.add(`${dPart} ${String(parseInt(tPart.split(":")[0], 10) || 0).padStart(2, "0")}`);
+    }
+  }
+
   for (let i = 1; i < hourlyRecords.length; i++) {
     const prevRecord = hourlyRecords[i - 1];
     const currRecord = hourlyRecords[i];
@@ -1097,11 +1108,12 @@ export const getElectricityAnalytics = async (
 
   // Progressive real-time calculation for today's active current hour (if today is in the queried range)
   if (isTodayInRange) {
-    const nowWib = new Date(new Date().getTime() + 7 * 60 * 60 * 1000);
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const currentWibHour = nowWib.getUTCHours();
     const padHour = (n: number) => String(n).padStart(2, "0");
     const currentHourStart = `${todayStr} ${padHour(currentWibHour)}:00:00`;
-    const nextHourStart = `${todayStr} ${padHour(currentWibHour + 1)}:00:00`;
+    const currentHourStartMs = Date.parse(`${todayStr}T${padHour(currentWibHour)}:00:00+07:00`);
+    const nextHourStart = getWibDateTime(new Date(currentHourStartMs + 60 * 60 * 1000)).tStampStr;
 
     try {
       const minuteTable = tableName === "electric_wf1_telemetry" ? "electric_wf1_telemetry_minute"
@@ -1118,7 +1130,8 @@ export const getElectricityAnalytics = async (
         SELECT t_stamp::text as ts_text, ${queryCol}::float as val
         FROM ${minuteTable}
         WHERE t_stamp >= $1 AND t_stamp < $2
-          AND ${queryCol} IS NOT NULL ${filterClause}
+          AND ${queryCol} IS NOT NULL AND ${queryCol} > 0
+          ${statusFilterSql} ${filterClause}
         ORDER BY t_stamp ASC
       `, [currentHourStart, nextHourStart]);
 
@@ -1150,7 +1163,7 @@ export const getElectricityAnalytics = async (
           // Record di tengah jam tanpa record awal jam di tabel menit, ambil baseVal dari tabel jam
           const baseRes = await pool.query(`
             SELECT ${queryCol}::float as val FROM ${tableName}
-            WHERE t_stamp = $1 ${filterClause} LIMIT 1
+            WHERE t_stamp = $1 ${statusFilterSql} ${filterClause} LIMIT 1
           `, [currentHourStart]);
           const baseVal = baseRes.rows[0]?.val;
           if (baseVal && rows[0].val >= baseVal) {
@@ -1160,57 +1173,81 @@ export const getElectricityAnalytics = async (
         }
       }
 
-      // Proteksi transisi pergantian jam: jika jam sebelumnya (H-1) belum sempat terisi di hourlyValues,
-      // kalkulasikan secara mulus dari tabel menit agar grafik tidak pernah anjlok ke 0 saat transisi :59 -> :00
-      if (currentWibHour > 0 && (!hourlyValues[currentWibHour - 1] || hourlyValues[currentWibHour - 1] === 0)) {
-        const prevHourStart = `${todayStr} ${padHour(currentWibHour - 1)}:00:00`;
+      // Proteksi ketahanan jam selesai hari ini (0..H-1): jika ada jam selesai hari ini yang belum sempat
+      // tertulis ke tabel hourly (misal saat transisi :59 -> :00 atau jeda rollup pasca-restart) namun data
+      // menitnya lengkap di tabel _minute, hitung secara akurat tanpa pernah double-count jam yang sudah ada.
+      const missingCompletedHours: number[] = [];
+      for (let h = 0; h < currentWibHour; h++) {
+        if (!hourlyValues[h] || hourlyValues[h] === 0) {
+          const startKey = `${todayStr} ${padHour(h)}`;
+          const endKey = `${todayStr} ${padHour(h + 1)}`;
+          if (!hourlyRecordHourKeys.has(startKey) || !hourlyRecordHourKeys.has(endKey)) {
+            missingCompletedHours.push(h);
+          }
+        }
+      }
+      if (missingCompletedHours.length > 0) {
+        const minMissingH = missingCompletedHours[0];
+        const maxMissingH = missingCompletedHours[missingCompletedHours.length - 1];
+        const missingRangeStart = `${todayStr} ${padHour(minMissingH)}:00:00`;
+        const missingRangeEnd = `${todayStr} ${padHour(maxMissingH + 1)}:00:00`;
         const prevMinRes = await pool.query(`
           SELECT t_stamp::text as ts_text, ${queryCol}::float as val
           FROM ${minuteTable}
           WHERE t_stamp >= $1 AND t_stamp <= $2
-            AND ${queryCol} IS NOT NULL ${filterClause}
+            AND ${queryCol} IS NOT NULL AND ${queryCol} > 0
+            ${statusFilterSql} ${filterClause}
           ORDER BY t_stamp ASC
-        `, [prevHourStart, currentHourStart]);
-        const pRows = prevMinRes.rows;
-        if (pRows.length >= 2) {
-          let prevHourKwh = 0;
-          for (let i = 1; i < pRows.length; i++) {
-            const pv = pRows[i - 1].val;
-            const cv = pRows[i].val;
-            if (pv !== null && cv !== null && pv > 0 && cv >= pv) {
-              prevHourKwh += (cv - pv);
+        `, [missingRangeStart, missingRangeEnd]);
+
+        const minRowsAll = prevMinRes.rows;
+        const currentTariff = getTariffForDate(todayStr, tariffs);
+        for (const h of missingCompletedHours) {
+          const hStart = `${todayStr} ${padHour(h)}:00:00`;
+          const hEnd = `${todayStr} ${padHour(h + 1)}:00:00`;
+          const pRows = minRowsAll.filter((r: any) => {
+            const ts = (r.ts_text || "").split(".")[0];
+            return ts >= hStart && ts <= hEnd;
+          });
+          if (pRows.length >= 2) {
+            let prevHourKwh = 0;
+            for (let i = 1; i < pRows.length; i++) {
+              const pv = pRows[i - 1].val;
+              const cv = pRows[i].val;
+              if (pv !== null && cv !== null && pv > 0 && cv >= pv) {
+                prevHourKwh += (cv - pv);
+              }
             }
-          }
-          if (prevHourKwh > 0) {
-            hourlyValues[currentWibHour - 1] = prevHourKwh;
-            const isPrevWbp = (currentWibHour - 1) >= 17 && (currentWibHour - 1) <= 21;
-            const currentTariff = getTariffForDate(todayStr, tariffs);
-            const pCost = prevHourKwh * (isPrevWbp ? currentTariff.wbpRate : currentTariff.lwbpRate);
-            if (isPrevWbp) {
-              hourlyWbpValues[currentWibHour - 1] = prevHourKwh;
-              todayWbpKwh += prevHourKwh;
-              todayWbpCost += pCost;
-              monthlyWbpKwh += prevHourKwh;
-              monthlyWbpCost += pCost;
-              wbpKwh += prevHourKwh;
-              totalWbpCost += pCost;
-              dailyWbpMap.set(todayStr, (dailyWbpMap.get(todayStr) || 0) + prevHourKwh);
-              monthlyWbpMap.set(currentMonthStr, (monthlyWbpMap.get(currentMonthStr) || 0) + prevHourKwh);
-              monthlyWbpCostMap.set(currentMonthStr, (monthlyWbpCostMap.get(currentMonthStr) || 0) + pCost);
-            } else {
-              hourlyLwbpValues[currentWibHour - 1] = prevHourKwh;
-              todayLwbpKwh += prevHourKwh;
-              todayLwbpCost += pCost;
-              monthlyLwbpKwh += prevHourKwh;
-              monthlyLwbpCost += pCost;
-              lwbpKwh += prevHourKwh;
-              totalLwbpCost += pCost;
-              dailyLwbpMap.set(todayStr, (dailyLwbpMap.get(todayStr) || 0) + prevHourKwh);
-              monthlyLwbpMap.set(currentMonthStr, (monthlyLwbpMap.get(currentMonthStr) || 0) + prevHourKwh);
-              monthlyLwbpCostMap.set(currentMonthStr, (monthlyLwbpCostMap.get(currentMonthStr) || 0) + pCost);
+            if (prevHourKwh > 0 && prevHourKwh <= maxPhysicalKw) {
+              hourlyValues[h] = prevHourKwh;
+              const isPrevWbp = h >= 17 && h <= 21;
+              const pCost = prevHourKwh * (isPrevWbp ? currentTariff.wbpRate : currentTariff.lwbpRate);
+              if (isPrevWbp) {
+                hourlyWbpValues[h] = prevHourKwh;
+                todayWbpKwh += prevHourKwh;
+                todayWbpCost += pCost;
+                monthlyWbpKwh += prevHourKwh;
+                monthlyWbpCost += pCost;
+                wbpKwh += prevHourKwh;
+                totalWbpCost += pCost;
+                dailyWbpMap.set(todayStr, (dailyWbpMap.get(todayStr) || 0) + prevHourKwh);
+                monthlyWbpMap.set(currentMonthStr, (monthlyWbpMap.get(currentMonthStr) || 0) + prevHourKwh);
+                monthlyWbpCostMap.set(currentMonthStr, (monthlyWbpCostMap.get(currentMonthStr) || 0) + pCost);
+              } else {
+                hourlyLwbpValues[h] = prevHourKwh;
+                todayLwbpKwh += prevHourKwh;
+                todayLwbpCost += pCost;
+                monthlyLwbpKwh += prevHourKwh;
+                monthlyLwbpCost += pCost;
+                lwbpKwh += prevHourKwh;
+                totalLwbpCost += pCost;
+                dailyLwbpMap.set(todayStr, (dailyLwbpMap.get(todayStr) || 0) + prevHourKwh);
+                monthlyLwbpMap.set(currentMonthStr, (monthlyLwbpMap.get(currentMonthStr) || 0) + prevHourKwh);
+                monthlyLwbpCostMap.set(currentMonthStr, (monthlyLwbpCostMap.get(currentMonthStr) || 0) + pCost);
+              }
+              dailyMap.set(todayStr, (dailyMap.get(todayStr) || 0) + prevHourKwh);
+              monthlyMap.set(currentMonthStr, (monthlyMap.get(currentMonthStr) || 0) + prevHourKwh);
             }
-            dailyMap.set(todayStr, (dailyMap.get(todayStr) || 0) + prevHourKwh);
-            monthlyMap.set(currentMonthStr, (monthlyMap.get(currentMonthStr) || 0) + prevHourKwh);
           }
         }
       }
@@ -1288,12 +1325,12 @@ export const getElectricityAnalytics = async (
   const [startY, startM, startD] = startWibStr.split("-").map(Number);
   const [endY, endM, endD] = endWibStr.split("-").map(Number);
 
-  const currentMonthCursor = new Date(startY, startM - 1, 1);
-  const wibEndMonthCursor = new Date(endY, endM - 1, 1);
+  const currentMonthCursor = new Date(Date.UTC(startY, startM - 1, 1));
+  const wibEndMonthCursor = new Date(Date.UTC(endY, endM - 1, 1));
   
   while (currentMonthCursor <= wibEndMonthCursor) {
-    const y = currentMonthCursor.getFullYear();
-    const m = String(currentMonthCursor.getMonth() + 1).padStart(2, "0");
+    const y = currentMonthCursor.getUTCFullYear();
+    const m = String(currentMonthCursor.getUTCMonth() + 1).padStart(2, "0");
     const monthKey = `${y}-${m}`;
     const val = monthlyMap.get(monthKey) || 0;
     const mWbp = monthlyWbpMap.get(monthKey) || 0;
@@ -1306,19 +1343,19 @@ export const getElectricityAnalytics = async (
       lwbp: mLwbp / 1000 
     });
     
-    currentMonthCursor.setMonth(currentMonthCursor.getMonth() + 1);
+    currentMonthCursor.setUTCMonth(currentMonthCursor.getUTCMonth() + 1);
   }
 
   // ===== ALWAYS populate all days in the queried range with 0 for missing =====
   const daily: { day: string; value: number; wbp: number; lwbp: number; isDistributed?: boolean; distributedNote?: string }[] = [];
-  const wibStartCursor = new Date(startY, startM - 1, startD);
-  const wibEndCursor = new Date(endY, endM - 1, endD);
+  const wibStartCursor = new Date(Date.UTC(startY, startM - 1, startD));
+  const wibEndCursor = new Date(Date.UTC(endY, endM - 1, endD));
   const currentCursor = new Date(wibStartCursor);
 
   while (currentCursor <= wibEndCursor) {
-    const yr = currentCursor.getFullYear();
-    const mo = String(currentCursor.getMonth() + 1).padStart(2, "0");
-    const dy = String(currentCursor.getDate()).padStart(2, "0");
+    const yr = currentCursor.getUTCFullYear();
+    const mo = String(currentCursor.getUTCMonth() + 1).padStart(2, "0");
+    const dy = String(currentCursor.getUTCDate()).padStart(2, "0");
     const dayKey = `${yr}-${mo}-${dy}`;
 
     const val = dailyMap.get(dayKey) || 0;
@@ -1333,7 +1370,7 @@ export const getElectricityAnalytics = async (
       ...(distNote ? { isDistributed: true, distributedNote: distNote } : {})
     });
     
-    currentCursor.setDate(currentCursor.getDate() + 1);
+    currentCursor.setUTCDate(currentCursor.getUTCDate() + 1);
   }
 
   // ===== Per-Month Summary for period selector =====

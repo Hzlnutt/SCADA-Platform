@@ -14,6 +14,12 @@ function getWibDateString(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatWibTimestamp(date: Date): string {
+  const wibTime = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${wibTime.getUTCFullYear()}-${pad(wibTime.getUTCMonth() + 1)}-${pad(wibTime.getUTCDate())} ${pad(wibTime.getUTCHours())}:${pad(wibTime.getUTCMinutes())}:${pad(wibTime.getUTCSeconds())}`;
+}
+
 export interface SolarLiveItem {
   status: boolean;
   activePower?: number | null;
@@ -423,27 +429,29 @@ export const getSolarAnalytics = async (
 ): Promise<SolarAnalyticsResult> => {
   const pool = getPostgresPool();
 
-  const selectedYear = year || (fromStr ? parseInt(fromStr.split("-")[0]) : new Date().getFullYear());
   const todayStr = getWibDateString(new Date());
+  const todayWibYear = parseInt(todayStr.slice(0, 4), 10);
+  const selectedYear = year || (fromStr ? parseInt(fromStr.split("-")[0], 10) : todayWibYear);
   const currentMonthStr = todayStr.substring(0, 7);
 
-  // Format local WIB timestamps for PostgreSQL timestamp without time zone.
+  // Format local WIB timestamps for PostgreSQL timestamp without time zone strictly in UTC+7
+  // (immune to server OS timezone UTC vs WIB).
   // Widen buffer by ±10 days (clamped to today) so reconnect catch-up spikes spanning multiple
   // disconnected days are detected and evenly redistributed consistently across all date filters.
   const pad = (n: number) => String(n).padStart(2, "0");
-  const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00`);
+  const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00+07:00`);
   const LOOKBACK_BUFFER_DAYS = 10;
   const baselineDate = new Date(fromDate.getTime() - LOOKBACK_BUFFER_DAYS * 24 * 60 * 60 * 1000 - 2 * 60 * 60 * 1000);
-  const fromQueryVal = `${baselineDate.getFullYear()}-${pad(baselineDate.getMonth() + 1)}-${pad(baselineDate.getDate())} ${pad(baselineDate.getHours())}:${pad(baselineDate.getMinutes())}:${pad(baselineDate.getSeconds())}`;
+  const fromQueryVal = formatWibTimestamp(baselineDate);
 
-  const toDate = new Date(`${toStr || `${selectedYear}-12-31`}T23:59:59`);
-  const todayEndDate = new Date(`${todayStr}T23:59:59`);
+  const toDate = new Date(`${toStr || `${selectedYear}-12-31`}T23:59:59+07:00`);
+  const todayEndDate = new Date(`${todayStr}T23:59:59+07:00`);
   const bufferedToMs = Math.min(
     todayEndDate.getTime() + 2 * 60 * 60 * 1000,
     toDate.getTime() + LOOKBACK_BUFFER_DAYS * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
   );
   const toPlusDate = new Date(Math.max(toDate.getTime() + 2 * 60 * 60 * 1000, bufferedToMs));
-  const toQueryVal = `${toPlusDate.getFullYear()}-${pad(toPlusDate.getMonth() + 1)}-${pad(toPlusDate.getDate())} ${pad(toPlusDate.getHours())}:${pad(toPlusDate.getMinutes())}:${pad(toPlusDate.getSeconds())}`;
+  const toQueryVal = formatWibTimestamp(toPlusDate);
 
   // Strict query boundaries for peak demand and metrics to prevent leaking into adjacent days
   const fromBase = fromStr ? `${fromStr} 00:00:00` : `${selectedYear}-01-01 00:00:00`;
@@ -786,7 +794,8 @@ export const getSolarAnalytics = async (
   if (isTodayInRange) {
     const padHour = (n: number) => String(n).padStart(2, "0");
     const currentHourStart = `${todayStr} ${padHour(currentWibHour)}:00:00`;
-    const nextHourStart = `${todayStr} ${padHour(currentWibHour + 1)}:00:00`;
+    const currentHourStartMs = Date.parse(`${todayStr}T${padHour(currentWibHour)}:00:00+07:00`);
+    const nextHourStart = formatWibTimestamp(new Date(currentHourStartMs + 60 * 60 * 1000));
 
     try {
       const minRowsRes = await pool.query(`
@@ -900,9 +909,12 @@ export const getSolarAnalytics = async (
     distributedNote?: string;
   }[] = [];
   if (fromStr && toStr) {
-    const cur = new Date(fromDate);
-    while (cur <= toDate) {
-      const dStr = `${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(cur.getDate())}`;
+    const [sy, sm, sd] = fromStr.split("-").map(Number);
+    const [ey, em, ed] = toStr.split("-").map(Number);
+    const cur = new Date(Date.UTC(sy, sm - 1, sd));
+    const endCur = new Date(Date.UTC(ey, em - 1, ed));
+    while (cur <= endCur) {
+      const dStr = `${cur.getUTCFullYear()}-${pad(cur.getUTCMonth() + 1)}-${pad(cur.getUTCDate())}`;
       let p1 = dailyMapPoi1.get(dStr) || 0;
       let p2 = dailyMapPoi2.get(dStr) || 0;
       let tot = dailyMapTotal.get(dStr) || (p1 + p2);
@@ -944,7 +956,7 @@ export const getSolarAnalytics = async (
         savings: Number(Math.max(0, dAvoided - dPvCost).toFixed(2)),
         ...(distNote ? { isDistributed: true, distributedNote: distNote } : {})
       });
-      cur.setDate(cur.getDate() + 1);
+      cur.setUTCDate(cur.getUTCDate() + 1);
     }
   } else {
     const allDates = Array.from(new Set([...dailyMapPoi1.keys(), ...dailyMapPoi2.keys(), ...dailyMapTotal.keys()])).sort();

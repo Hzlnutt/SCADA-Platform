@@ -15,6 +15,12 @@ function getWibHour(date: Date): number {
   return (utcHour + 7) % 24;
 }
 
+function formatWibTimestamp(date: Date): string {
+  const wibTime = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${wibTime.getUTCFullYear()}-${pad(wibTime.getUTCMonth() + 1)}-${pad(wibTime.getUTCDate())} ${pad(wibTime.getUTCHours())}:${pad(wibTime.getUTCMinutes())}:${pad(wibTime.getUTCSeconds())}`;
+}
+
 function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
 }
@@ -87,18 +93,18 @@ export const getWaterAnalytics = async (
 ): Promise<WaterAnalyticsResult> => {
   const pool = getPostgresPool();
 
+  const todayStrNow = getWibDateString(new Date());
   const selectedYear =
-    year || (fromStr ? parseInt(fromStr.split("-")[0]) : new Date().getFullYear());
+    year || (fromStr ? parseInt(fromStr.split("-")[0], 10) : parseInt(todayStrNow.slice(0, 4), 10));
 
-  // Helper to format date string as YYYY-MM-DD HH:mm:ss for PostgreSQL timestamp without time zone
+  // Helper to format date string as YYYY-MM-DD HH:mm:ss for PostgreSQL timestamp without time zone (WIB)
   const fromBase = fromStr ? `${fromStr} 00:00:00` : `${selectedYear}-01-01 00:00:00`;
   const toBase = toStr ? `${toStr} 23:59:59` : `${selectedYear}-12-31 23:59:59`;
 
-  // Fetch baseline starting 2 hours before range for accurate hourly difference calculation
-  const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00`);
+  // Fetch baseline starting 2 hours before range strictly in WIB (+07:00)
+  const fromDate = new Date(`${fromStr || `${selectedYear}-01-01`}T00:00:00+07:00`);
   const baselineDate = new Date(fromDate.getTime() - 2 * 60 * 60 * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const fromQueryVal = `${baselineDate.getFullYear()}-${pad(baselineDate.getMonth() + 1)}-${pad(baselineDate.getDate())} ${pad(baselineDate.getHours())}:${pad(baselineDate.getMinutes())}:${pad(baselineDate.getSeconds())}`;
+  const fromQueryVal = formatWibTimestamp(baselineDate);
   const toQueryVal = toBase;
 
   // ── Fetch hourly records from water_telemetry ──────────────────────────
@@ -123,7 +129,7 @@ export const getWaterAnalytics = async (
     const res = await pool.query(query, params);
     records = res.rows.map((row) => ({
       ts_text: row.ts_text,
-      ts: new Date(row.ts_text),
+      ts: new Date(String(row.ts_text).split(".")[0].replace(" ", "T") + "+07:00"),
       value: row.value,
       valueKwh: row.value_kwh,
       id_device: row.id_device

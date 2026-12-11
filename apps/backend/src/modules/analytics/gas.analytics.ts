@@ -24,6 +24,12 @@ function getWibHour(date: Date): number {
   return (utcHour + 7) % 24;
 }
 
+function formatWibTimestamp(date: Date): string {
+  const wibTime = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${wibTime.getUTCFullYear()}-${pad(wibTime.getUTCMonth() + 1)}-${pad(wibTime.getUTCDate())} ${pad(wibTime.getUTCHours())}:${pad(wibTime.getUTCMinutes())}:${pad(wibTime.getUTCSeconds())}`;
+}
+
 function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
 }
@@ -117,8 +123,9 @@ export const getGasAnalytics = async (
     console.warn("Failed to load gas config, using defaults:", e);
   }
 
+  const todayStrNow = getWibDateString(new Date());
   const selectedYear =
-    year || (fromStr ? parseInt(fromStr.split("-")[0]) : new Date().getFullYear());
+    year || (fromStr ? parseInt(fromStr.split("-")[0], 10) : parseInt(todayStrNow.slice(0, 4), 10));
   const from = fromStr
     ? new Date(fromStr.includes("T") ? fromStr : `${fromStr}T00:00:00.000+07:00`)
     : new Date(`${selectedYear}-01-01T00:00:00.000+07:00`);
@@ -134,7 +141,10 @@ export const getGasAnalytics = async (
     () => new Map<string, number>()
   );
 
-  // Query gas_telemetry including locked historical FX & cost snapshots
+  // Query gas_telemetry using explicit WIB timestamp strings (column is timestamp without time zone in WIB),
+  // so binding on a UTC Linux server NEVER truncates 17:00-23:59 WIB!
+  const fromQueryVal = formatWibTimestamp(from);
+  const toQueryVal = formatWibTimestamp(to);
   let query = `
     SELECT
       t_stamp AS ts,
@@ -145,9 +155,9 @@ export const getGasAnalytics = async (
       cost_usd::float AS cost_usd,
       cost_idr::float AS cost_idr
     FROM gas_telemetry
-    WHERE t_stamp >= $1 AND t_stamp <= $2
+    WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
   `;
-  const params: any[] = [from, to];
+  const params: any[] = [fromQueryVal, toQueryVal];
 
   if (deviceId) {
     query += ` AND id_device = $3`;

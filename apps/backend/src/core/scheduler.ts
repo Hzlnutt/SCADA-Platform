@@ -4227,13 +4227,14 @@ export const runElectricityRollupAndCleanup = async () => {
       `);
     }
 
-    // 7. Monthly Rollup
-    const now = new Date();
-    const yearMonth = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, "0")}`;
+    // 7. Monthly Rollup (always computed in WIB so 00:00-06:59 WIB on the 1st uses the correct month)
+    const wibNowRollup = getWibDateTime(new Date());
+    const yearMonth = wibNowRollup.dateStr.slice(0, 7);
     await rollupMonthlyForMonth(yearMonth);
 
-    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const prevYearMonth = `${prevMonthDate.getFullYear()}-${(prevMonthDate.getMonth() + 1).toString().padStart(2, "0")}`;
+    const [curYr, curMo] = yearMonth.split("-").map(Number);
+    const prevMonthUtc = new Date(Date.UTC(curYr, curMo - 2, 1));
+    const prevYearMonth = `${prevMonthUtc.getUTCFullYear()}-${String(prevMonthUtc.getUTCMonth() + 1).padStart(2, "0")}`;
     await rollupMonthlyForMonth(prevYearMonth);
 
     logger.info("Electricity hourly backfill and minute retention cleanup completed successfully");

@@ -920,7 +920,7 @@ async function getLiveFactoryPvClearSkyRatio(hour: number, minute: number): Prom
             MAX(CASE WHEN poi_id = 'POI_1' THEN active_power END) AS poi1_kw,
             MAX(CASE WHEN poi_id = 'POI_2' THEN active_power END) AS poi2_kw
           FROM electric_plts_telemetry
-          WHERE t_stamp >= (CURRENT_TIMESTAMP - INTERVAL '30 days')
+          WHERE t_stamp >= ((NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '30 days')
           GROUP BY t_stamp
         ) sub
       `);
