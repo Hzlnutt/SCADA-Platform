@@ -140,7 +140,7 @@ export default function WaterEnpiEnb() {
         note: "No API"
       },
       {
-        name: "Level Transmitter (Tank)",
+        name: "Level Transmitter (Tank-1/2 Fact-2)",
         online: rawApiOnline && rawLive?.levelTankRwPct !== null,
         status:
           rawApiOnline && rawLive?.levelTankRwPct !== null ? "Online" : isEn ? "Disconnected" : "Tidak Tersambung",
@@ -164,7 +164,7 @@ export default function WaterEnpiEnb() {
       <WaterSubNav active="enpi" />
 
       {/* ═══════════ HEADER BANNER ═══════════ */}
-      <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 shadow-sm">
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-9 h-9 rounded-xl bg-emerald-500/12 border border-emerald-400/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -173,10 +173,10 @@ export default function WaterEnpiEnb() {
               </svg>
             </span>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 tracking-tight truncate">
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 tracking-tight truncate">
                 {isEn ? "EnPI / EnB — WATER ENERGY PERFORMANCE" : "EnPI / EnB — KINERJA ENERGI AIR BAKU"}
               </h1>
-              <p className="text-[11px] sm:text-xs font-medium text-[#47729f] dark:text-slate-400">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400">
                 {isEn
                   ? "Specific Energy Consumption (SEC), ISO 50001 Baseline (EnB), Target SEC & Deep Well DW-3 Instrumentation Status"
                   : "Specific Energy Consumption (SEC), Energy Baseline (EnB), Target SEC & Status Instrumen Deep Well DW-3"}
@@ -199,9 +199,9 @@ export default function WaterEnpiEnb() {
       {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REAL DATA + USER INPUT ONLY) ═══════════ */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
         {/* KPI 1: EnPI Aktual (SEC) — Requires Power Meter API */}
-        <div className="rounded-xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Actual EnPI (SEC)" : "EnPI Aktual (SEC)"}
             </span>
             <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
@@ -223,9 +223,9 @@ export default function WaterEnpiEnb() {
         </div>
 
         {/* KPI 2: Energy Baseline (EnB) — USER INPUT FROM /air/laporan */}
-        <div className="rounded-xl border border-amber-300/80 dark:border-amber-700/50 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-amber-300/80 dark:border-amber-700/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               Energy Baseline (EnB)
             </span>
             <div className="flex items-center gap-1 shrink-0">
@@ -254,7 +254,7 @@ export default function WaterEnpiEnb() {
               )}
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
+          <div className="mt-2 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
             {enbSec !== null
               ? isEn
                 ? "Configured via Report"
@@ -266,9 +266,9 @@ export default function WaterEnpiEnb() {
         </div>
 
         {/* KPI 3: Target SEC — USER INPUT FROM /air/laporan */}
-        <div className="rounded-xl border border-cyan-300/80 dark:border-cyan-700/50 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-cyan-300/80 dark:border-cyan-700/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">Target SEC</span>
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">Target SEC</span>
             <div className="flex items-center gap-1 shrink-0">
               <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
               <ReportEditIconLink
@@ -295,7 +295,7 @@ export default function WaterEnpiEnb() {
               )}
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
+          <div className="mt-2 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
             {targetSec !== null
               ? isEn
                 ? "Configured via Report"
@@ -307,9 +307,9 @@ export default function WaterEnpiEnb() {
         </div>
 
         {/* KPI 4: Produksi Air Hari Ini (LIVE DW-3 from PostgreSQL) */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Water Production Today" : "Produksi Air Hari Ini"}
             </span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayProd ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
@@ -320,7 +320,7 @@ export default function WaterEnpiEnb() {
                 <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
               </svg>
             </span>
-            <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
+            <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
               {liveDw3ProdM3 !== null ? (
                 <>
                   {formatIdNum(liveDw3ProdM3, 2)} <span className="text-xs font-bold">m³</span>
@@ -330,15 +330,15 @@ export default function WaterEnpiEnb() {
               )}
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+          <div className="mt-2 text-[10.5px] font-mono font-semibold text-slate-500 dark:text-slate-400">
             {hasTodayProd ? "Deep Well 3 (DW-3) • LIVE" : "Belum ada data"}
           </div>
         </div>
 
         {/* KPI 5: Konsumsi Listrik Hari Ini — Power Meter API Not Connected */}
-        <div className="rounded-xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Electricity Usage Today" : "Konsumsi Listrik Hari Ini"}
             </span>
             <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
@@ -361,9 +361,9 @@ export default function WaterEnpiEnb() {
 
       {/* ═══════════ ROW 2: DAILY 30D TREND + MONTHLY SEC COMPARISON CHARTS (NO POWER METER API YET) ═══════════ */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Daily EnPI (SEC) Trend – Last 30 Days" : "Tren EnPI (SEC) Harian – 30 Hari Terakhir"}
             </h2>
             <StaticApiBadge compact />
@@ -382,9 +382,9 @@ export default function WaterEnpiEnb() {
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Monthly SEC Comparison (kWh/m³)" : "Perbandingan SEC Bulanan (kWh/m³)"}
             </h2>
             <StaticApiBadge compact />
@@ -407,27 +407,27 @@ export default function WaterEnpiEnb() {
       {/* ═══════════ ROW 3: BOTTOM 4 CARDS ═══════════ */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-stretch">
         {/* Card 1 (3 cols): Kinerja Deep Well – SEC (DW-3 only, enlarged to fill card) */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="xl:col-span-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Deep Well SEC Performance" : "Kinerja Deep Well – SEC"}
             </h3>
             <StaticApiBadge compact label="PM No API" />
           </div>
 
           <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="w-8 h-8 rounded-lg bg-[#1f6fb5]/15 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
+                <span className="w-8 h-8 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                   <svg className="w-4.5 h-4.5" fill="currentColor" viewBox="0 0 24 24">
                     <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
                   </svg>
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     {isEn ? "Active Source" : "Sumber Aktif"}
                   </div>
-                  <div className="text-sm font-extrabold text-[#002b5c] dark:text-white leading-tight truncate">
+                  <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">
                     Deep Well 3 (DW-3)
                   </div>
                 </div>
@@ -455,7 +455,7 @@ export default function WaterEnpiEnb() {
             </div>
 
             <div className="flex-1 rounded-xl border border-dashed border-rose-300/80 dark:border-rose-800/60 bg-rose-50/40 dark:bg-rose-950/15 px-4 py-5 flex flex-col items-center justify-center text-center">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 SEC (EnPI) — DW-3
               </div>
               <div className="mt-1.5 text-3xl sm:text-4xl font-extrabold font-mono text-slate-400 leading-none">
@@ -468,14 +468,14 @@ export default function WaterEnpiEnb() {
 
             <div className="grid grid-cols-2 gap-2.5">
               <div className="rounded-xl border border-sky-300/70 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 px-3 py-2.5">
-                <div className="text-[10.5px] font-bold text-[#1f6fb5] dark:text-sky-400">
+                <div className="text-[10.5px] font-bold text-sky-600 dark:text-sky-400">
                   {isEn ? "Water Production" : "Produksi Air"}
                 </div>
-                <div className="mt-1 font-mono text-base sm:text-lg font-extrabold text-[#002b5c] dark:text-white leading-tight">
+                <div className="mt-1 font-mono text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight">
                   {liveDw3ProdM3 !== null ? (
                     <>
                       {formatIdNum(liveDw3ProdM3, 2)}{" "}
-                      <span className="text-xs font-bold text-[#47729f] dark:text-slate-400">m³</span>
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">m³</span>
                     </>
                   ) : (
                     <span className="text-slate-400">—</span>
@@ -496,20 +496,20 @@ export default function WaterEnpiEnb() {
         </div>
 
         {/* Card 2 (3 cols): Rumus & Perhitungan */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="xl:col-span-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Formulas & Calculation" : "Rumus & Perhitungan"}
             </h3>
           </div>
 
           <div className="p-3.5 flex-1 flex flex-col justify-center gap-3">
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 p-3 text-center">
-              <div className="text-[11px] font-extrabold text-[#1f6fb5] dark:text-sky-400 mb-1.5">
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-3 text-center">
+              <div className="text-[11px] font-extrabold text-sky-600 dark:text-sky-400 mb-1.5">
                 EnPI (SEC) =
               </div>
-              <div className="inline-flex flex-col items-center font-mono text-[11px] font-bold text-[#002b5c] dark:text-slate-100">
-                <span className="px-2 pb-1 border-b border-[#002b5c]/40 dark:border-slate-500">
+              <div className="inline-flex flex-col items-center font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                <span className="px-2 pb-1 border-b border-slate-300 dark:border-slate-500">
                   {isEn ? "Energy Consumption (kWh)" : "Konsumsi Energi (kWh)"}
                 </span>
                 <span className="px-2 pt-1">
@@ -518,13 +518,13 @@ export default function WaterEnpiEnb() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 p-3 text-center">
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-3 text-center">
               <div className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 mb-1.5">
                 {isEn ? "Relative Saving (%) =" : "Penghematan Relatif (%) ="}
               </div>
-              <div className="inline-flex items-center gap-2 font-mono text-[11px] font-bold text-[#002b5c] dark:text-slate-100">
+              <div className="inline-flex items-center gap-2 font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100">
                 <div className="inline-flex flex-col items-center">
-                  <span className="px-2 pb-1 border-b border-[#002b5c]/40 dark:border-slate-500">
+                  <span className="px-2 pb-1 border-b border-slate-300 dark:border-slate-500">
                     (EnB − EnPI)
                   </span>
                   <span className="px-2 pt-1">EnB</span>
@@ -536,9 +536,9 @@ export default function WaterEnpiEnb() {
         </div>
 
         {/* Card 3 (3 cols): Energy Baseline (EnB) — USER INPUT VIA /air/laporan */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-1.5">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="xl:col-span-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-1.5">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               Energy Baseline (EnB)
             </h3>
             <div className="flex items-center gap-1 shrink-0">
@@ -552,31 +552,31 @@ export default function WaterEnpiEnb() {
 
           <div className="p-3 flex-1 flex flex-col justify-between text-[11px] divide-y divide-slate-100 dark:divide-slate-800/70">
             <div className="py-1.5 flex items-start justify-between gap-2">
-              <span className="font-bold text-[#47729f] dark:text-slate-400 shrink-0">
+              <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">
                 {isEn ? "Baseline Period" : "Periode Baseline"}
               </span>
-              <span className="font-semibold text-right text-[#002b5c] dark:text-slate-200">
+              <span className="font-semibold text-right text-slate-900 dark:text-slate-200">
                 {settings?.baselinePeriod || "-"}
               </span>
             </div>
             <div className="py-1.5 flex items-start justify-between gap-2">
-              <span className="font-bold text-[#47729f] dark:text-slate-400 shrink-0">
+              <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">
                 {isEn ? "Method" : "Metode Penetapan"}
               </span>
-              <span className="font-semibold text-right text-[#002b5c] dark:text-slate-200">
+              <span className="font-semibold text-right text-slate-900 dark:text-slate-200">
                 {settings?.baselineMethod || "-"}
               </span>
             </div>
             <div className="py-1.5 flex items-start justify-between gap-2">
-              <span className="font-bold text-[#47729f] dark:text-slate-400 shrink-0">
+              <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">
                 {isEn ? "Relevant Variables" : "Variabel Relevan"}
               </span>
-              <span className="font-medium text-right text-[#002b5c] dark:text-slate-300 leading-snug">
+              <span className="font-medium text-right text-slate-900 dark:text-slate-300 leading-snug">
                 {settings?.relevantVariables || "-"}
               </span>
             </div>
             <div className="py-1.5 flex items-center justify-between gap-2">
-              <span className="font-bold text-[#47729f] dark:text-slate-400 shrink-0">
+              <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">
                 {isEn ? "EnB Value (SEC)" : "Nilai EnB (SEC)"}
               </span>
               <div className="flex items-center gap-1.5">
@@ -587,7 +587,7 @@ export default function WaterEnpiEnb() {
               </div>
             </div>
             <div className="py-1.5 flex items-center justify-between gap-2">
-              <span className="font-bold text-[#47729f] dark:text-slate-400 shrink-0">Target SEC</span>
+              <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">Target SEC</span>
               <div className="flex items-center gap-1.5">
                 <span className="font-mono font-extrabold text-cyan-600 dark:text-cyan-400">
                   {targetSec !== null ? `${formatIdNum(targetSec, 3)} kWh/m³` : "-"}
@@ -596,10 +596,10 @@ export default function WaterEnpiEnb() {
               </div>
             </div>
             <div className="py-1.5 flex items-start justify-between gap-2">
-              <span className="font-bold text-[#47729f] dark:text-slate-400 shrink-0">
+              <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">
                 {isEn ? "Review Notes" : "Catatan Review"}
               </span>
-              <span className="font-medium text-right text-[#47729f] dark:text-slate-400 leading-snug">
+              <span className="font-medium text-right text-slate-500 dark:text-slate-400 leading-snug">
                 {settings?.reviewNotes || "-"}
               </span>
             </div>
@@ -607,9 +607,9 @@ export default function WaterEnpiEnb() {
         </div>
 
         {/* Card 4 (3 cols): Status Data & Instrumen (Real live status) */}
-        <div className="xl:col-span-3 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="xl:col-span-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Data & Instrument Status" : "Status Data & Instrumen"}
             </h3>
             <WaterLiveBadge online={rawApiOnline} compact />
@@ -619,7 +619,7 @@ export default function WaterEnpiEnb() {
             <div className="overflow-x-auto scrollbar-thin">
               <table className="w-full min-w-[250px] text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800 text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     <th className="py-1.5 px-1.5 text-left">{isEn ? "Instrument / Data" : "Instrumen / Data"}</th>
                     <th className="py-1.5 px-1.5 text-center">Status</th>
                     <th className="py-1.5 px-1.5 text-right">{isEn ? "Note" : "Keterangan"}</th>
@@ -627,8 +627,8 @@ export default function WaterEnpiEnb() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                   {instrumentRows.map((row) => (
-                    <tr key={row.name} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
-                      <td className="py-2 px-1.5 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                    <tr key={row.name} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50">
+                      <td className="py-2 px-1.5 font-bold text-slate-900 dark:text-slate-200 whitespace-nowrap">
                         {row.name}
                       </td>
                       <td className="py-2 px-1.5 text-center whitespace-nowrap">
@@ -647,7 +647,7 @@ export default function WaterEnpiEnb() {
                           {row.status}
                         </span>
                       </td>
-                      <td className="py-2 px-1.5 text-right font-semibold text-[#47729f] dark:text-slate-300 whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-right font-semibold text-slate-500 dark:text-slate-300 whitespace-nowrap">
                         {row.note}
                       </td>
                     </tr>
@@ -656,23 +656,23 @@ export default function WaterEnpiEnb() {
               </table>
             </div>
 
-            <div className="pt-2 border-t border-[#acd3ff]/50 dark:border-slate-800 space-y-1.5 text-[11px]">
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1.5 text-[11px]">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-[#47729f] dark:text-slate-400">
+                <span className="font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Data Timestamp" : "Timestamp Data"}
                 </span>
-                <span className="font-mono font-bold text-[#002b5c] dark:text-slate-200 text-right">
+                <span className="font-mono font-bold text-slate-900 dark:text-slate-200 text-right">
                   {wibClock}
                 </span>
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-[#47729f] dark:text-slate-400">
+                <span className="font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Meter Calibration" : "Kalibrasi Meter"}
                 </span>
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
-                    className="font-mono font-extrabold text-[#002b5c] dark:text-white truncate"
+                    className="font-mono font-extrabold text-slate-900 dark:text-white truncate"
                     title={settings?.meterCalibrationNote || undefined}
                   >
                     {calibrationText}
@@ -689,13 +689,13 @@ export default function WaterEnpiEnb() {
               </div>
 
               {settings?.meterCalibrationNote && (
-                <div className="text-[10px] text-right font-medium text-[#47729f] dark:text-slate-400 truncate">
+                <div className="text-[10px] text-right font-medium text-slate-500 dark:text-slate-400 truncate">
                   {settings.meterCalibrationNote}
                 </div>
               )}
 
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-[#47729f] dark:text-slate-400">
+                <span className="font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Data Completeness" : "Kelengkapan Data"}
                 </span>
                 <span

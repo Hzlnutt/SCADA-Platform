@@ -19,6 +19,12 @@ export interface PmMeta {
   factory: "Factory 1" | "Factory 2" | "Incoming PLN" | "Lainnya";
   groupId: string;
   area: string;
+  model?: string;
+  category?: string;
+  department?: string;
+  endpointUrl?: string;
+  isDynamic?: boolean;
+  registeredAt?: string | null;
 }
 
 export interface RawPmReading {

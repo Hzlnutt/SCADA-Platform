@@ -250,6 +250,12 @@ export interface PmCatalogMeta {
   factory: string;
   groupId: string;
   area: string;
+  model?: string;
+  category?: string;
+  department?: string;
+  endpointUrl?: string;
+  isDynamic?: boolean;
+  registeredAt?: string | null;
 }
 
 export interface ChecklistResponse {

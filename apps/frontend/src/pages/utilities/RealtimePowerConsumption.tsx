@@ -3,7 +3,7 @@ import { getJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
 import { useSystemStore } from "../../store/system.store";
 import { useLanguageStore } from "../../store/language.store";
-import { PM_NAME_MAPPING, getPmSortIndex } from "../../data/pmMapping";
+import { PM_NAME_MAPPING, fetchAndSyncPmRegistry, getPmInfo, getPmSortIndex, type PmRegistryEntry } from "../../data/pmMapping";
 import {
   SeniorUnitHeadConfigModal,
   type ConsumptionFactCategory
@@ -234,7 +234,11 @@ function buildNiceTicks(maxValue: number): { domainMax: number; ticks: number[] 
 
 function cleanDisplayMachineLabel(pmId: string, rawLabel?: string): string {
   const numPart = pmId.replace(/\D/g, "");
-  const defaultName = (numPart && PM_NAME_MAPPING[numPart]?.name) || pmId;
+  const info = getPmInfo(pmId);
+  const defaultName =
+    (info?.name && info.name !== pmId ? info.name : "") ||
+    (numPart && PM_NAME_MAPPING[numPart]?.name) ||
+    pmId;
   if (!rawLabel) return `${pmId} — ${defaultName}`;
 
   // Strip redundant "(PMxxx)" or leading "PMxxx — " so we format uniformly as "PMxxx — NAME"
@@ -256,6 +260,7 @@ export const RealtimePowerConsumption: React.FC = () => {
   const [currentMonthStr, setCurrentMonthStr] = useState<string>(() => getCurrentWibMonthStr());
   const [factCategories1, setFactCategories1] = useState<ConsumptionFactCategory[]>(DEFAULT_FACT1_CATEGORIES);
   const [factCategories2, setFactCategories2] = useState<ConsumptionFactCategory[]>(DEFAULT_FACT2_CATEGORIES);
+  const [dynamicRegistryPms, setDynamicRegistryPms] = useState<PmRegistryEntry[]>([]);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
@@ -276,8 +281,12 @@ export const RealtimePowerConsumption: React.FC = () => {
   const formatKwh = (val: number) =>
     val.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
-  // Fetch PM display configuration (realtime_fact_1 & realtime_fact_2)
+  // Fetch PM display configuration (realtime_fact_1 & realtime_fact_2) & sync Master Registry
   const refreshFactCategories = useCallback(() => {
+    void fetchAndSyncPmRegistry().then((entries) => {
+      setDynamicRegistryPms(entries.filter((e) => Boolean(e.isDynamic)));
+    });
+
     getJson<{ data: ConsumptionFactCategory[] }>("/config/electricity?configType=realtime_fact_1")
       .then((res) => {
         if (res?.data && res.data.length > 0) {
@@ -396,11 +405,19 @@ export const RealtimePowerConsumption: React.FC = () => {
       }
     };
 
+    const handleRegistrySync = () => {
+      refreshFactCategories();
+      fetchAllLatest();
+      fetchMonthlyCumulativeBatch(true);
+    };
+
     socket.on("electric:pm_telemetry", handleLivePm);
+    socket.on("electricity:pm_registry_updated", handleRegistrySync);
     return () => {
       clearInterval(pollInterval);
       clearInterval(monthlyPollInterval);
       socket.off("electric:pm_telemetry", handleLivePm);
+      socket.off("electricity:pm_registry_updated", handleRegistrySync);
     };
   }, [fetchAllLatest, fetchMonthlyCumulativeBatch, mergeTelemetryList, refreshFactCategories]);
 
@@ -409,6 +426,24 @@ export const RealtimePowerConsumption: React.FC = () => {
     fetchAllLatest();
     fetchMonthlyCumulativeBatch(true);
   }, [refreshFactCategories, fetchAllLatest, fetchMonthlyCumulativeBatch]);
+
+  const pendingNewRealtimeCount = useMemo(() => {
+    if (dynamicRegistryPms.length === 0) return 0;
+    const enabledSet = new Set<string>();
+    for (const item of [...factCategories1, ...factCategories2]) {
+      if (item.enabled !== false) {
+        const pmId = String(item.value?.pm_id || item.value?.json_key || item.config_key || "")
+          .toUpperCase()
+          .trim();
+        if (pmId) enabledSet.add(pmId);
+      }
+    }
+    return dynamicRegistryPms.filter((entry) => {
+      const pmId = entry.pmId.toUpperCase();
+      if (isAggregatePanelPm(pmId, entry.name)) return false;
+      return !enabledSet.has(pmId);
+    }).length;
+  }, [dynamicRegistryPms, factCategories1, factCategories2]);
 
   const openManageModal = (fact: "consumption_fact_1" | "consumption_fact_2") => {
     setModalInitialFact(fact);
@@ -803,6 +838,11 @@ export const RealtimePowerConsumption: React.FC = () => {
           >
             <span>⚙️</span>
             <span>{language === "id" ? "Kelola Item & Tambah PM" : "Manage & Add PM"}</span>
+            {pendingNewRealtimeCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-extrabold leading-none">
+                +{pendingNewRealtimeCount}
+              </span>
+            )}
           </button>
 
           <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500">

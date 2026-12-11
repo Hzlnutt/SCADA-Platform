@@ -1,10 +1,8 @@
 import { Pool } from "pg";
 import { env } from "../../config/env.config";
 import { logger } from "../../config/logger.config";
-import { PM_CATALOG } from "./pm-health.catalog";
+import { ensureDynamicPmCatalogLoaded, getCatalogPmIds } from "./pm-health.catalog";
 import type { RawPmReading, SourceTable } from "./pm-health.types";
-
-const CATALOG_PM_IDS: string[] = PM_CATALOG.map((p) => p.pmId.toUpperCase());
 
 const ALLOWED_TABLES: ReadonlySet<SourceTable> = new Set([
   "electric_pm_telemetry",
@@ -84,6 +82,8 @@ export async function testPmHealthDbConnection(): Promise<{
   error?: string;
 }> {
   try {
+    await ensureDynamicPmCatalogLoaded();
+    const catalogPmIds = getCatalogPmIds();
     const [roRows, hourlyStats, minuteStats] = await Promise.all([
       queryReadOnly<{ transaction_read_only: string }>("SHOW transaction_read_only"),
       queryReadOnly<{ latest: string | null; active_cnt: string }>(
@@ -98,7 +98,7 @@ export async function testPmHealthDbConnection(): Promise<{
            ORDER BY t_stamp DESC
            LIMIT 1
          ) r`,
-        [CATALOG_PM_IDS]
+        [catalogPmIds]
       ),
       queryReadOnly<{ latest: string | null; active_cnt: string }>(
         `SELECT
@@ -112,7 +112,7 @@ export async function testPmHealthDbConnection(): Promise<{
            ORDER BY t_stamp DESC
            LIMIT 1
          ) r`,
-        [CATALOG_PM_IDS]
+        [catalogPmIds]
       )
     ]);
 
@@ -305,6 +305,8 @@ export async function fetchLatestReadingPerPm(table: SourceTable): Promise<RawPm
   if (!ALLOWED_TABLES.has(table)) {
     throw new Error(`Invalid telemetry table: ${table}`);
   }
+  await ensureDynamicPmCatalogLoaded();
+  const catalogPmIds = getCatalogPmIds();
   const sql = `
     SELECT
       r.id,
@@ -342,7 +344,7 @@ export async function fetchLatestReadingPerPm(table: SourceTable): Promise<RawPm
       LIMIT 1
     ) r
   `;
-  const rows = await queryReadOnly(sql, [CATALOG_PM_IDS]);
+  const rows = await queryReadOnly(sql, [catalogPmIds]);
   return rows.map((r) => mapRawRow(r, table));
 }
 
@@ -534,6 +536,8 @@ export interface FullPmTelemetryRow {
 export async function fetchLatestFullAllPms(): Promise<Record<string, FullPmTelemetryRow>> {
   const result: Record<string, FullPmTelemetryRow> = {};
   const tables: SourceTable[] = ["electric_pm_telemetry_minute", "electric_pm_telemetry"];
+  await ensureDynamicPmCatalogLoaded();
+  const catalogPmIds = getCatalogPmIds();
 
   for (const table of tables) {
     try {
@@ -562,7 +566,7 @@ export async function fetchLatestFullAllPms(): Promise<Record<string, FullPmTele
           LIMIT 1
         ) r
       `;
-      const rows = await queryReadOnly<Record<string, any>>(sql, [CATALOG_PM_IDS]);
+      const rows = await queryReadOnly<Record<string, any>>(sql, [catalogPmIds]);
       for (const row of rows) {
         const pmId = String(row.pm_id || "").trim().toUpperCase();
         if (!pmId || result[pmId]) continue;

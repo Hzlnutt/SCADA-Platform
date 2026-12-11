@@ -39,6 +39,11 @@ import { PmChecklistPanel } from "../../components/pm-health/PmChecklistPanel";
 import { PmChecklistUnlockModal } from "../../components/pm-health/PmChecklistUnlockModal";
 import { PmCrosscheckPanel } from "../../components/pm-health/PmCrosscheckPanel";
 import { PmLiveParametersPanel } from "../../components/pm-health/PmLiveParametersPanel";
+import {
+  PmDiscoverRegisterModal,
+  type DiscoverNewPmsResponse
+} from "../../components/pm-health/PmDiscoverRegisterModal";
+import { syncDynamicPmMapping } from "../../data/pmMapping";
 
 type MainTab = "overview" | "checklist" | "crosscheck" | "logs" | "audit";
 type MonitorViewMode = "table" | "cards";
@@ -252,6 +257,25 @@ export default function PmHealthMonitor() {
   const [selectedPmId, setSelectedPmId] = useState<string | null>(null);
   const [manualScanning, setManualScanning] = useState(false);
 
+  // Master PM Discovery & Onboarding modal state (scans all 3 Ignition APIs: EW21/EW22/EW23)
+  const [discoverModalOpen, setDiscoverModalOpen] = useState(false);
+  const [discoveredNewCount, setDiscoveredNewCount] = useState<number>(0);
+
+  const fetchDiscoverNewCount = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await getJson<DiscoverNewPmsResponse>("/pm-health/discover-new");
+      if (res?.ok) {
+        setDiscoveredNewCount(Array.isArray(res.unregisteredPms) ? res.unregisteredPms.length : 0);
+        if (Array.isArray(res.dynamicRegisteredPms) && res.dynamicRegisteredPms.length > 0) {
+          syncDynamicPmMapping(res.dynamicRegisteredPms);
+        }
+      }
+    } catch {
+      // Non-fatal background check
+    }
+  }, [isAdmin]);
+
   const fetchChecklist = useCallback(
     async (silent = false) => {
       if (!isAdmin) return;
@@ -261,6 +285,7 @@ export default function PmHealthMonitor() {
         setChecklistMap(json.items || {});
         if (Array.isArray(json.catalog)) {
           setChecklistCatalog(json.catalog);
+          syncDynamicPmMapping(json.catalog);
         }
         setChecklistError(null);
       } catch (err: any) {
@@ -374,6 +399,8 @@ export default function PmHealthMonitor() {
   fetchLogsRef.current = fetchLogs;
   const fetchChecklistRef = useRef(fetchChecklist);
   fetchChecklistRef.current = fetchChecklist;
+  const fetchDiscoverNewCountRef = useRef(fetchDiscoverNewCount);
+  fetchDiscoverNewCountRef.current = fetchDiscoverNewCount;
   const autoRefreshInFlightRef = useRef(false);
 
   useEffect(() => {
@@ -407,7 +434,8 @@ export default function PmHealthMonitor() {
     if (!isAdmin) return;
     void fetchChecklist();
     void fetchCrosscheckSummaries();
-  }, [isAdmin, fetchChecklist, fetchCrosscheckSummaries]);
+    void fetchDiscoverNewCount();
+  }, [isAdmin, fetchChecklist, fetchCrosscheckSummaries, fetchDiscoverNewCount]);
 
   // Stable, conflict-free 1-second sequential poller for ALL 28 live endpoint parameters per PM.
   // Uses recursive setTimeout + AbortController + single-flight execution so requests NEVER overlap.
@@ -609,12 +637,20 @@ export default function PmHealthMonitor() {
       }
     };
 
+    const onPmRegistryUpdated = () => {
+      void fetchChecklistRef.current(true);
+      void fetchOverviewRef.current(undefined, { silent: true });
+      void fetchHealthRef.current();
+      void fetchDiscoverNewCountRef.current();
+    };
+
     es.addEventListener("anomaly", onAnomaly);
     es.addEventListener("heartbeat_scan", onHeartbeat);
     es.addEventListener("baseline_reset", onBaselineReset);
     es.addEventListener("checklist_updated", onChecklistUpdated);
     es.addEventListener("checklist_reset", onChecklistReset);
     es.addEventListener("crosscheck_updated", onCrosscheckUpdated);
+    es.addEventListener("pm_registry_updated", onPmRegistryUpdated);
     return () => {
       es.removeEventListener("anomaly", onAnomaly);
       es.removeEventListener("heartbeat_scan", onHeartbeat);
@@ -622,6 +658,7 @@ export default function PmHealthMonitor() {
       es.removeEventListener("checklist_updated", onChecklistUpdated);
       es.removeEventListener("checklist_reset", onChecklistReset);
       es.removeEventListener("crosscheck_updated", onCrosscheckUpdated);
+      es.removeEventListener("pm_registry_updated", onPmRegistryUpdated);
       es.close();
     };
   }, [isAdmin]);
@@ -635,7 +672,7 @@ export default function PmHealthMonitor() {
           ? { sinceReset: true, source: sourceFilter }
           : { hours: windowHours, source: sourceFilter }
       );
-      await Promise.all([fetchHealth(), fetchOverview(), fetchLogs()]);
+      await Promise.all([fetchHealth(), fetchOverview(), fetchLogs(), fetchChecklist(true), fetchDiscoverNewCount()]);
     } finally {
       setManualScanning(false);
     }
@@ -1112,6 +1149,23 @@ export default function PmHealthMonitor() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
             </svg>
             <span>Pantau Mulai Sekarang</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDiscoverModalOpen(true)}
+            title="Pindai 3 API Ignition (EW21, EW22, EW23) untuk mendeteksi & menambahkan Power Meter baru ke database & sistem"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-sky-500 hover:from-indigo-600 hover:to-sky-600 text-white text-xs font-bold shadow-sm shadow-sky-500/20 transition cursor-pointer"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.4">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+            </svg>
+            <span>Tambah PM Baru</span>
+            {discoveredNewCount > 0 && (
+              <span className="ml-0.5 inline-flex items-center justify-center px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-extrabold leading-none animate-pulse">
+                +{discoveredNewCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -2446,6 +2500,21 @@ export default function PmHealthMonitor() {
         userIdentifier={currentUser?.username || currentUser?.email || ""}
         onUnlocked={handleUnlockedChecklist}
         onClose={handleCloseUnlockModal}
+      />
+
+      {/* Master PM Auto-Discovery & Onboarding Modal (EW21 / EW22 / EW23) */}
+      <PmDiscoverRegisterModal
+        open={discoverModalOpen}
+        onClose={() => setDiscoverModalOpen(false)}
+        onRegistered={(_registeredCount, remainingNewCount) => {
+          setDiscoveredNewCount(remainingNewCount);
+          void Promise.all([
+            fetchChecklist(true),
+            fetchHealth(),
+            fetchOverview(undefined, { silent: false }),
+            fetchLogs(true)
+          ]);
+        }}
       />
     </div>
   );

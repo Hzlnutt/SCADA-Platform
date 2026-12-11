@@ -6,7 +6,7 @@ import { getSocketServer } from "./socket.manager";
 // Live Ignition Raw Water Poller & PostgreSQL Flow-Integration Service
 // Source API: http://10.3.164.3:8088/system/webdev/Utility_Dashboard/raw_water
 // Tags:
-//   - LevelTank_RW         : 0..1 fraction -> % of Tank-3 (Factory 1, 100.000 L)
+//   - LevelTank_RW         : 0..1 fraction -> % of Factory 2 Raw Water Storage (Tank-1 & Tank-2, 2×50.000 L = 100.000 L)
 //   - DW3_FlowRate_RW_F2   : m³/h instantaneous flow rate of Deep Well 3 (DW-3)
 //   - RWU3_Flow_Rate       : m³/h instantaneous flow rate of Factory 1 (RWU3 / Tank-3)
 //   - DW3_TotalFlow_RW_F2  : raw register (stored for diagnostics; currently has Modbus word overlap)
@@ -20,7 +20,8 @@ const RAW_WATER_CANDIDATE_URLS = [
   "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/raw_water"
 ];
 
-const TANK3_CAPACITY_L = 100000;
+const FACTORY2_COMBINED_TANK_CAPACITY_L = 100000; // Tank-1 (50.000 L) + Tank-2 (50.000 L)
+const FACTORY2_SINGLE_TANK_CAPACITY_L = 50000;
 const POLL_INTERVAL_MS = 3000;
 const ROLLUP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -30,6 +31,13 @@ export interface RawWaterLivePayload {
   wibTimestamp: string;
   sourceUrl: string;
   levelTankRwPct: number | null;
+  /** Factory 2 combined storage volume (Tank-1 + Tank-2 = 100.000 L) from LevelTank_RW */
+  factory2TankVolumeL: number | null;
+  /** Factory 2 Tank-1 estimated volume (50.000 L) from LevelTank_RW */
+  tank1VolumeL: number | null;
+  /** Factory 2 Tank-2 estimated volume (50.000 L) from LevelTank_RW */
+  tank2VolumeL: number | null;
+  /** Factory 1 Tank-3 has no level sensor API (always null) */
   tank3VolumeL: number | null;
   dw3FlowM3h: number | null;
   dw3FlowLpm: number | null;
@@ -76,8 +84,11 @@ export interface RawWaterOverviewPayload {
   };
   trend24h: {
     labels: string[];
-    dw3FlowM3h: number[];
-    dw3VolumeM3: number[];
+    dw3FlowM3h: (number | null)[];
+    dw3VolumeM3: (number | null)[];
+    sampleMinutes: number[];
+    latestMinute: (number | null)[];
+    currentWibHour: number;
     hasData: boolean;
   };
   monthlyDaily: {
@@ -109,6 +120,9 @@ let latestLivePayload: RawWaterLivePayload = {
   wibTimestamp: formatWibNaiveTimestamp(new Date()),
   sourceUrl: cachedWorkingUrl,
   levelTankRwPct: null,
+  factory2TankVolumeL: null,
+  tank1VolumeL: null,
+  tank2VolumeL: null,
   tank3VolumeL: null,
   dw3FlowM3h: null,
   dw3FlowLpm: null,
@@ -229,12 +243,16 @@ async function pollRawWaterOnce(): Promise<void> {
 
     const raw = fetched.data;
     const levelFrac = toNum(raw.LevelTank_RW);
-    // LevelTank_RW is ratio 0..1 -> convert cleanly to 0..100% (if sensor ever reports > 1.5, treat as already %)
+    // LevelTank_RW is ratio 0..1 -> convert cleanly to 0..100% for Factory 2 storage (Tank-1 & Tank-2)
     const levelPct =
       levelFrac !== null
         ? Number(Math.min(100, Math.max(0, levelFrac <= 1.5 ? levelFrac * 100 : levelFrac)).toFixed(1))
         : null;
-    const tank3VolumeL = levelPct !== null ? Math.round((levelPct / 100) * TANK3_CAPACITY_L) : null;
+    const factory2TankVolumeL =
+      levelPct !== null ? Math.round((levelPct / 100) * FACTORY2_COMBINED_TANK_CAPACITY_L) : null;
+    const tank1VolumeL =
+      levelPct !== null ? Math.round((levelPct / 100) * FACTORY2_SINGLE_TANK_CAPACITY_L) : null;
+    const tank2VolumeL = tank1VolumeL;
 
     const dw3FlowM3hRaw = toNum(raw.DW3_FlowRate_RW_F2);
     const dw3FlowM3h = dw3FlowM3hRaw !== null ? Math.max(0, Number(dw3FlowM3hRaw.toFixed(3))) : null;
@@ -261,7 +279,10 @@ async function pollRawWaterOnce(): Promise<void> {
       wibTimestamp: formatWibNaiveTimestamp(now),
       sourceUrl: fetched.url,
       levelTankRwPct: levelPct,
-      tank3VolumeL,
+      factory2TankVolumeL,
+      tank1VolumeL,
+      tank2VolumeL,
+      tank3VolumeL: null,
       dw3FlowM3h,
       dw3FlowLpm,
       dw3Running: dw3FlowM3h !== null && dw3FlowM3h > 0.1,
@@ -452,6 +473,8 @@ export async function getRawWaterOverviewAnalytics(
     pool.query(
       `SELECT
          EXTRACT(HOUR FROM t_stamp)::int AS hr,
+         COUNT(*)::int AS mins,
+         MAX(EXTRACT(MINUTE FROM t_stamp))::int AS max_min,
          COALESCE(AVG(dw3_flow_m3h), 0)::float AS avg_flow_m3h,
          COALESCE(SUM(dw3_volume_m3), 0)::float AS vol_m3
        FROM raw_water_telemetry_minute
@@ -563,17 +586,23 @@ export async function getRawWaterOverviewAnalytics(
     )
   ]);
 
+  const currentWibHour = getWibDateObj(new Date()).getUTCHours();
   const labels = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`);
-  const dw3FlowM3h = Array.from({ length: 24 }, () => 0);
-  const dw3VolumeM3 = Array.from({ length: 24 }, () => 0);
+  const dw3FlowM3h: (number | null)[] = Array.from({ length: 24 }, () => null);
+  const dw3VolumeM3: (number | null)[] = Array.from({ length: 24 }, () => null);
+  const sampleMinutes: number[] = Array.from({ length: 24 }, () => 0);
+  const latestMinute: (number | null)[] = Array.from({ length: 24 }, () => null);
   let hasTrendData = false;
 
   for (const r of hourly24Res.rows) {
     const hr = Number(r.hr);
-    if (hr >= 0 && hr <= 23) {
+    const mins = Number(r.mins || 0);
+    if (hr >= 0 && hr <= 23 && hr <= currentWibHour && mins > 0) {
       hasTrendData = true;
       dw3FlowM3h[hr] = Number(Number(r.avg_flow_m3h || 0).toFixed(2));
       dw3VolumeM3[hr] = Number(Number(r.vol_m3 || 0).toFixed(2));
+      sampleMinutes[hr] = mins;
+      latestMinute[hr] = r.max_min !== null && r.max_min !== undefined ? Number(r.max_min) : null;
     }
   }
 
@@ -659,6 +688,9 @@ export async function getRawWaterOverviewAnalytics(
       labels,
       dw3FlowM3h,
       dw3VolumeM3,
+      sampleMinutes,
+      latestMinute,
+      currentWibHour,
       hasData: hasTrendData
     },
     monthlyDaily: {

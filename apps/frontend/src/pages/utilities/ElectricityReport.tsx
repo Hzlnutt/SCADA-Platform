@@ -2,6 +2,8 @@ import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { useSystemStore } from "../../store/system.store";
 import { getJson } from "../../services/api.client";
+import { getSocket } from "../../services/socket.service";
+import { fetchAndSyncPmRegistry, type PmRegistryEntry } from "../../data/pmMapping";
 import { useTranslation } from "../../i18n/useTranslation";
 
 /* ═══════════ TYPES ═══════════ */
@@ -340,11 +342,57 @@ export default function ElectricityReport() {
   const pmDropdownRef = useRef<HTMLDivElement | null>(null);
   const pmInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Dynamic PMs registered in Master Registry (Power Meter Monitoring)
+  const [dynamicRegistryPms, setDynamicRegistryPms] = useState<PmRegistryEntry[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const syncRegistry = async () => {
+      const entries = await fetchAndSyncPmRegistry();
+      if (active && entries.length > 0) {
+        setDynamicRegistryPms(entries);
+      }
+    };
+    void syncRegistry();
+    const socket = getSocket();
+    socket.on("electricity:pm_registry_updated", syncRegistry);
+    return () => {
+      active = false;
+      socket.off("electricity:pm_registry_updated", syncRegistry);
+    };
+  }, []);
+
+  const allTags = useMemo<TagOption[]>(() => {
+    const existingCodes = new Set(TAGS.map((t) => t.pmCode.toUpperCase()));
+    const extras: TagOption[] = [];
+    for (const entry of dynamicRegistryPms) {
+      const code = (entry.pmId || "").trim().toUpperCase();
+      if (!code || existingCodes.has(code)) continue;
+      existingCodes.add(code);
+      const factoryNorm: FactoryId =
+        /factory\s*1|wf1/i.test(entry.factory || "") || entry.groupId === "ew21"
+          ? "f1"
+          : /factory\s*2|wf2/i.test(entry.factory || "") || entry.groupId === "ew22" || entry.groupId === "ew23"
+          ? "f2"
+          : "all";
+      const cleanName = (entry.name || code).trim();
+      extras.push({
+        id: code.toLowerCase(),
+        pmCode: code,
+        name: cleanName,
+        label: `${cleanName} (${code})`,
+        factory: factoryNorm,
+        area: entry.area || "Lainnya"
+      });
+    }
+    return extras.length > 0 ? [...TAGS, ...extras] : TAGS;
+  }, [dynamicRegistryPms]);
+
   // Filter tags by factory
   const filteredTags = useMemo(() => {
-    if (selectedFactory === "all") return TAGS;
-    return TAGS.filter((tag) => tag.factory === selectedFactory);
-  }, [selectedFactory]);
+    if (selectedFactory === "all") return allTags;
+    return allTags.filter((tag) => tag.factory === selectedFactory);
+  }, [allTags, selectedFactory]);
 
   // Ensure selected tag is valid for selected factory
   const effectiveTag = useMemo(() => {
@@ -361,7 +409,7 @@ export default function ElectricityReport() {
       .split(/\s+/)
       .filter(Boolean);
 
-    const matches = TAGS.filter((tag) => {
+    const matches = allTags.filter((tag) => {
       const factoryKeywords =
         tag.factory === "f1"
           ? "factory 1 wf1 f1"
@@ -381,7 +429,7 @@ export default function ElectricityReport() {
       });
     }
     return matches;
-  }, [pmSearchQuery, filteredTags, selectedFactory]);
+  }, [pmSearchQuery, filteredTags, selectedFactory, allTags]);
 
   // Keep highlight index in bounds when results change
   useEffect(() => {

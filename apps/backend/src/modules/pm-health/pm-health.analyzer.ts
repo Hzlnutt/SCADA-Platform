@@ -1,4 +1,4 @@
-import { isIncomingCubiclePm, PM_CATALOG, resolvePmMeta } from "./pm-health.catalog";
+import { getAllCatalogPms, isIncomingCubiclePm, resolvePmMeta } from "./pm-health.catalog";
 import type {
   AnnotatedReading,
   AnomalyEvent,
@@ -327,7 +327,7 @@ export function buildPmHealthOverview(params: {
   for (const r of params.latestMinutePerPm) latestMinByPm.set(r.pm_id, r);
   for (const r of params.latestHourlyPerPm) latestHrByPm.set(r.pm_id, r);
 
-  const allPmIds = new Set<string>(PM_CATALOG.map((m) => m.pmId));
+  const allPmIds = new Set<string>(getAllCatalogPms().map((m) => m.pmId));
   for (const id of minuteByPm.keys()) allPmIds.add(id);
   for (const id of hourlyByPm.keys()) allPmIds.add(id);
   for (const id of latestMinByPm.keys()) allPmIds.add(id);

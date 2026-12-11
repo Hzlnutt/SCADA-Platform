@@ -19,8 +19,15 @@ import {
   getLatestBoiler5Live
 } from "../../core/scheduler";
 import {
+  ensureDynamicPmCatalogLoaded,
+  normalizePmId as normalizeRegistryPmId,
+  PM_CATALOG,
+  resolvePmMeta
+} from "../pm-health/pm-health.catalog";
+import {
   computeGasCorrectionFactor,
   computeGasKFactor,
+  computeGasMmbtu,
   computeGasMmbtuPerVb,
   GAS_PB_BAR,
   GAS_TB_C,
@@ -1953,7 +1960,16 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
         : 7 * 24 * 60 * 60 * 1000;
 
     // Fetch 2 extra buckets before display cutoff so the first displayed point has a previous totalizer reference
-    const queryCutoff = new Date(nowMs - displayWindowMs - bucketMs * 2);
+    // Use explicit WIB naive timestamp strings so UTC Linux servers NEVER shift t_stamp queries by 7 hours!
+    const formatWibTs = (ms: number): string => {
+      const w = new Date(ms + 7 * 3600_000);
+      const p2 = (n: number) => String(n).padStart(2, "0");
+      return `${w.getUTCFullYear()}-${p2(w.getUTCMonth() + 1)}-${p2(w.getUTCDate())} ${p2(w.getUTCHours())}:${p2(w.getUTCMinutes())}:${p2(w.getUTCSeconds())}`;
+    };
+    const parseWibTs = (tsStr: string): number =>
+      new Date(String(tsStr).split(".")[0].replace(" ", "T") + "+07:00").getTime();
+
+    const queryCutoffStr = formatWibTs(nowMs - displayWindowMs - bucketMs * 2);
     const displayCutoffMs = nowMs - displayWindowMs;
 
     const pool = getPostgresPool();
@@ -1978,9 +1994,9 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
       const dbRes = await pool.query(
         `
           SELECT
-            date_trunc('hour', t_stamp) AS bucket_ts,
-            MAX(flowmeter_gas) AS flowmeter_gas,
-            MAX(flowmeter_gas_4) AS flowmeter_gas_4,
+            to_char(date_trunc('hour', t_stamp), 'YYYY-MM-DD HH24:MI:SS') AS bucket_str,
+            (ARRAY_AGG(flowmeter_gas ORDER BY t_stamp DESC) FILTER (WHERE flowmeter_gas IS NOT NULL))[1] AS flowmeter_gas,
+            (ARRAY_AGG(flowmeter_gas_4 ORDER BY t_stamp DESC) FILTER (WHERE flowmeter_gas_4 IS NOT NULL))[1] AS flowmeter_gas_4,
             AVG(pressure_gas_5) AS pressure_gas_5,
             AVG(temp_gas_5) AS temp_gas_5,
             AVG(gas_correction_factor) AS gas_correction_factor,
@@ -1991,21 +2007,21 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
             SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5,
                    gas_correction_factor, flow_steam_b5, press_steam_b5, burner_trouble
             FROM boiler5_telemetry
-            WHERE t_stamp >= $1
+            WHERE t_stamp >= $1::timestamp
             UNION ALL
             SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5,
                    gas_correction_factor, flow_steam_b5, press_steam_b5, burner_trouble
             FROM boiler5_telemetry_minute
-            WHERE t_stamp >= $1
+            WHERE t_stamp >= $1::timestamp
           ) combined
-          GROUP BY 1
-          ORDER BY 1 ASC
+          GROUP BY date_trunc('hour', t_stamp)
+          ORDER BY date_trunc('hour', t_stamp) ASC
         `,
-        [queryCutoff]
+        [queryCutoffStr]
       );
 
       for (const r of dbRes.rows) {
-        const ts = new Date(r.bucket_ts).getTime();
+        const ts = parseWibTs(r.bucket_str);
         if (isNaN(ts)) continue;
         bucketsMap.set(ts, {
           ts,
@@ -2023,7 +2039,7 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
       const dbRes = await pool.query(
         `
           SELECT
-            t_stamp,
+            to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') AS t_stamp_str,
             flowmeter_gas,
             flowmeter_gas_4,
             pressure_gas_5,
@@ -2033,14 +2049,14 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
             press_steam_b5,
             burner_trouble
           FROM boiler5_telemetry_minute
-          WHERE t_stamp >= $1
+          WHERE t_stamp >= $1::timestamp
           ORDER BY t_stamp ASC
         `,
-        [queryCutoff]
+        [queryCutoffStr]
       );
 
       for (const r of dbRes.rows) {
-        const rawTs = new Date(r.t_stamp).getTime();
+        const rawTs = parseWibTs(r.t_stamp_str);
         if (isNaN(rawTs)) continue;
         const bTs = Math.floor(rawTs / bucketMs) * bucketMs;
         const f5 = toFiniteNum(r.flowmeter_gas);
@@ -2179,11 +2195,21 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
  */
 export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: Response) => {
   try {
-    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const nowMs = Date.now();
+    const nowWib = new Date(nowMs + 7 * 60 * 60 * 1000);
     const pad = (n: number) => String(n).padStart(2, "0");
     const todayIso = `${nowWib.getUTCFullYear()}-${pad(nowWib.getUTCMonth() + 1)}-${pad(nowWib.getUTCDate())}`;
+    const yestWib = new Date(nowWib.getTime() - 24 * 60 * 60 * 1000);
+    const yesterdayIso = `${yestWib.getUTCFullYear()}-${pad(yestWib.getUTCMonth() + 1)}-${pad(yestWib.getUTCDate())}`;
     const currentMonthIso = todayIso.slice(0, 7);
+    const curYearNum = nowWib.getUTCFullYear();
+    const curMonthNum = nowWib.getUTCMonth() + 1;
+    const prevMonthYear = curMonthNum === 1 ? curYearNum - 1 : curYearNum;
+    const prevMonthNum = curMonthNum === 1 ? 12 : curMonthNum - 1;
+    const lastMonthIso = `${prevMonthYear}-${pad(prevMonthNum)}`;
     const currentYearStr = todayIso.slice(0, 4);
+    const currentWibHour = nowWib.getUTCHours();
+    const currentWibMinute = nowWib.getUTCMinutes();
 
     const rawMonth = typeof req.query.month === "string" ? req.query.month.trim() : "";
     const rawYear = typeof req.query.year === "string" ? req.query.year.trim() : "";
@@ -2193,74 +2219,156 @@ export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: 
     const [tmY, tmM] = targetMonth.split("-").map(Number);
     const daysInMonth = new Date(Date.UTC(tmY, tmM, 0)).getUTCDate();
 
-    // Determine query time window spanning targetYear, targetMonth, and today (+ 1-day lookback for first delta)
-    const minYearNum = Math.min(Number(targetYear), tmY, nowWib.getUTCFullYear());
-    const maxYearNum = Math.max(Number(targetYear), tmY, nowWib.getUTCFullYear());
+    // Determine query time window spanning targetYear, targetMonth, lastMonth, and today (+ lookback for first delta)
+    const minYearNum = Math.min(Number(targetYear), tmY, curYearNum, prevMonthYear);
+    const maxYearNum = Math.max(Number(targetYear), tmY, curYearNum);
     const queryStartStr = `${minYearNum - 1}-12-30 00:00:00`;
     const queryEndStr = `${maxYearNum}-12-31 23:59:59`;
 
     const pool = getPostgresPool();
-    const dbRes = await pool.query(
-      `
-        SELECT
-          date_trunc('hour', t_stamp) AS bucket_ts,
-          MAX(flowmeter_gas) AS flowmeter_gas,
-          MAX(flowmeter_gas_4) AS flowmeter_gas_4,
-          AVG(pressure_gas_5) AS pressure_gas_5,
-          AVG(temp_gas_5) AS temp_gas_5,
-          AVG(gas_correction_factor) AS gas_correction_factor,
-          BOOL_AND(COALESCE(burner_trouble, false)) AS burner_trouble
-        FROM (
-          SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5, gas_correction_factor, burner_trouble
-          FROM boiler5_telemetry
-          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
-          UNION ALL
-          SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5, gas_correction_factor, burner_trouble
-          FROM boiler5_telemetry_minute
-          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
-        ) combined
-        GROUP BY 1
-        ORDER BY 1 ASC
-      `,
-      [queryStartStr, queryEndStr]
-    );
+    const [dbRes, ghvCfgRes] = await Promise.all([
+      pool.query(
+        `
+          SELECT
+            to_char(date_trunc('hour', t_stamp), 'YYYY-MM-DD HH24:MI:SS') AS bucket_str,
+            (ARRAY_AGG(flowmeter_gas ORDER BY t_stamp DESC) FILTER (WHERE flowmeter_gas IS NOT NULL))[1]::float AS end_flow5,
+            (ARRAY_AGG(flowmeter_gas ORDER BY t_stamp ASC) FILTER (WHERE flowmeter_gas IS NOT NULL))[1]::float AS start_flow5,
+            (ARRAY_AGG(flowmeter_gas_4 ORDER BY t_stamp DESC) FILTER (WHERE flowmeter_gas_4 IS NOT NULL))[1]::float AS end_flow4,
+            (ARRAY_AGG(flowmeter_gas_4 ORDER BY t_stamp ASC) FILTER (WHERE flowmeter_gas_4 IS NOT NULL))[1]::float AS start_flow4,
+            AVG(pressure_gas_5)::float AS pressure_gas_5,
+            AVG(temp_gas_5)::float AS temp_gas_5,
+            AVG(gas_correction_factor)::float AS gas_correction_factor,
+            COUNT(DISTINCT date_trunc('minute', t_stamp))::int AS sample_count,
+            MAX(EXTRACT(MINUTE FROM t_stamp))::int AS max_minute,
+            BOOL_AND(COALESCE(burner_trouble, false)) AS burner_trouble
+          FROM (
+            SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5, gas_correction_factor, burner_trouble
+            FROM boiler5_telemetry
+            WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+            UNION ALL
+            SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5, gas_correction_factor, burner_trouble
+            FROM boiler5_telemetry_minute
+            WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+          ) combined
+          GROUP BY date_trunc('hour', t_stamp)
+          ORDER BY date_trunc('hour', t_stamp) ASC
+        `,
+        [queryStartStr, queryEndStr]
+      ),
+      pool
+        .query("SELECT value->'gasConfig'->>'ghvBtuScf' AS ghv FROM global_configs WHERE key = 'utility' LIMIT 1")
+        .catch(() => ({ rows: [] as any[] }))
+    ]);
+
+    const rawGhv = Number(ghvCfgRes.rows[0]?.ghv);
+    const activeGhvBtuScf = Number.isFinite(rawGhv) && rawGhv >= 500 && rawGhv <= 2000 ? rawGhv : DEFAULT_GAS_GHV;
 
     const toFiniteNum = (v: any): number | null =>
       v !== null && v !== undefined && v !== "" && !isNaN(Number(v)) ? Number(v) : null;
 
     interface HourRow {
+      bucketStr: string;
       ts: number;
       wibDate: string;
       wibMonth: string;
-      flow5: number | null;
-      flow4: number | null;
+      wibHour: number;
+      endFlow5: number | null;
+      startFlow5: number | null;
+      endFlow4: number | null;
+      startFlow4: number | null;
       pGas: number | null;
       tGas: number | null;
       factor: number | null;
+      sampleCount: number;
+      maxMinute: number;
       burnerTrouble: boolean;
     }
 
     const rows: HourRow[] = [];
+    const currentBucketStr = `${todayIso} ${pad(currentWibHour)}:00:00`;
+
     for (const r of dbRes.rows) {
-      const ts = new Date(r.bucket_ts).getTime();
+      const bucketStr = String(r.bucket_str || "");
+      if (bucketStr.length < 16) continue;
+      // Parse explicit WIB naive timestamp with +07:00 so UTC Linux & WIB Windows are 100% identical
+      const ts = new Date(`${bucketStr.replace(" ", "T")}+07:00`).getTime();
       if (isNaN(ts)) continue;
-      const w = new Date(ts + 7 * 60 * 60 * 1000);
-      const wibDate = `${w.getUTCFullYear()}-${pad(w.getUTCMonth() + 1)}-${pad(w.getUTCDate())}`;
+      const wibDate = bucketStr.slice(0, 10);
+      const wibHour = parseInt(bucketStr.slice(11, 13), 10);
       rows.push({
+        bucketStr,
         ts,
         wibDate,
         wibMonth: wibDate.slice(0, 7),
-        flow5: toFiniteNum(r.flowmeter_gas),
-        flow4: toFiniteNum(r.flowmeter_gas_4),
+        wibHour,
+        endFlow5: toFiniteNum(r.end_flow5),
+        startFlow5: toFiniteNum(r.start_flow5),
+        endFlow4: toFiniteNum(r.end_flow4),
+        startFlow4: toFiniteNum(r.start_flow4),
         pGas: toFiniteNum(r.pressure_gas_5),
         tGas: toFiniteNum(r.temp_gas_5),
         factor: toFiniteNum(r.gas_correction_factor),
+        sampleCount: Number(r.sample_count || 0),
+        maxMinute: Number(r.max_minute || 0),
         burnerTrouble: Boolean(r.burner_trouble)
       });
     }
 
+    // Merge real-time live PLC totalizer into the current in-progress hour so progressive totals update immediately
+    const live = getLatestBoiler5Live();
+    if (live && live.online && live.data) {
+      const liveFlow5 = toFiniteNum(live.data.flowmeterGas_5 ?? live.data.flowmeterGas);
+      const liveFlow4 = toFiniteNum(live.data.FlowmeterGas_4);
+      const livePGas = toFiniteNum(live.pressureGas ?? live.data.PressureGas_5);
+      const liveTGas = toFiniteNum(live.tempGas ?? live.data.TempGas_5);
+      const liveFac = toFiniteNum(live.gasCorrectionFactor);
+      const existingCur = rows.find((x) => x.bucketStr === currentBucketStr);
+      if (existingCur) {
+        if (liveFlow5 !== null && (existingCur.endFlow5 === null || (liveFlow5 >= existingCur.endFlow5 && liveFlow5 - existingCur.endFlow5 < 1500))) {
+          existingCur.endFlow5 = liveFlow5;
+        }
+        if (liveFlow4 !== null && (existingCur.endFlow4 === null || (liveFlow4 >= existingCur.endFlow4 && liveFlow4 - existingCur.endFlow4 < 1500))) {
+          existingCur.endFlow4 = liveFlow4;
+        }
+        existingCur.maxMinute = Math.max(existingCur.maxMinute, currentWibMinute);
+      } else if (liveFlow5 !== null || liveFlow4 !== null) {
+        const curTs = new Date(`${currentBucketStr.replace(" ", "T")}+07:00`).getTime();
+        rows.push({
+          bucketStr: currentBucketStr,
+          ts: curTs,
+          wibDate: todayIso,
+          wibMonth: currentMonthIso,
+          wibHour: currentWibHour,
+          endFlow5: liveFlow5,
+          startFlow5: liveFlow5,
+          endFlow4: liveFlow4,
+          startFlow4: liveFlow4,
+          pGas: livePGas,
+          tGas: liveTGas,
+          factor: liveFac,
+          sampleCount: 1,
+          maxMinute: currentWibMinute,
+          burnerTrouble: Boolean(live.data.burnerTrouble_5 ?? live.data.burnerTrouble)
+        });
+        rows.sort((a, b) => a.ts - b.ts);
+      }
+    }
+
     const dailyAgg = new Map<string, { b4: number; b5: number; cnt: number }>();
     const monthlyAgg = new Map<string, { b4: number; b5: number; cnt: number }>();
+    const yearlyAgg = new Map<string, { b4: number; b5: number; cnt: number }>();
+    const hourlyResultMap = new Map<
+      string,
+      {
+        b4: number;
+        b5: number;
+        pGas: number | null;
+        tGas: number | null;
+        factor: number;
+        sampleMinutes: number;
+        maxMinute: number;
+      }
+    >();
 
     const touchAgg = (map: Map<string, { b4: number; b5: number; cnt: number }>, key: string) => {
       let entry = map.get(key);
@@ -2271,17 +2379,20 @@ export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: 
       return entry;
     };
 
+    // Track last valid totalizers independently so a single glitch reading (e.g. Modbus spike) never corrupts subsequent hours
+    let lastValidFlow5: number | null = null;
+    let lastValidTs5: number | null = null;
+    let lastValidFlow4: number | null = null;
+    let lastValidTs4: number | null = null;
+
     for (let i = 0; i < rows.length; i++) {
       const curr = rows[i];
       const dEntry = touchAgg(dailyAgg, curr.wibDate);
       const mEntry = touchAgg(monthlyAgg, curr.wibMonth);
+      const yEntry = touchAgg(yearlyAgg, curr.wibDate.slice(0, 4));
       dEntry.cnt += 1;
       mEntry.cnt += 1;
-
-      if (i === 0) continue;
-      const prev = rows[i - 1];
-      const dtHours = (curr.ts - prev.ts) / 3600000;
-      if (dtHours <= 0 || dtHours > 6) continue;
+      yEntry.cnt += 1;
 
       const factor =
         curr.pGas !== null
@@ -2291,51 +2402,201 @@ export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: 
             : computeGasCorrectionFactor(curr.pGas, curr.tGas);
 
       let b5Vol = 0;
-      if (!curr.burnerTrouble && curr.flow5 !== null && prev.flow5 !== null && curr.flow5 > prev.flow5) {
-        const calc5 = (curr.flow5 - prev.flow5) * factor;
-        if (calc5 <= 5000 * dtHours) b5Vol = calc5;
+      if (curr.endFlow5 !== null) {
+        if (lastValidFlow5 !== null && lastValidTs5 !== null) {
+          const dtH = (curr.ts - lastValidTs5) / 3600000;
+          if (dtH > 0 && dtH <= 6) {
+            const rawDiff = curr.endFlow5 - lastValidFlow5;
+            if (!curr.burnerTrouble && rawDiff >= 0) {
+              const calc5 = rawDiff * factor;
+              if (calc5 <= 5000 * dtH) {
+                b5Vol = calc5;
+                lastValidFlow5 = curr.endFlow5;
+                lastValidTs5 = curr.ts;
+              }
+            } else if (rawDiff < 0 && curr.startFlow5 !== null && curr.endFlow5 >= curr.startFlow5) {
+              // Counter reset recovery
+              const intra = (curr.endFlow5 - curr.startFlow5) * factor;
+              if (!curr.burnerTrouble && intra <= 5000) b5Vol = intra;
+              lastValidFlow5 = curr.endFlow5;
+              lastValidTs5 = curr.ts;
+            }
+          } else {
+            // Post-gap hour: use intra-hour delta if available
+            if (!curr.burnerTrouble && curr.startFlow5 !== null && curr.endFlow5 >= curr.startFlow5) {
+              const intra = (curr.endFlow5 - curr.startFlow5) * factor;
+              if (intra <= 5000) b5Vol = intra;
+            }
+            lastValidFlow5 = curr.endFlow5;
+            lastValidTs5 = curr.ts;
+          }
+        } else {
+          if (!curr.burnerTrouble && curr.startFlow5 !== null && curr.endFlow5 >= curr.startFlow5) {
+            const intra = (curr.endFlow5 - curr.startFlow5) * factor;
+            if (intra <= 5000) b5Vol = intra;
+          }
+          lastValidFlow5 = curr.endFlow5;
+          lastValidTs5 = curr.ts;
+        }
       }
 
       let b4Vol = 0;
-      if (curr.flow4 !== null && prev.flow4 !== null && curr.flow4 > prev.flow4) {
-        const calc4 = (curr.flow4 - prev.flow4) * factor;
-        if (calc4 <= 5000 * dtHours) b4Vol = calc4;
+      if (curr.endFlow4 !== null) {
+        if (lastValidFlow4 !== null && lastValidTs4 !== null) {
+          const dtH = (curr.ts - lastValidTs4) / 3600000;
+          if (dtH > 0 && dtH <= 6) {
+            const rawDiff = curr.endFlow4 - lastValidFlow4;
+            if (rawDiff >= 0) {
+              const calc4 = rawDiff * factor;
+              if (calc4 <= 5000 * dtH) {
+                b4Vol = calc4;
+                lastValidFlow4 = curr.endFlow4;
+                lastValidTs4 = curr.ts;
+              }
+            } else if (curr.startFlow4 !== null && curr.endFlow4 >= curr.startFlow4) {
+              const intra = (curr.endFlow4 - curr.startFlow4) * factor;
+              if (intra <= 5000) b4Vol = intra;
+              lastValidFlow4 = curr.endFlow4;
+              lastValidTs4 = curr.ts;
+            }
+          } else {
+            if (curr.startFlow4 !== null && curr.endFlow4 >= curr.startFlow4) {
+              const intra = (curr.endFlow4 - curr.startFlow4) * factor;
+              if (intra <= 5000) b4Vol = intra;
+            }
+            lastValidFlow4 = curr.endFlow4;
+            lastValidTs4 = curr.ts;
+          }
+        } else {
+          if (curr.startFlow4 !== null && curr.endFlow4 >= curr.startFlow4) {
+            const intra = (curr.endFlow4 - curr.startFlow4) * factor;
+            if (intra <= 5000) b4Vol = intra;
+          }
+          lastValidFlow4 = curr.endFlow4;
+          lastValidTs4 = curr.ts;
+        }
       }
 
       dEntry.b4 += b4Vol;
       dEntry.b5 += b5Vol;
       mEntry.b4 += b4Vol;
       mEntry.b5 += b5Vol;
+      yEntry.b4 += b4Vol;
+      yEntry.b5 += b5Vol;
+
+      hourlyResultMap.set(curr.bucketStr, {
+        b4: b4Vol,
+        b5: b5Vol,
+        pGas: curr.pGas !== null ? Number(curr.pGas.toFixed(2)) : null,
+        tGas: curr.tGas !== null ? Number(curr.tGas.toFixed(1)) : null,
+        factor: Number(factor.toFixed(4)),
+        sampleMinutes: curr.sampleCount,
+        maxMinute: curr.maxMinute
+      });
     }
 
     const r1 = (v: number) => Number(Math.max(0, v).toFixed(1));
+    const r2 = (v: number) => Number(Math.max(0, v).toFixed(2));
 
-    // 1. Today & Current Month real totals
-    const todayRec = dailyAgg.get(todayIso);
-    const todayB4 = r1(todayRec?.b4 ?? 0);
-    const todayB5 = r1(todayRec?.b5 ?? 0);
-    const todaySummary = {
-      date: todayIso,
-      boiler4Nm3: todayB4,
-      boiler5Nm3: todayB5,
-      fact1Nm3: todayB4,
-      fact2Nm3: todayB5,
-      totalNm3: r1(todayB4 + todayB5),
-      hasData: Boolean(todayRec && todayRec.cnt > 0)
+    const buildPeriodSummary = (rec: { b4: number; b5: number; cnt: number } | undefined) => {
+      const b4 = r1(rec?.b4 ?? 0);
+      const b5 = r1(rec?.b5 ?? 0);
+      const tot = r1(b4 + b5);
+      return {
+        boiler4Nm3: b4,
+        boiler5Nm3: b5,
+        fact1Nm3: b4,
+        fact2Nm3: b5,
+        totalNm3: tot,
+        totalMmbtu: r2(computeGasMmbtu(tot, activeGhvBtuScf)),
+        hasData: Boolean(rec && rec.cnt > 0)
+      };
     };
 
-    const curMonthRec = monthlyAgg.get(currentMonthIso);
-    const curMonthB4 = r1(curMonthRec?.b4 ?? 0);
-    const curMonthB5 = r1(curMonthRec?.b5 ?? 0);
-    const thisMonthSummary = {
-      month: currentMonthIso,
-      boiler4Nm3: curMonthB4,
-      boiler5Nm3: curMonthB5,
-      fact1Nm3: curMonthB4,
-      fact2Nm3: curMonthB5,
-      totalNm3: r1(curMonthB4 + curMonthB5),
-      hasData: Boolean(curMonthRec && curMonthRec.cnt > 0)
-    };
+    // 1. Real period summaries (Today progressive, Yesterday, This Month, Last Month, This Year)
+    const todaySummary = { date: todayIso, ...buildPeriodSummary(dailyAgg.get(todayIso)) };
+    const yesterdaySummary = { date: yesterdayIso, ...buildPeriodSummary(dailyAgg.get(yesterdayIso)) };
+    const thisMonthSummary = { month: currentMonthIso, ...buildPeriodSummary(monthlyAgg.get(currentMonthIso)) };
+    const lastMonthSummary = { month: lastMonthIso, ...buildPeriodSummary(monthlyAgg.get(lastMonthIso)) };
+    const thisYearSummary = { year: currentYearStr, ...buildPeriodSummary(yearlyAgg.get(currentYearStr)) };
+
+    // 1b. Rolling 24-hour chronological FIFO window (oldest hour exits left, current progressive hour enters right)
+    const currentHourEpochMs = new Date(`${currentBucketStr.replace(" ", "T")}+07:00`).getTime();
+    const rolling24h: {
+      date: string;
+      hour: number;
+      label: string;
+      rangeLabel: string;
+      isYesterday: boolean;
+      isCurrentHour: boolean;
+      sampleMinutes: number;
+      boiler4Nm3: number | null;
+      boiler5Nm3: number | null;
+      totalNm3: number | null;
+      boiler4Mmbtu: number | null;
+      boiler5Mmbtu: number | null;
+      totalMmbtu: number | null;
+      avgPressureBar: number | null;
+      avgTempC: number | null;
+      avgFactor: number | null;
+      hasData: boolean;
+    }[] = [];
+
+    for (let offset = 23; offset >= 0; offset--) {
+      const slotWib = new Date(currentHourEpochMs - offset * 3600_000 + 7 * 3600_000);
+      const sDate = `${slotWib.getUTCFullYear()}-${pad(slotWib.getUTCMonth() + 1)}-${pad(slotWib.getUTCDate())}`;
+      const sHour = slotWib.getUTCHours();
+      const sKey = `${sDate} ${pad(sHour)}:00:00`;
+      const isCurrentHour = offset === 0;
+      const isYesterday = sDate !== todayIso;
+      const rec = hourlyResultMap.get(sKey);
+
+      if (rec) {
+        const b4 = r1(rec.b4);
+        const b5 = r1(rec.b5);
+        const tot = r1(b4 + b5);
+        const endMin = isCurrentHour ? Math.max(rec.maxMinute, currentWibMinute) : 59;
+        rolling24h.push({
+          date: sDate,
+          hour: sHour,
+          label: `${pad(sHour)}:00`,
+          rangeLabel: `${pad(sHour)}:00 - ${pad(sHour)}:${pad(endMin)}`,
+          isYesterday,
+          isCurrentHour,
+          sampleMinutes: rec.sampleMinutes,
+          boiler4Nm3: b4,
+          boiler5Nm3: b5,
+          totalNm3: tot,
+          boiler4Mmbtu: r2(computeGasMmbtu(b4, activeGhvBtuScf)),
+          boiler5Mmbtu: r2(computeGasMmbtu(b5, activeGhvBtuScf)),
+          totalMmbtu: r2(computeGasMmbtu(tot, activeGhvBtuScf)),
+          avgPressureBar: rec.pGas,
+          avgTempC: rec.tGas,
+          avgFactor: rec.factor,
+          hasData: true
+        });
+      } else {
+        rolling24h.push({
+          date: sDate,
+          hour: sHour,
+          label: `${pad(sHour)}:00`,
+          rangeLabel: `${pad(sHour)}:00 - ${pad(sHour)}:59`,
+          isYesterday,
+          isCurrentHour,
+          sampleMinutes: 0,
+          boiler4Nm3: null,
+          boiler5Nm3: null,
+          totalNm3: null,
+          boiler4Mmbtu: null,
+          boiler5Mmbtu: null,
+          totalMmbtu: null,
+          avgPressureBar: null,
+          avgTempC: null,
+          avgFactor: null,
+          hasData: false
+        });
+      }
+    }
 
     // 2. Daily trend across targetMonth (01..daysInMonth)
     const days: {
@@ -2424,8 +2685,13 @@ export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: 
     res.json({
       success: true,
       data: {
+        activeGhvBtuScf,
         today: todaySummary,
+        yesterday: yesterdaySummary,
         thisMonth: thisMonthSummary,
+        lastMonth: lastMonthSummary,
+        thisYear: thisYearSummary,
+        rolling24h,
         monthlyDaily: {
           month: targetMonth,
           daysInMonth,
@@ -2508,6 +2774,8 @@ const STANDARD_METERS = [
   { pm_id: "PM273", label: "RETURN SAMPLE QC (PM273)", model: "PA330", endpoint_url: "electric_ew22", json_key: "PM273", group_id: "ew22", department: "Other", subArea: "QC Laboratory" },
   { pm_id: "PM274", label: "F2 CHILLER RTAC 100 (BP) (PM274)", model: "PA330", endpoint_url: "electric_ew22", json_key: "PM274", group_id: "ew22", department: "HVAC", subArea: "Chillers" },
   { pm_id: "PM288", label: "F2 Penerangan PD (PM288)", model: "PA330", endpoint_url: "electric_ew22", json_key: "PM288", group_id: "ew22", department: "Other", subArea: "Lighting" },
+  { pm_id: "PM291", label: "F2 WH-4 (PM291)", model: "Weidmuller", endpoint_url: "electric_ew22", json_key: "PM291", group_id: "ew22", department: "HVAC", subArea: "Warehouse" },
+  { pm_id: "PM292", label: "F2 CHILLER RTAC 185 (PM292)", model: "PA330", endpoint_url: "electric_ew22", json_key: "PM292", group_id: "ew22", department: "HVAC", subArea: "Chillers" },
 
   // ─── EW23 (Factory 2 / WF2 Continued) ───
   { pm_id: "PM318", label: "F2 COOLING FASE-2 (PM318)", model: "PM5300", endpoint_url: "electric_ew23", json_key: "PM318", group_id: "ew23", department: "Utility", subArea: "Cooling Towers" },
@@ -2527,6 +2795,19 @@ const STANDARD_METERS = [
   { pm_id: "PM412", label: "incoming cubicle WF1 (PM412)", model: "pm5560", endpoint_url: "electric_wf1", json_key: "PM412", group_id: "ew23", department: "Utility", subArea: "Electrical Substation" }
 ];
 
+export const getPmRegistryHandler = async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const catalog = await ensureDynamicPmCatalogLoaded();
+    res.json({
+      success: true,
+      count: catalog.length,
+      data: catalog
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const getAvailablePowerMetersHandler = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const pool = getPostgresPool();
@@ -2538,8 +2819,42 @@ export const getAvailablePowerMetersHandler = async (req: Request, res: Response
       pmMap.set(m.pm_id.toUpperCase(), { ...m, factory, is_database: true });
     }
 
-    // 2. Only include PMs that are registered in STANDARD_METERS or electricity_config
-    // (Unregistered new PMs in live API endpoints are discovered via /config/electricity/discover-endpoint-pms)
+    // 2. Merge ALL Power Meters registered in the Master Registry (`pm_registry` onboarded via Power Meter Monitoring)
+    const masterCatalog = await ensureDynamicPmCatalogLoaded();
+    for (const meta of masterCatalog) {
+      const pmId = meta.pmId.toUpperCase();
+      const factory =
+        meta.factory === "Factory 1" || meta.groupId === "ew21"
+          ? "consumption_fact_1"
+          : meta.factory === "Factory 2" || meta.groupId === "ew22" || meta.groupId === "ew23"
+            ? "consumption_fact_2"
+            : "all";
+      if (!pmMap.has(pmId)) {
+        pmMap.set(pmId, {
+          pm_id: pmId,
+          label: meta.name.toUpperCase().includes(pmId) ? meta.name : `${meta.name} (${pmId})`,
+          model: meta.model || "Power Meter",
+          endpoint_url: meta.endpointUrl || `electric_${meta.groupId}`,
+          json_key: pmId,
+          group_id: meta.groupId,
+          factory,
+          department: meta.department || "Utility",
+          subArea: meta.area || "General",
+          is_database: true,
+          is_new_pm: Boolean(meta.isDynamic)
+        });
+      } else if (meta.isDynamic) {
+        const existing = pmMap.get(pmId);
+        pmMap.set(pmId, {
+          ...existing,
+          label: meta.name.toUpperCase().includes(pmId) ? meta.name : `${meta.name} (${pmId})`,
+          model: meta.model || existing.model,
+          group_id: meta.groupId || existing.group_id,
+          factory,
+          is_new_pm: true
+        });
+      }
+    }
 
     // 3. Query electricity_config for any custom configured items
     try {
@@ -2551,7 +2866,7 @@ export const getAvailablePowerMetersHandler = async (req: Request, res: Response
       for (const row of cfgRes.rows) {
         const val = row.value || {};
         const pmId = String(val.pm_id || val.json_key || row.config_key).toUpperCase().replace(/[^A-Z0-9_]/g, "");
-        const normalizedPmId = pmId.startsWith("PM") ? pmId : `PM_${pmId}`;
+        const normalizedPmId = (pmId.startsWith("PM") ? pmId : `PM_${pmId}`).replace(/^PM_(\d+)$/, "PM$1");
         const rawFact = String(val.factory || row.config_type || "").toLowerCase();
         const factory =
           rawFact === "consumption_fact_1" || rawFact === "realtime_fact_1" || rawFact === "wf1" || val.group_id === "ew21"
@@ -2563,12 +2878,13 @@ export const getAvailablePowerMetersHandler = async (req: Request, res: Response
           pmMap.set(normalizedPmId, {
             pm_id: normalizedPmId,
             label: row.label?.toUpperCase().includes(normalizedPmId) ? row.label : `${normalizedPmId} — ${row.label}`,
+            model: val.model || "Power Meter",
             endpoint_url: val.endpoint_url,
             json_key: val.json_key || normalizedPmId,
             group_id: val.group_id || (val.department || "utility").toLowerCase(),
             factory,
             department: val.department || "Utility",
-            subArea: val.subArea || "General",
+            subArea: val.subArea || val.area || "General",
             is_database: !val.is_new_pm,
             is_new_pm: Boolean(val.is_new_pm)
           });
@@ -3134,7 +3450,48 @@ export const getEquipmentItemsHandler = async (req: Request, res: Response, next
       );
     }
 
-    res.json({ success: true, data: pgRes.rows });
+    // Merge any PM registered in the Master Registry (`pm_registry` or baseline 59 catalog)
+    // that doesn't yet have an equipment_display row as `enabled: false` (available to add!)
+    const masterCatalog = await ensureDynamicPmCatalogLoaded();
+    const existingPmKeys = new Set<string>();
+    for (const r of pgRes.rows) {
+      const val = r.value || {};
+      const pmTok = normalizeRegistryPmId(String(val.pm_id || r.config_key || ""));
+      if (pmTok) existingPmKeys.add(pmTok);
+    }
+
+    const mergedRows = [...pgRes.rows];
+    let syntheticId = -1;
+    for (const meta of masterCatalog) {
+      const pmTok = normalizeRegistryPmId(meta.pmId);
+      if (!pmTok || existingPmKeys.has(pmTok)) continue;
+      mergedRows.push({
+        id: syntheticId--,
+        config_type: "equipment_display",
+        config_key: pmTok.toLowerCase(),
+        label: meta.name,
+        value: {
+          pm_id: pmTok,
+          seriesKey: meta.name,
+          category: meta.category || "custom",
+          categoryLabel: meta.area || "Kustom / Lainnya",
+          endpoint_url: meta.endpointUrl || `electric_${meta.groupId}`,
+          factory: meta.factory === "Factory 1" ? "wf1" : "wf2",
+          group_id: meta.groupId,
+          department: meta.department || "Utility",
+          model: meta.model || "Power Meter",
+          is_new_pm: Boolean(meta.isDynamic),
+          is_registered_only: true,
+          registered_at: meta.registeredAt || undefined
+        },
+        sort_order: 999,
+        enabled: false,
+        created_at: meta.registeredAt || null,
+        updated_at: meta.registeredAt || null
+      });
+    }
+
+    res.json({ success: true, data: mergedRows });
   } catch (err) {
     next(err);
   }
@@ -3174,26 +3531,266 @@ export const upsertEquipmentItemHandler = async (req: Request, res: Response, ne
 
 export const toggleEquipmentItemHandler = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { config_key, enabled } = req.body;
+    const { config_key, enabled, label, category, categoryLabel } = req.body;
     if (!config_key) {
       res.status(400).json({ error: "config_key is required" });
       return;
     }
     const pool = getPostgresPool();
-    const pgRes = await pool.query(
+    const cleanKey = String(config_key).toLowerCase().trim();
+    const nextEnabled = Boolean(enabled);
+
+    let pgRes = await pool.query(
       `UPDATE electricity_config 
        SET enabled = $1, updated_at = NOW() 
        WHERE config_type = 'equipment_display' AND config_key = $2
-       RETURNING id, config_key, label, enabled`,
-      [Boolean(enabled), String(config_key).toLowerCase()]
+       RETURNING id, config_key, label, value, enabled`,
+      [nextEnabled, cleanKey]
+    );
+
+    // If not yet in equipment_display (e.g. newly onboarded PM from Power Meter Monitoring), upsert from Master Registry
+    if (pgRes.rows.length === 0) {
+      await ensureDynamicPmCatalogLoaded();
+      const pmTok = normalizeRegistryPmId(cleanKey);
+      const meta = resolvePmMeta(pmTok);
+      const resolvedLabel = String(label || meta.name || pmTok).trim();
+      const resolvedCat = String(category || meta.category || "custom").trim();
+      const resolvedCatLabel = String(categoryLabel || meta.area || "Kustom / Lainnya").trim();
+      const itemVal = {
+        pm_id: pmTok,
+        seriesKey: resolvedLabel,
+        category: resolvedCat,
+        categoryLabel: resolvedCatLabel,
+        endpoint_url: meta.endpointUrl || `electric_${meta.groupId}`,
+        factory: meta.factory === "Factory 1" ? "wf1" : "wf2",
+        group_id: meta.groupId,
+        department: meta.department || "Utility",
+        model: meta.model || "Power Meter",
+        is_new_pm: Boolean(meta.isDynamic),
+        registered_at: meta.registeredAt || new Date().toISOString()
+      };
+      pgRes = await pool.query(
+        `INSERT INTO electricity_config (config_type, config_key, label, value, sort_order, enabled, updated_at)
+         VALUES ('equipment_display', $1, $2, $3, 999, $4, NOW())
+         ON CONFLICT (config_type, config_key)
+         DO UPDATE SET label = EXCLUDED.label, value = EXCLUDED.value, enabled = EXCLUDED.enabled, updated_at = NOW()
+         RETURNING id, config_key, label, value, enabled`,
+        [cleanKey, resolvedLabel, JSON.stringify(itemVal), nextEnabled]
+      );
+    } else if (category || categoryLabel || label) {
+      const row = pgRes.rows[0];
+      const curVal = row.value && typeof row.value === "object" ? row.value : {};
+      const nextVal = {
+        ...curVal,
+        ...(category ? { category } : {}),
+        ...(categoryLabel ? { categoryLabel } : {})
+      };
+      const nextLabel = label ? String(label).trim() : row.label;
+      pgRes = await pool.query(
+        `UPDATE electricity_config
+         SET label = $1, value = $2, updated_at = NOW()
+         WHERE id = $3
+         RETURNING id, config_key, label, value, enabled`,
+        [nextLabel, JSON.stringify(nextVal), row.id]
+      );
+    }
+
+    const io = getSocketServer();
+    if (io) {
+      io.emit("electricity:equipment_config_updated", { action: "toggle", config_key: cleanKey, enabled: nextEnabled });
+    }
+
+    res.json({ success: true, data: pgRes.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ═════════════════════════════════════════════════════════════════════════════
+// SUB-DISTRIBUTION POWER METERS DISPLAY CONFIGURATION (config_type = 'sub_distribution_display')
+// Existing 59 baseline PMs default to enabled = true; newly onboarded PMs from Power Meter
+// Monitoring default to enabled = false until user clicks Add / Show in Sub-Distribution.
+// ═════════════════════════════════════════════════════════════════════════════
+export const getSubDistributionItemsHandler = async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pool = getPostgresPool();
+    const masterCatalog = await ensureDynamicPmCatalogLoaded();
+
+    let pgRes = await pool.query(
+      `SELECT id, config_type, config_key, label, value, sort_order, enabled, created_at, updated_at
+       FROM electricity_config
+       WHERE config_type = 'sub_distribution_display'
+       ORDER BY sort_order ASC, id ASC`
+    );
+
+    // Auto-seed existing baseline PM_CATALOG (59 units) as enabled=true on first access
+    if (pgRes.rows.length === 0) {
+      for (let i = 0; i < PM_CATALOG.length; i++) {
+        const m = PM_CATALOG[i];
+        const pmTok = normalizeRegistryPmId(m.pmId);
+        const val = {
+          pm_id: pmTok,
+          group_id: m.groupId,
+          factory: m.factory,
+          area: m.area,
+          model: m.model || "Power Meter",
+          endpoint_url: m.endpointUrl || `electric_${m.groupId}`,
+          is_new_pm: false
+        };
+        await pool.query(
+          `INSERT INTO electricity_config (config_type, config_key, label, value, sort_order, enabled, updated_at)
+           VALUES ('sub_distribution_display', $1, $2, $3, $4, true, NOW())
+           ON CONFLICT (config_type, config_key) DO NOTHING`,
+          [pmTok.toLowerCase(), m.name, JSON.stringify(val), i + 1]
+        );
+      }
+      pgRes = await pool.query(
+        `SELECT id, config_type, config_key, label, value, sort_order, enabled, created_at, updated_at
+         FROM electricity_config
+         WHERE config_type = 'sub_distribution_display'
+         ORDER BY sort_order ASC, id ASC`
+      );
+    }
+
+    const rowByPm = new Map<string, any>();
+    for (const row of pgRes.rows) {
+      const val = row.value && typeof row.value === "object" ? row.value : {};
+      const pmTok = normalizeRegistryPmId(String(val.pm_id || row.config_key || ""));
+      if (pmTok) rowByPm.set(pmTok, row);
+    }
+
+    const items = masterCatalog.map((meta, idx) => {
+      const pmTok = normalizeRegistryPmId(meta.pmId);
+      const saved = rowByPm.get(pmTok);
+      if (saved) {
+        return {
+          ...saved,
+          pmId: pmTok,
+          name: saved.label || meta.name,
+          groupId: String(saved.value?.group_id || meta.groupId || "ew23").toLowerCase(),
+          factory: saved.value?.factory || meta.factory,
+          area: saved.value?.area || meta.area,
+          model: saved.value?.model || meta.model || "Power Meter",
+          isDynamic: Boolean(meta.isDynamic),
+          enabled: saved.enabled !== false
+        };
+      }
+      return {
+        id: -(idx + 1),
+        config_type: "sub_distribution_display",
+        config_key: pmTok.toLowerCase(),
+        pmId: pmTok,
+        name: meta.name,
+        label: meta.name,
+        groupId: (meta.groupId || "ew23").toLowerCase(),
+        factory: meta.factory,
+        area: meta.area,
+        model: meta.model || "Power Meter",
+        isDynamic: Boolean(meta.isDynamic),
+        isRegisteredOnly: true,
+        enabled: !meta.isDynamic,
+        value: {
+          pm_id: pmTok,
+          group_id: meta.groupId,
+          factory: meta.factory,
+          area: meta.area,
+          model: meta.model || "Power Meter",
+          endpoint_url: meta.endpointUrl || `electric_${meta.groupId}`,
+          is_new_pm: Boolean(meta.isDynamic)
+        }
+      };
+    });
+
+    res.json({ success: true, data: items });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const toggleSubDistributionItemHandler = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const rawPmId = String(req.body?.pmId || req.body?.pm_id || req.body?.config_key || "").trim();
+    if (!rawPmId) {
+      res.status(400).json({ success: false, error: "pmId wajib diisi." });
+      return;
+    }
+    const pmTok = normalizeRegistryPmId(rawPmId);
+    const nextEnabled = Boolean(req.body?.enabled);
+    await ensureDynamicPmCatalogLoaded();
+    const meta = resolvePmMeta(pmTok);
+    const groupId = String(req.body?.groupId || req.body?.group_id || meta.groupId || "ew23").toLowerCase();
+    const label = String(req.body?.name || req.body?.label || meta.name || pmTok).trim();
+
+    const val = {
+      pm_id: pmTok,
+      group_id: groupId,
+      factory: meta.factory,
+      area: meta.area,
+      model: meta.model || "Power Meter",
+      endpoint_url: meta.endpointUrl || `electric_${groupId}`,
+      is_new_pm: Boolean(meta.isDynamic)
+    };
+
+    const pool = getPostgresPool();
+    const pgRes = await pool.query(
+      `INSERT INTO electricity_config (config_type, config_key, label, value, sort_order, enabled, updated_at)
+       VALUES ('sub_distribution_display', $1, $2, $3, 500, $4, NOW())
+       ON CONFLICT (config_type, config_key)
+       DO UPDATE SET label = EXCLUDED.label, value = EXCLUDED.value, enabled = EXCLUDED.enabled, updated_at = NOW()
+       RETURNING id, config_key, label, value, enabled`,
+      [pmTok.toLowerCase(), label, JSON.stringify(val), nextEnabled]
     );
 
     const io = getSocketServer();
     if (io) {
-      io.emit("electricity:equipment_config_updated", { action: "toggle", config_key, enabled });
+      io.emit("electricity:sub_distribution_updated", { action: "toggle", pmId: pmTok, enabled: nextEnabled });
     }
 
     res.json({ success: true, data: pgRes.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const batchToggleSubDistributionItemsHandler = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pmIds: string[] = Array.isArray(req.body?.pmIds) ? req.body.pmIds : [];
+    const nextEnabled = Boolean(req.body?.enabled);
+    if (pmIds.length === 0) {
+      res.status(400).json({ success: false, error: "pmIds array wajib diisi." });
+      return;
+    }
+    await ensureDynamicPmCatalogLoaded();
+    const pool = getPostgresPool();
+
+    for (const rawId of pmIds) {
+      const pmTok = normalizeRegistryPmId(String(rawId || ""));
+      if (!pmTok) continue;
+      const meta = resolvePmMeta(pmTok);
+      const val = {
+        pm_id: pmTok,
+        group_id: meta.groupId,
+        factory: meta.factory,
+        area: meta.area,
+        model: meta.model || "Power Meter",
+        endpoint_url: meta.endpointUrl || `electric_${meta.groupId}`,
+        is_new_pm: Boolean(meta.isDynamic)
+      };
+      await pool.query(
+        `INSERT INTO electricity_config (config_type, config_key, label, value, sort_order, enabled, updated_at)
+         VALUES ('sub_distribution_display', $1, $2, $3, 500, $4, NOW())
+         ON CONFLICT (config_type, config_key)
+         DO UPDATE SET label = EXCLUDED.label, value = EXCLUDED.value, enabled = EXCLUDED.enabled, updated_at = NOW()`,
+        [pmTok.toLowerCase(), meta.name, JSON.stringify(val), nextEnabled]
+      );
+    }
+
+    const io = getSocketServer();
+    if (io) {
+      io.emit("electricity:sub_distribution_updated", { action: "batch_toggle", count: pmIds.length, enabled: nextEnabled });
+    }
+
+    res.json({ success: true, count: pmIds.length, enabled: nextEnabled });
   } catch (err) {
     next(err);
   }
@@ -3713,7 +4310,7 @@ export const discoverEndpointPmsHandler = async (req: Request, res: Response, ne
       const regRes = await pool.query(`
         SELECT config_key, value
         FROM electricity_config
-        WHERE config_type IN ('equipment_display', 'consumption_fact_1', 'consumption_fact_2', 'realtime_fact_1', 'realtime_fact_2')
+        WHERE config_type IN ('pm_registry', 'equipment_display', 'consumption_fact_1', 'consumption_fact_2', 'realtime_fact_1', 'realtime_fact_2')
       `);
       for (const r of regRes.rows) {
         const val = r.value || {};

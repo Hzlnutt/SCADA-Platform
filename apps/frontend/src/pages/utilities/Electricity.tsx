@@ -17,6 +17,7 @@ import { canAccessConfigAndAudit, isSeniorUnitHeadOrAdmin } from "../../utils/ro
 import { ElectricityExportModal } from "../../components/electricity/ElectricityExportModal";
 import { SeniorUnitHeadConfigModal, type ConsumptionFactCategory } from "../../components/electricity/SeniorUnitHeadConfigModal";
 import { EquipmentConfigModal, type EquipmentDisplayItem } from "../../components/electricity/EquipmentConfigModal";
+import { fetchAndSyncPmRegistry } from "../../data/pmMapping";
 import {
   PltsWeatherSvgIcon,
   buildPltsWeatherTooltipLines,
@@ -1687,8 +1688,17 @@ const SectionHEquipment = memo(function SectionHEquipment({
   }, []);
 
   useEffect(() => {
+    void fetchAndSyncPmRegistry();
     loadConfiguredItems();
   }, [loadConfiguredItems]);
+
+  const pendingNewEquipmentCount = useMemo(
+    () =>
+      configuredItems.filter(
+        (i) => !i.enabled && Boolean(i.value?.is_registered_only || i.value?.is_new_pm)
+      ).length,
+    [configuredItems]
+  );
 
   // Compute category groups dynamically (with live unit count and dynamic labels)
   const categoryGroups = useMemo(() => {
@@ -2478,11 +2488,14 @@ const SectionHEquipment = memo(function SectionHEquipment({
     // Auto-refresh equipment items on database update (synced across all devices/accounts)
     const handleConfigUpdate = () => {
       if (isCancelled) return;
+      void fetchAndSyncPmRegistry();
       if (!isEditPositionMode) {
         loadConfiguredItems();
       }
+      fetchEquipmentBatch(true);
     };
     socket.on("electricity:equipment_config_updated", handleConfigUpdate);
+    socket.on("electricity:pm_registry_updated", handleConfigUpdate);
 
     return () => {
       isCancelled = true;
@@ -2490,6 +2503,7 @@ const SectionHEquipment = memo(function SectionHEquipment({
       socket.off("electricity:update", handleUpdate);
       socket.off("historian:minute_update", handleUpdate);
       socket.off("electricity:equipment_config_updated", handleConfigUpdate);
+      socket.off("electricity:pm_registry_updated", handleConfigUpdate);
     };
   }, [fetchEquipmentBatch, currentYear, currentMonthIdx, isEditPositionMode, loadConfiguredItems]);
 
@@ -2724,9 +2738,14 @@ const SectionHEquipment = memo(function SectionHEquipment({
                   type="button"
                   onClick={() => setIsConfigModalOpen(true)}
                   className="flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition cursor-pointer"
-                  title="Kelola Tampilan Equipment & Daftarkan PM Baru (Senior Unit Head Only)"
+                  title="Kelola Tampilan Equipment & Tambah PM dari Sistem (Senior Unit Head & Admin)"
                 >
                   <span>⚙️ Kelola Equipment</span>
+                  {pendingNewEquipmentCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-extrabold leading-none">
+                      +{pendingNewEquipmentCount}
+                    </span>
+                  )}
                 </button>
 
                 <button

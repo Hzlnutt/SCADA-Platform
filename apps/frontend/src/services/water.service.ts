@@ -197,6 +197,9 @@ export interface RawWaterLivePayload {
   wibTimestamp: string;
   sourceUrl: string;
   levelTankRwPct: number | null;
+  factory2TankVolumeL?: number | null;
+  tank1VolumeL?: number | null;
+  tank2VolumeL?: number | null;
   tank3VolumeL: number | null;
   dw3FlowM3h: number | null;
   dw3FlowLpm: number | null;
@@ -243,8 +246,11 @@ export interface RawWaterOverviewPayload {
   };
   trend24h: {
     labels: string[];
-    dw3FlowM3h: number[];
-    dw3VolumeM3: number[];
+    dw3FlowM3h: (number | null)[];
+    dw3VolumeM3: (number | null)[];
+    sampleMinutes?: number[];
+    latestMinute?: (number | null)[];
+    currentWibHour?: number;
     hasData: boolean;
   };
   monthlyDaily: {

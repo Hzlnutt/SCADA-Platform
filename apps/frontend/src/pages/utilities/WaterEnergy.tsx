@@ -83,14 +83,14 @@ export default function WaterEnergy() {
   );
 
   const renderVoltModeToggle = (mode: "ll" | "ln", onChange: (next: "ll" | "ln") => void) => (
-    <div className="inline-flex items-center rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/80 dark:border-slate-700 p-0.5 shrink-0">
+    <div className="inline-flex items-center rounded-lg bg-slate-50/80 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-0.5 shrink-0">
       <button
         type="button"
         onClick={() => onChange("ll")}
         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
           mode === "ll"
-            ? "bg-[#1f6fb5] text-white shadow-sm"
-            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+            ? "bg-sky-600 text-white shadow-sm"
+            : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
         }`}
       >
         380V (L-L)
@@ -100,8 +100,8 @@ export default function WaterEnergy() {
         onClick={() => onChange("ln")}
         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
           mode === "ln"
-            ? "bg-[#1f6fb5] text-white shadow-sm"
-            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+            ? "bg-sky-600 text-white shadow-sm"
+            : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
         }`}
       >
         220V (L-N)
@@ -110,7 +110,7 @@ export default function WaterEnergy() {
   );
 
   const renderRtWindowToggle = () => (
-    <div className="inline-flex items-center rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/80 dark:border-slate-700 p-0.5 shrink-0">
+    <div className="inline-flex items-center rounded-lg bg-slate-50/80 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-0.5 shrink-0">
       {(["1h", "6h", "24h"] as RealtimeWindowKey[]).map((key) => {
         const label =
           key === "1h" ? (isEn ? "1H" : "1J") : key === "6h" ? (isEn ? "6H" : "6J") : isEn ? "24H" : "24J";
@@ -122,7 +122,7 @@ export default function WaterEnergy() {
             className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
               rtWindow === key
                 ? "bg-emerald-600 text-white shadow-sm"
-                : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             }`}
           >
             {label}
@@ -133,14 +133,14 @@ export default function WaterEnergy() {
   );
 
   const renderEnergyBarToggle = () => (
-    <div className="inline-flex items-center rounded-lg bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/80 dark:border-slate-700 p-0.5 shrink-0">
+    <div className="inline-flex items-center rounded-lg bg-slate-50/80 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-0.5 shrink-0">
       <button
         type="button"
         onClick={() => setEnergyBarMode("hourly")}
         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
           energyBarMode === "hourly"
-            ? "bg-[#1f6fb5] text-white shadow-sm"
-            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+            ? "bg-sky-600 text-white shadow-sm"
+            : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
         }`}
       >
         {isEn ? "Hourly" : "Per Jam"}
@@ -150,8 +150,8 @@ export default function WaterEnergy() {
         onClick={() => setEnergyBarMode("cumulative")}
         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
           energyBarMode === "cumulative"
-            ? "bg-[#1f6fb5] text-white shadow-sm"
-            : "text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200"
+            ? "bg-sky-600 text-white shadow-sm"
+            : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
         }`}
       >
         {isEn ? "Cumulative" : "Kumulatif"}
@@ -164,19 +164,19 @@ export default function WaterEnergy() {
       <WaterSubNav active="energy" />
 
       {/* Row 0: Header Banner (Exact WH-7 Energy Design) */}
-      <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 tracking-tight">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
               {isEn
                 ? "Power Quality & Energy Monitoring — Water System (Deep Well)"
                 : "Monitoring Kualitas Daya & Energi — Sistem Air (Deep Well)"}
             </h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#e8f3ff] dark:bg-sky-500/15 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/30 font-mono">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-slate-200/80 dark:border-sky-500/30 font-mono">
               PM-DW3 • Water Utility
             </span>
           </div>
-          <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 mt-0.5">
+          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
             {isEn
               ? "Real-time power quality parameters, IEEE 519 / IEC standard compliance, and 24-hour load & energy telemetry."
               : "Parameter kualitas daya real-time, kepatuhan standar IEEE 519 / IEC, serta tren beban & konsumsi energi 24 jam."}
@@ -186,7 +186,7 @@ export default function WaterEnergy() {
         <div className="flex flex-wrap items-center gap-2">
           <StaticApiBadge />
 
-          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold text-[#002b5c] dark:text-slate-200 bg-[#f4f9ff] dark:bg-slate-900 border border-[#acd3ff]/70 dark:border-slate-800">
+          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold text-slate-900 dark:text-slate-200 bg-slate-50/80 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
             {wibClock} WIB
           </span>
 
@@ -194,7 +194,7 @@ export default function WaterEnergy() {
             type="button"
             onClick={handleManualRefresh}
             disabled={isRefreshing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#1f6fb5] hover:bg-[#175a96] text-white transition cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-600 hover:bg-sky-700 text-white transition cursor-pointer disabled:opacity-60"
           >
             <svg
               className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
@@ -238,7 +238,7 @@ export default function WaterEnergy() {
         ].map((kpi) => (
           <div
             key={kpi.label}
-            className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-sm flex items-center gap-3"
           >
             <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${kpi.iconBg}`}>
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
@@ -246,7 +246,7 @@ export default function WaterEnergy() {
               </svg>
             </div>
             <div className="min-w-0">
-              <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#47729f] dark:text-slate-400 truncate">
+              <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 truncate">
                 {kpi.label}
               </div>
               <div className="text-lg sm:text-xl font-extrabold font-mono text-slate-400 truncate">
@@ -261,9 +261,9 @@ export default function WaterEnergy() {
       {/* Row 2: Power Quality Parameters – Incoming MDP & Power Quality Summary (vs Standard) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Card A: Power Quality Parameters */}
-        <div className="xl:col-span-7 rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="xl:col-span-7 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn
                 ? "Power Quality Parameters – Incoming MDP (Water / DW-3)"
                 : "Parameter Power Quality – Incoming MDP (Air / DW-3)"}
@@ -278,7 +278,7 @@ export default function WaterEnergy() {
             <div className="overflow-x-auto scrollbar-thin">
               <table className="w-full min-w-[520px] text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800 text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     <th className="py-2 pr-3 font-extrabold">Parameter</th>
                     <th className="py-2 px-3 font-extrabold text-right">
                       {tableVoltMode === "ll" ? "R / R-S" : "R / R-N"}
@@ -294,8 +294,8 @@ export default function WaterEnergy() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                   {pqTableRows.map((row) => (
-                    <tr key={row.key} className="hover:bg-[#f4f9ff]/60 dark:hover:bg-slate-900/50 transition-colors">
-                      <td className="py-2.5 pr-3 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                    <tr key={row.key} className="hover:bg-slate-50/80/60 dark:hover:bg-slate-900/50 transition-colors">
+                      <td className="py-2.5 pr-3 font-bold text-slate-900 dark:text-slate-200 whitespace-nowrap">
                         {row.label}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-400">—</td>
@@ -311,9 +311,9 @@ export default function WaterEnergy() {
         </div>
 
         {/* Card B: Power Quality Summary (vs Standard) */}
-        <div className="xl:col-span-5 rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="xl:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Power Quality Summary (vs Standard)" : "Ringkasan Kualitas Daya (vs Standar)"}
             </h3>
             <StaticApiBadge compact />
@@ -323,7 +323,7 @@ export default function WaterEnergy() {
             <div className="overflow-x-auto scrollbar-thin">
               <table className="w-full min-w-[430px] text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] uppercase tracking-wider text-[#47729f] dark:text-slate-400">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800 text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     <th className="py-2 pr-2 font-extrabold">Parameter</th>
                     <th className="py-2 px-2 font-extrabold text-right">
                       {isEn ? "Value (Avg)" : "Nilai (Avg)"}
@@ -334,14 +334,14 @@ export default function WaterEnergy() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                   {pqStandardsRows.map((row) => (
-                    <tr key={row.key} className="hover:bg-[#f4f9ff]/60 dark:hover:bg-slate-900/50 transition-colors">
-                      <td className="py-3 pr-2 font-bold text-[#002b5c] dark:text-slate-200 whitespace-nowrap">
+                    <tr key={row.key} className="hover:bg-slate-50/80/60 dark:hover:bg-slate-900/50 transition-colors">
+                      <td className="py-3 pr-2 font-bold text-slate-900 dark:text-slate-200 whitespace-nowrap">
                         {row.label}
                       </td>
                       <td className="py-3 px-2 text-right font-mono font-extrabold text-slate-400 whitespace-nowrap">
                         —
                       </td>
-                      <td className="py-3 px-2 font-semibold text-[#47729f] dark:text-slate-400 whitespace-nowrap">
+                      <td className="py-3 px-2 font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {row.standardText}
                       </td>
                       <td className="py-3 pl-2 text-right whitespace-nowrap">
@@ -360,9 +360,9 @@ export default function WaterEnergy() {
 
       {/* Row 3: Exact 3 Chart Cards (All show clean API Disconnected empty state — ZERO dummy charts) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Voltage Trend (24 Hours)" : "Tren Tegangan (24 Jam)"}
             </h3>
             {renderVoltModeToggle(chartVoltMode, setChartVoltMode)}
@@ -380,9 +380,9 @@ export default function WaterEnergy() {
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Realtime kW Chart" : "Grafik kW Realtime"}
             </h3>
             {renderRtWindowToggle()}
@@ -400,9 +400,9 @@ export default function WaterEnergy() {
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-slate-950 border border-[#acd3ff]/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f4f9ff]/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Power & Energy Trend (24 Hours)" : "Tren Daya & Energi (24 Jam)"}
             </h3>
             {renderEnergyBarToggle()}

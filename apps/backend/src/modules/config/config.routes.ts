@@ -26,6 +26,7 @@ import {
   deleteApiSourceHandler,
   testApiSourceHandler,
   getElectricityConfigHandler,
+  getPmRegistryHandler,
   getAvailablePowerMetersHandler,
   upsertElectricityConfigHandler,
   toggleElectricityPmHandler,
@@ -39,6 +40,9 @@ import {
   deleteEquipmentItemHandler,
   reorderEquipmentItemsHandler,
   renameEquipmentCategoryHandler,
+  getSubDistributionItemsHandler,
+  toggleSubDistributionItemHandler,
+  batchToggleSubDistributionItemsHandler,
   verifyAndRegisterNewPmHandler,
   discoverEndpointPmsHandler,
   streamBoiler5SseHandler,
@@ -108,6 +112,7 @@ configRouter.post("/config/api-sources-map", authenticate, authorize(configAdmin
 
 // Electricity config management (restricted to Senior Unit Head & Admin)
 configRouter.get("/config/electricity", authenticate, getElectricityConfigHandler);
+configRouter.get("/config/electricity/pm-registry", authenticate, getPmRegistryHandler);
 configRouter.get("/config/electricity/available-pms", authenticate, getAvailablePowerMetersHandler);
 configRouter.post("/config/electricity", authenticate, authorize(seniorUnitHeadOnlyRoles), upsertElectricityConfigHandler);
 configRouter.post("/config/electricity/toggle", authenticate, authorize(seniorUnitHeadOnlyRoles), toggleElectricityPmHandler);
@@ -121,5 +126,8 @@ configRouter.post("/config/electricity/equipment-items/toggle", authenticate, au
 configRouter.post("/config/electricity/equipment-items/reorder", authenticate, authorize(seniorUnitHeadOnlyRoles), reorderEquipmentItemsHandler);
 configRouter.post("/config/electricity/equipment-items/rename-category", authenticate, authorize(seniorUnitHeadOnlyRoles), renameEquipmentCategoryHandler);
 configRouter.delete("/config/electricity/equipment-items/:configKey", authenticate, authorize(seniorUnitHeadOnlyRoles), deleteEquipmentItemHandler);
+configRouter.get("/config/electricity/sub-distribution-items", authenticate, getSubDistributionItemsHandler);
+configRouter.post("/config/electricity/sub-distribution-items/toggle", authenticate, authorize(seniorUnitHeadOnlyRoles), toggleSubDistributionItemHandler);
+configRouter.post("/config/electricity/sub-distribution-items/batch-toggle", authenticate, authorize(seniorUnitHeadOnlyRoles), batchToggleSubDistributionItemsHandler);
 configRouter.get("/config/electricity/discover-endpoint-pms", authenticate, discoverEndpointPmsHandler);
 configRouter.post("/config/electricity/verify-and-register-pm", authenticate, authorize(seniorUnitHeadOnlyRoles), verifyAndRegisterNewPmHandler);

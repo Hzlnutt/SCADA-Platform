@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
+import {
+  createPltsExternalTooltipHandler,
+  destroyPltsExternalTooltip
+} from "../../components/electricity/pltsWeatherChart";
 import { getSocket } from "../../services/socket.service";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -93,7 +97,7 @@ function DistNodeIcon({ id }: { id: string }) {
     );
   }
   return (
-    <svg className="w-4 h-4 text-[#1f6fb5] dark:text-sky-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+    <svg className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
       <rect x="4" y="5" width="16" height="14" rx="2" />
       <path d="M9 5v14M15 5v14" />
     </svg>
@@ -103,6 +107,10 @@ function DistNodeIcon({ id }: { id: string }) {
 export default function WaterDistribution() {
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+  const externalTooltipHandler = useMemo(() => createPltsExternalTooltipHandler(isDarkRef), []);
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
   const { language } = useTranslation();
   const isEn = language === "en";
 
@@ -183,13 +191,18 @@ export default function WaterDistribution() {
       : null;
   const yearlyTotalM3 = hasYearRawDb ? rawOverview!.periods.thisYear.dw3M3 : null;
 
-  const tank3LevelPct =
+  // LevelTank_RW belongs to Factory 2 raw water storage (Tank-1 & Tank-2, 2 × 50.000 L = 100.000 L)
+  const factory2TankLevelPct =
     rawApiOnline && rawLive?.levelTankRwPct !== null && rawLive?.levelTankRwPct !== undefined
       ? rawLive.levelTankRwPct
       : null;
-  const tank3VolumeL =
-    rawApiOnline && rawLive?.tank3VolumeL !== null && rawLive?.tank3VolumeL !== undefined
-      ? rawLive.tank3VolumeL
+  const tank1VolumeL =
+    factory2TankLevelPct !== null
+      ? (rawLive?.tank1VolumeL ?? Math.round((factory2TankLevelPct / 100) * WATER_TANKS_STATIC.tank1.capacityL))
+      : null;
+  const tank2VolumeL =
+    factory2TankLevelPct !== null
+      ? (rawLive?.tank2VolumeL ?? Math.round((factory2TankLevelPct / 100) * WATER_TANKS_STATIC.tank2.capacityL))
       : null;
   const dw3FlowLpm =
     rawApiOnline && rawLive?.dw3FlowLpm !== null && rawLive?.dw3FlowLpm !== undefined
@@ -231,35 +244,47 @@ export default function WaterDistribution() {
       datasets: [
         {
           label: isEn ? "Total DW-3 (m³)" : "Total DW-3 (m³)",
-          data: days.map((d) => d.dw3M3),
-          borderColor: "#1f6fb5",
-          backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(31, 111, 181, 0.14)",
-          borderWidth: 2.3,
-          pointRadius: 2.4,
-          pointHoverRadius: 4.5,
-          tension: 0.28,
+          data: days.map((d) => (d.hasData ? d.dw3M3 : null)),
+          borderColor: "#0284c7",
+          backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(2, 132, 199, 0.12)",
+          borderWidth: 2.4,
+          pointRadius: 2.8,
+          pointHoverRadius: 5,
+          pointBackgroundColor: "#0284c7",
+          pointBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointBorderWidth: 1.5,
+          tension: 0.3,
+          spanGaps: false,
           fill: true
         },
         {
           label: "Factory 1 (m³)",
-          data: days.map((d) => d.factory1M3),
+          data: days.map((d) => (d.hasData ? d.factory1M3 : null)),
           borderColor: "#10b981",
           backgroundColor: "#10b981",
-          borderWidth: 1.9,
-          pointRadius: 2.1,
-          pointHoverRadius: 4.5,
-          tension: 0.28,
+          borderWidth: 2,
+          pointRadius: 2.4,
+          pointHoverRadius: 5,
+          pointBackgroundColor: "#10b981",
+          pointBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointBorderWidth: 1.4,
+          tension: 0.3,
+          spanGaps: false,
           fill: false
         },
         {
           label: "Factory 2 (m³)",
-          data: days.map((d) => d.factory2M3),
+          data: days.map((d) => (d.hasData ? d.factory2M3 : null)),
           borderColor: "#06b6d4",
           backgroundColor: "#06b6d4",
-          borderWidth: 1.9,
-          pointRadius: 2.1,
-          pointHoverRadius: 4.5,
-          tension: 0.28,
+          borderWidth: 2,
+          pointRadius: 2.4,
+          pointHoverRadius: 5,
+          pointBackgroundColor: "#06b6d4",
+          pointBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointBorderWidth: 1.4,
+          tension: 0.3,
+          spanGaps: false,
           fill: false
         }
       ]
@@ -270,69 +295,73 @@ export default function WaterDistribution() {
     () => ({
       responsive: true,
       maintainAspectRatio: false,
+      layout: { padding: { top: 8 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: {
           position: "top",
           labels: {
-            boxWidth: 8,
-            boxHeight: 8,
+            boxWidth: 9,
+            boxHeight: 9,
             usePointStyle: true,
             pointStyle: "circle",
-            padding: 8,
+            padding: 10,
             color: isDark ? "#cbd5e1" : "#334155",
-            font: { size: 9.5, weight: "bold" }
+            font: { size: 11, weight: "bold" }
           }
         },
         tooltip: {
-          backgroundColor: isDark ? "#0f172a" : "#ffffff",
-          titleColor: isDark ? "#f8fafc" : "#002b5c",
-          bodyColor: isDark ? "#e2e8f0" : "#334155",
-          borderColor: isDark ? "#334155" : "#acd3ff",
-          borderWidth: 1,
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
           callbacks: {
             title: (items) => {
               const idx = items[0]?.dataIndex;
               const dayObj = idx !== undefined ? rawOverview?.monthlyDaily?.days[idx] : undefined;
-              return dayObj ? `${isEn ? "Date" : "Tanggal"}: ${dayObj.date}` : "";
+              if (!dayObj) return "";
+              const isProg = dayObj.date === todayIso;
+              return `${isEn ? "Date" : "Tanggal"}: ${dayObj.date}${isProg ? (isEn ? " · Progressive" : " · Berjalan") : ""}`;
             },
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`
+            label: (ctx) => {
+              if (ctx.raw === null || ctx.raw === undefined) return "";
+              return `${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`;
+            }
           }
         }
       },
       scales: {
         x: {
-          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(172, 211, 255, 0.35)" },
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
           ticks: {
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 9, weight: "bold" },
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10, weight: "bold" },
             autoSkip: false,
             maxRotation: 0
           },
           title: {
             display: true,
             text: isEn ? `Day of Month (${selectedMonth})` : `Tanggal (${selectedMonth})`,
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 10, weight: "bold" }
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10.5, weight: "bold" }
           }
         },
         y: {
           beginAtZero: true,
           ticks: {
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 10, weight: "bold" }
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10.5, weight: "bold" }
           },
-          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(172, 211, 255, 0.35)" },
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
           title: {
             display: true,
             text: isEn ? "Consumption (m³/day)" : "Konsumsi (m³/hari)",
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 10, weight: "bold" }
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10.5, weight: "bold" }
           }
         }
       }
     }),
-    [isDark, isEn, selectedMonth, rawOverview]
+    [isDark, isEn, selectedMonth, rawOverview, todayIso, externalTooltipHandler]
   );
 
   // ── Chart 2A: Real Monthly YTD Bar Chart (PostgreSQL raw_water ONLY) ──
@@ -344,15 +373,15 @@ export default function WaterDistribution() {
       datasets: [
         {
           label: "Factory 2 (m³)",
-          data: rawOverview.ytdMonthly.months.map((b) => b.factory2M3),
+          data: rawOverview.ytdMonthly.months.map((b) => (b.hasData ? b.factory2M3 : null)),
           backgroundColor: "#0ea5e9",
-          borderRadius: 4
+          borderRadius: 5
         },
         {
           label: "Factory 1 (m³)",
-          data: rawOverview.ytdMonthly.months.map((b) => b.factory1M3),
+          data: rawOverview.ytdMonthly.months.map((b) => (b.hasData ? b.factory1M3 : null)),
           backgroundColor: "#10b981",
-          borderRadius: 4
+          borderRadius: 5
         }
       ]
     };
@@ -362,6 +391,7 @@ export default function WaterDistribution() {
     () => ({
       responsive: true,
       maintainAspectRatio: false,
+      layout: { padding: { top: 8 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: {
@@ -369,22 +399,27 @@ export default function WaterDistribution() {
           labels: {
             boxWidth: 10,
             boxHeight: 10,
+            usePointStyle: true,
+            pointStyle: "circle",
             color: isDark ? "#cbd5e1" : "#334155",
-            font: { size: 10.5, weight: "bold" }
+            font: { size: 11, weight: "bold" }
           }
         },
         tooltip: {
-          backgroundColor: isDark ? "#0f172a" : "#ffffff",
-          titleColor: isDark ? "#f8fafc" : "#002b5c",
-          bodyColor: isDark ? "#e2e8f0" : "#334155",
-          borderColor: isDark ? "#334155" : "#acd3ff",
-          borderWidth: 1,
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
           callbacks: {
             title: (items) => `${items[0]?.label || ""} ${selectedYear}`,
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`,
-            footer: (items) => {
-              const total = items.reduce((acc, it) => acc + Number(it.parsed.y ?? 0), 0);
-              return `Total: ${formatIdNum(total, 2)} m³`;
+            label: (ctx) => {
+              if (ctx.raw === null || ctx.raw === undefined) return "";
+              return `${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`;
+            },
+            afterBody: (items) => {
+              const valid = items.filter((it) => it.raw !== null && it.raw !== undefined);
+              if (valid.length === 0) return [];
+              const total = valid.reduce((acc, it) => acc + Number(it.parsed.y ?? 0), 0);
+              return ["────", `Total: ${formatIdNum(total, 2)} m³`];
             }
           }
         }
@@ -393,23 +428,23 @@ export default function WaterDistribution() {
         x: {
           stacked: true,
           grid: { display: false },
-          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 10, weight: "bold" } }
+          ticks: { color: isDark ? "#94a3b8" : "#64748b", font: { size: 10.5, weight: "bold" } }
         },
         y: {
           stacked: true,
           beginAtZero: true,
-          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(172, 211, 255, 0.35)" },
-          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 10, weight: "bold" } },
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
+          ticks: { color: isDark ? "#94a3b8" : "#64748b", font: { size: 10.5, weight: "bold" } },
           title: {
             display: true,
             text: isEn ? "Monthly Total (m³)" : "Total Bulanan (m³)",
-            color: isDark ? "#94a3b8" : "#47729f",
-            font: { size: 10, weight: "bold" }
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10.5, weight: "bold" }
           }
         }
       }
     }),
-    [isDark, isEn, selectedYear]
+    [isDark, isEn, selectedYear, externalTooltipHandler]
   );
 
   const selectedMonthTotalM3 = hasMonthlyDailyDb ? rawOverview!.monthlyDaily.totalMonthM3 : null;
@@ -424,70 +459,76 @@ export default function WaterDistribution() {
     return [String(cur), String(cur - 1), String(cur - 2)];
   }, []);
 
-  // ── Water Distribution Flow Diagram (LIVE DW-3 / Tank-3 / Flowmeter; NO DUMMY VALUES!) ──
+  // ── Water Distribution Flow Diagram (LIVE DW-3 / Factory-2 Tank-1&2 / Flowmeter; NO DUMMY VALUES!) ──
   const renderFlowDiagramGrid = (scalePct = 100) => {
     const scale = scalePct / 100;
-    const list1YCenters = [23, 77, 131, 185, 239, 293, 347, 401, 455];
-    const list2YCenters = [23, 77, 131, 185, 239, 293, 347];
+    const list1YCenters = [28, 92, 156, 220, 284, 348, 412, 476, 540];
+    const list2YCenters = [28, 92, 156, 220, 284, 348, 412];
 
     return (
       <div className="overflow-x-auto scrollbar-thin">
-        <div className="min-w-[1280px] flex justify-center rounded-xl border border-[#acd3ff]/60 dark:border-slate-800 bg-[#fbfdff] dark:bg-slate-900/50 p-4 sm:p-5">
+        <div className="min-w-[1380px] flex justify-center rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5">
           <div
             className="mx-auto w-fit transition-transform duration-150 origin-top"
             style={
               scale !== 1
-                ? { transform: `scale(${scale})`, marginBottom: `${Math.max(0, (scale - 1) * 480)}px` }
+                ? { transform: `scale(${scale})`, marginBottom: `${Math.max(0, (scale - 1) * 570)}px` }
                 : undefined
             }
           >
-            <div className="grid grid-cols-[188px_44px_298px_64px_138px_36px_136px_40px_278px] items-center">
-              {/* COL 1: Tank-1 (No API), Tank-2 (No API) & DW-3 Pump (LIVE) */}
+            <div className="grid grid-cols-[204px_46px_328px_72px_162px_38px_156px_44px_308px] items-center">
+              {/* COL 1: Tank-1 & Tank-2 (Factory 2 — LIVE LevelTank_RW) & DW-3 Pump (LIVE) */}
               <div className="flex flex-col justify-between gap-3.5">
-                {/* Tank-1 (No Level Sensor API) */}
-                <div className="rounded-xl border border-slate-300/80 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60 p-3 shadow-xs text-center">
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
-                    <span className="w-3 h-3 rounded-sm bg-sky-500/80 inline-block" />
+                {/* Tank-1 (Factory 2 — LIVE LevelTank_RW) */}
+                <div className="rounded-2xl border border-emerald-300/90 dark:border-emerald-700/60 bg-gradient-to-b from-emerald-50/90 to-sky-50/70 dark:from-emerald-950/40 dark:to-sky-950/30 p-3.5 shadow-xs text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-extrabold text-slate-900 dark:text-emerald-200">
+                    <span className="w-3 h-3 rounded-sm bg-sky-500 inline-block" />
                     <span>{WATER_TANKS_STATIC.tank1.name}</span>
                   </div>
-                  <div className="mt-1 text-xl font-extrabold font-mono text-slate-400">—</div>
-                  <div className="text-[11px] font-mono font-bold text-[#47729f] dark:text-slate-300">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Factory 2</div>
+                  <div className="mt-1 text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                    {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "—"}
+                  </div>
+                  <div className="text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
                     {formatIdInt(WATER_TANKS_STATIC.tank1.capacityL)} L
                   </div>
-                  <div className="mt-0.5 text-[9.5px] font-extrabold text-rose-600 dark:text-rose-400">
-                    {isEn ? "Level API Disconnected" : "API Level Tidak Tersambung"}
+                  <div className="mt-0.5 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+                    {tank1VolumeL !== null ? `(${formatIdInt(tank1VolumeL)} L)` : "(No API)"}
                   </div>
                 </div>
 
-                {/* Tank-2 (No Level Sensor API) */}
-                <div className="rounded-xl border border-slate-300/80 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60 p-3 shadow-xs text-center">
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
-                    <span className="w-3 h-3 rounded-sm bg-sky-500/80 inline-block" />
+                {/* Tank-2 (Factory 2 — LIVE LevelTank_RW) */}
+                <div className="rounded-2xl border border-emerald-300/90 dark:border-emerald-700/60 bg-gradient-to-b from-emerald-50/90 to-sky-50/70 dark:from-emerald-950/40 dark:to-sky-950/30 p-3.5 shadow-xs text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-extrabold text-slate-900 dark:text-emerald-200">
+                    <span className="w-3 h-3 rounded-sm bg-sky-500 inline-block" />
                     <span>{WATER_TANKS_STATIC.tank2.name}</span>
                   </div>
-                  <div className="mt-1 text-xl font-extrabold font-mono text-slate-400">—</div>
-                  <div className="text-[11px] font-mono font-bold text-[#47729f] dark:text-slate-300">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Factory 2</div>
+                  <div className="mt-1 text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                    {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "—"}
+                  </div>
+                  <div className="text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
                     {formatIdInt(WATER_TANKS_STATIC.tank2.capacityL)} L
                   </div>
-                  <div className="mt-0.5 text-[9.5px] font-extrabold text-rose-600 dark:text-rose-400">
-                    {isEn ? "Level API Disconnected" : "API Level Tidak Tersambung"}
+                  <div className="mt-0.5 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+                    {tank2VolumeL !== null ? `(${formatIdInt(tank2VolumeL)} L)` : "(No API)"}
                   </div>
                 </div>
 
                 {/* Upward Feed Connector from DW-3 */}
                 <div className="flex items-center justify-center -my-1.5 text-sky-500">
                   <svg className="w-5 h-6" viewBox="0 0 20 24" fill="none">
-                    <path d="M10 22V6" stroke="currentColor" strokeWidth="2.2" strokeDasharray="3 2" />
+                    <path d="M10 22V6" stroke="currentColor" strokeWidth="2.4" strokeDasharray="3 2" />
                     <path d="M5.5 8.5L10 2l4.5 6.5h-9z" fill="currentColor" />
                   </svg>
                 </div>
 
                 {/* Single DW Pump DW-3 Card (LIVE) */}
-                <div className="rounded-xl border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 text-center shadow-2xs">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-center shadow-xs">
                   <div className="flex items-center justify-between gap-1.5 mb-1">
-                    <span className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">DW Pump</span>
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">DW Pump</span>
                     <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold ${
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-extrabold ${
                         dw3PumpStatus === "RUN"
                           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                           : dw3PumpStatus === "STOP"
@@ -507,13 +548,13 @@ export default function WaterDistribution() {
                       {dw3PumpStatus === "OFFLINE" ? "NO API" : dw3PumpStatus}
                     </span>
                   </div>
-                  <div className="text-sm font-extrabold text-[#002b5c] dark:text-white">DW-3</div>
-                  <div className="mt-1 text-[10.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
+                  <div className="text-base font-extrabold text-slate-900 dark:text-white">DW-3</div>
+                  <div className="mt-1 text-xs font-mono font-bold text-sky-600 dark:text-sky-400">
                     {dw3FlowLpm !== null ? `${formatIdNum(dw3FlowLpm, 1)} L/min` : "— L/min"}
                   </div>
-                  <div className="text-[10.5px] font-mono font-extrabold text-[#002b5c] dark:text-slate-200">
+                  <div className="text-xs font-mono font-extrabold text-slate-900 dark:text-slate-200">
                     {dw3TodayM3 !== null ? `${formatIdNum(dw3TodayM3, 2)} m³` : "—"}{" "}
-                    <span className="font-sans text-[9px] font-semibold text-slate-400">
+                    <span className="font-sans text-[10.5px] font-semibold text-slate-400">
                       ({isEn ? "Today" : "Hari Ini"})
                     </span>
                   </div>
@@ -521,14 +562,14 @@ export default function WaterDistribution() {
               </div>
 
               {/* COL 2: SVG CONNECTOR 1 */}
-              <div className="h-[478px] flex items-center justify-center">
-                <svg width="44" height="478" viewBox="0 0 44 478" fill="none" className="text-sky-500">
-                  <path d="M0 80H15V228H0" stroke="currentColor" strokeWidth="2.6" fill="none" />
-                  <path d="M15 23V455" stroke="currentColor" strokeWidth="2.6" />
+              <div className="h-[568px] flex items-center justify-center">
+                <svg width="46" height="568" viewBox="0 0 46 568" fill="none" className="text-sky-500">
+                  <path d="M0 92H16V268H0" stroke="currentColor" strokeWidth="2.6" fill="none" />
+                  <path d="M16 28V540" stroke="currentColor" strokeWidth="2.6" />
                   {list1YCenters.map((y) => (
                     <g key={y}>
-                      <path d={`M15 ${y}H37`} stroke="currentColor" strokeWidth="2.1" />
-                      <path d={`M34 ${y - 4}L42 ${y}L34 ${y + 4}Z`} fill="currentColor" />
+                      <path d={`M16 ${y}H39`} stroke="currentColor" strokeWidth="2.2" />
+                      <path d={`M36 ${y - 4.5}L45 ${y}L36 ${y + 4.5}Z`} fill="currentColor" />
                     </g>
                   ))}
                 </svg>
@@ -541,15 +582,15 @@ export default function WaterDistribution() {
                     return (
                       <div
                         key={slot.id}
-                        className="h-[46px] rounded-xl border-2 border-amber-400/90 dark:border-amber-500/75 bg-amber-50/75 dark:bg-amber-950/30 px-3 shadow-2xs flex items-center justify-between gap-2"
+                        className="h-[56px] rounded-xl border-2 border-amber-400/90 dark:border-amber-500/75 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 shadow-2xs flex items-center justify-between gap-2"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <DistNodeIcon id="factory-1" />
-                          <span className="text-xs font-extrabold text-[#002b5c] dark:text-amber-200 tracking-wide truncate">
+                          <span className="text-sm font-extrabold text-slate-900 dark:text-amber-200 tracking-wide truncate">
                             {slot.label}
                           </span>
                         </div>
-                        <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
                           Pipeline →
                         </span>
                       </div>
@@ -563,7 +604,7 @@ export default function WaterDistribution() {
                   const isDanger = def.accent === "danger";
                   const cardCls = isDanger
                     ? "border-rose-300/80 dark:border-rose-700/60 bg-white dark:bg-slate-900"
-                    : "border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900";
+                    : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900";
                   const pillCls = hasUsage
                     ? isDanger
                       ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"
@@ -573,32 +614,32 @@ export default function WaterDistribution() {
                   return (
                     <div
                       key={def.lineKey}
-                      className={`h-[46px] rounded-xl border ${cardCls} overflow-hidden shadow-2xs flex items-stretch justify-between`}
+                      className={`h-[56px] rounded-xl border ${cardCls} overflow-hidden shadow-2xs flex items-stretch justify-between`}
                     >
-                      <div className="px-2.5 py-1 flex items-center gap-2 min-w-0 flex-1">
+                      <div className="px-3 py-1.5 flex items-center gap-2.5 min-w-0 flex-1">
                         <DistNodeIcon id={def.lineKey} />
                         <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight truncate">
+                          <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
                             {def.shortLabel}
                           </div>
                           {hasFlow ? (
-                            <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+                            <div className="text-[11px] font-mono font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
                               {realRow.flowLpm !== null ? `${formatIdNum(realRow.flowLpm, 1)} L/min` : "—"} |{" "}
                               {realRow.flowM3h !== null ? `${formatIdNum(realRow.flowM3h, 2)} m³/h` : "—"}
                             </div>
                           ) : (
-                            <div className="text-[9px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
+                            <div className="text-[11px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
                               {isEn ? "No Flowmeter API" : "API Flowmeter Belum Ada"}
                             </div>
                           )}
                         </div>
                       </div>
 
-                      <div className={`px-2.5 py-1 text-right flex flex-col justify-center shrink-0 min-w-[92px] ${pillCls}`}>
-                        <div className="text-[8.5px] font-bold opacity-85 leading-none">
+                      <div className={`px-3 py-1.5 text-right flex flex-col justify-center shrink-0 min-w-[100px] ${pillCls}`}>
+                        <div className="text-[10px] font-bold opacity-85 leading-none">
                           {isEn ? "Today Usage" : "Hari Ini"}
                         </div>
-                        <div className="mt-0.5 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
+                        <div className="mt-1 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
                           {hasUsage ? `${formatIdNum(realRow.consumptionM3!, 1)} m³` : "—"}
                         </div>
                       </div>
@@ -608,80 +649,79 @@ export default function WaterDistribution() {
               </div>
 
               {/* COL 4: SVG CONNECTOR 2 */}
-              <div className="h-[478px] relative flex items-center justify-center">
-                <svg width="64" height="478" viewBox="0 0 64 478" fill="none" className="text-amber-500">
+              <div className="h-[568px] relative flex items-center justify-center">
+                <svg width="72" height="568" viewBox="0 0 72 568" fill="none" className="text-amber-500">
                   <path
-                    d="M0 347H30V239H55"
+                    d="M0 412H34V284H62"
                     stroke="currentColor"
                     strokeWidth="2.8"
                     strokeDasharray="6 4"
                     fill="none"
                   />
-                  <path d="M51 234L62 239L51 244Z" fill="currentColor" />
+                  <path d="M58 278.5L70 284L58 289.5Z" fill="currentColor" />
                 </svg>
-                <span className="absolute top-[208px] left-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[8.5px] font-extrabold tracking-wider">
+                <span className="absolute top-[250px] left-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold tracking-wider">
                   PIPELINE
                 </span>
               </div>
 
-              {/* COL 5: Factory-1 Tank (LIVE LevelTank_RW) */}
+              {/* COL 5: Factory-1 Tank (Tank-3 — No Level Sensor API) */}
               <div className="flex flex-col items-center justify-center">
-                <div className="w-full rounded-xl border border-emerald-300/90 dark:border-emerald-700/60 bg-gradient-to-b from-emerald-50/90 to-cyan-50/90 dark:from-emerald-950/40 dark:to-cyan-950/35 p-3 shadow-sm text-center">
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#002b5c] dark:text-emerald-200">
-                    <span className="w-3 h-3 rounded-sm bg-sky-500/80 inline-block" />
+                <div className="w-full rounded-2xl border border-slate-300/80 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 shadow-sm text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-extrabold text-slate-900 dark:text-slate-100">
+                    <span className="w-3 h-3 rounded-sm bg-emerald-500/80 inline-block" />
                     <span>Factory-1 Tank</span>
                   </div>
-                  <div className="mt-1.5 text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                    {tank3LevelPct !== null ? `${formatIdNum(tank3LevelPct, 1)}%` : "—"}
-                  </div>
-                  <div className="mt-1 text-[11px] font-mono font-bold text-[#47729f] dark:text-slate-300">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Tank-3</div>
+                  <div className="mt-1.5 text-2xl font-extrabold font-mono text-slate-400">—</div>
+                  <div className="mt-1 text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
                     {formatIdInt(WATER_TANKS_STATIC.tank3.capacityL)} L
                   </div>
-                  <div className="text-[10px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-                    {tank3VolumeL !== null ? `(${formatIdInt(tank3VolumeL)} L)` : "(No API)"}
+                  <div className="mt-1 text-[11px] font-extrabold text-rose-600 dark:text-rose-400 leading-tight">
+                    {isEn ? "Level API Disconnected" : "API Level Belum Ada"}
                   </div>
                 </div>
               </div>
 
               {/* COL 6: SVG CONNECTOR 3a */}
               <div className="flex items-center justify-center text-sky-500">
-                <svg width="36" height="24" viewBox="0 0 36 24" fill="none">
-                  <path d="M0 12H27" stroke="currentColor" strokeWidth="2.6" />
-                  <path d="M24 7L34 12L24 17Z" fill="currentColor" />
+                <svg width="38" height="24" viewBox="0 0 38 24" fill="none">
+                  <path d="M0 12H29" stroke="currentColor" strokeWidth="2.8" />
+                  <path d="M26 7L36 12L26 17Z" fill="currentColor" />
                 </svg>
               </div>
 
               {/* COL 7: FLOWMETER CARD (LIVE RWU3_Flow_Rate) */}
               <div className="flex flex-col items-center justify-center">
-                <div className="w-full rounded-xl border-2 border-[#1f6fb5]/65 dark:border-sky-500/60 bg-gradient-to-b from-[#eef6ff] to-white dark:from-sky-950/50 dark:to-slate-900 p-3 shadow-sm text-center">
-                  <div className="mx-auto w-9 h-9 rounded-full bg-[#1f6fb5]/15 dark:bg-sky-500/20 border border-[#1f6fb5]/40 text-[#1f6fb5] dark:text-sky-300 flex items-center justify-center">
+                <div className="w-full rounded-2xl border-2 border-sky-500/55 dark:border-sky-500/60 bg-white dark:bg-slate-900 p-3.5 shadow-sm text-center">
+                  <div className="mx-auto w-10 h-10 rounded-full bg-sky-500/12 dark:bg-sky-500/20 border border-sky-500/35 text-sky-600 dark:text-sky-300 flex items-center justify-center">
                     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                       <circle cx="12" cy="12" r="8" />
                       <path strokeLinecap="round" d="M12 12l3.5-3.5M8.5 16h7" />
                     </svg>
                   </div>
-                  <div className="mt-1.5 text-xs font-extrabold text-[#002b5c] dark:text-white tracking-wide">
+                  <div className="mt-1.5 text-sm font-extrabold text-slate-900 dark:text-white tracking-wide">
                     Flowmeter
                   </div>
-                  <div className="text-[9.5px] font-bold text-[#47729f] dark:text-slate-400">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                     Factory-1 Main
                   </div>
-                  <div className="mt-1.5 pt-1.5 border-t border-[#acd3ff]/60 dark:border-slate-800 space-y-0.5">
+                  <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-0.5">
                     {f1FlowLpm !== null && f1FlowM3h !== null ? (
                       <>
-                        <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+                        <div className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
                           {formatIdNum(f1FlowLpm, 1)} L/min
                         </div>
-                        <div className="text-[9.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+                        <div className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
                           ({formatIdNum(f1FlowM3h, 2)} m³/h)
                         </div>
                       </>
                     ) : (
-                      <div className="text-[9.5px] font-bold text-rose-600 dark:text-rose-400">
+                      <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
                         — (No API)
                       </div>
                     )}
-                    <div className="font-mono text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                    <div className="font-mono text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
                       {factory1TodayM3 !== null ? `${formatIdNum(factory1TodayM3, 2)} m³` : "—"}
                     </div>
                   </div>
@@ -689,14 +729,14 @@ export default function WaterDistribution() {
               </div>
 
               {/* COL 8: SVG CONNECTOR 3b */}
-              <div className="h-[370px] flex items-center justify-center">
-                <svg width="40" height="370" viewBox="0 0 40 370" fill="none" className="text-sky-500">
-                  <path d="M0 185H14" stroke="currentColor" strokeWidth="2.4" strokeDasharray="4 3" />
-                  <path d="M14 23V347" stroke="currentColor" strokeWidth="2.2" strokeDasharray="4 3" />
+              <div className="h-[440px] flex items-center justify-center">
+                <svg width="44" height="440" viewBox="0 0 44 440" fill="none" className="text-sky-500">
+                  <path d="M0 220H15" stroke="currentColor" strokeWidth="2.6" strokeDasharray="4 3" />
+                  <path d="M15 28V412" stroke="currentColor" strokeWidth="2.4" strokeDasharray="4 3" />
                   {list2YCenters.map((y) => (
                     <g key={y}>
-                      <path d={`M14 ${y}H32`} stroke="currentColor" strokeWidth="2" strokeDasharray="4 3" />
-                      <path d={`M30 ${y - 4}L38 ${y}L30 ${y + 4}Z`} fill="currentColor" />
+                      <path d={`M15 ${y}H35`} stroke="currentColor" strokeWidth="2.2" strokeDasharray="4 3" />
+                      <path d={`M32 ${y - 4.5}L42 ${y}L32 ${y + 4.5}Z`} fill="currentColor" />
                     </g>
                   ))}
                 </svg>
@@ -716,7 +756,7 @@ export default function WaterDistribution() {
                     ? "border-rose-300/80 dark:border-rose-700/60"
                     : isAmber
                       ? "border-amber-300/85 dark:border-amber-600/70"
-                      : "border-[#acd3ff] dark:border-slate-700";
+                      : "border-slate-200 dark:border-slate-700";
 
                   const pillCls = hasUsage
                     ? isDanger
@@ -729,32 +769,32 @@ export default function WaterDistribution() {
                   return (
                     <div
                       key={def.lineKey}
-                      className={`h-[46px] rounded-xl border ${borderCls} bg-white dark:bg-slate-900 overflow-hidden shadow-2xs flex items-stretch justify-between`}
+                      className={`h-[56px] rounded-xl border ${borderCls} bg-white dark:bg-slate-900 overflow-hidden shadow-2xs flex items-stretch justify-between`}
                     >
-                      <div className="px-2.5 py-1 flex items-center gap-2 min-w-0 flex-1">
+                      <div className="px-3 py-1.5 flex items-center gap-2.5 min-w-0 flex-1">
                         <DistNodeIcon id={def.lineKey} />
                         <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight truncate">
+                          <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
                             {def.shortLabel}
                           </div>
                           {hasFlow ? (
-                            <div className="text-[9.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+                            <div className="text-[11px] font-mono font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
                               {realRow.flowLpm !== null ? `${formatIdNum(realRow.flowLpm, 1)} L/min` : "—"} |{" "}
                               {realRow.flowM3h !== null ? `${formatIdNum(realRow.flowM3h, 2)} m³/h` : "—"}
                             </div>
                           ) : (
-                            <div className="text-[9px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
+                            <div className="text-[11px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
                               {isEn ? "No Flowmeter API" : "API Flowmeter Belum Ada"}
                             </div>
                           )}
                         </div>
                       </div>
 
-                      <div className={`px-2.5 py-1 text-right flex flex-col justify-center shrink-0 min-w-[88px] ${pillCls}`}>
-                        <div className="text-[8.5px] font-bold opacity-85 leading-none">
+                      <div className={`px-3 py-1.5 text-right flex flex-col justify-center shrink-0 min-w-[96px] ${pillCls}`}>
+                        <div className="text-[10px] font-bold opacity-85 leading-none">
                           {isEn ? "Today Usage" : "Hari Ini"}
                         </div>
-                        <div className="mt-0.5 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
+                        <div className="mt-1 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
                           {hasUsage ? `${formatIdNum(realRow.consumptionM3!, 1)} m³` : "—"}
                         </div>
                       </div>
@@ -777,10 +817,10 @@ export default function WaterDistribution() {
       <WaterSubNav active="distribution" />
 
       {/* ═══════════ HEADER BANNER ═══════════ */}
-      <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 shadow-sm">
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-xl bg-sky-500/12 border border-sky-400/40 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
+            <span className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                 <circle cx="5" cy="12" r="2.2" />
                 <circle cx="19" cy="6" r="2.2" />
@@ -789,10 +829,10 @@ export default function WaterDistribution() {
               </svg>
             </span>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 tracking-tight truncate">
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 tracking-tight truncate">
                 {isEn ? "SCADA WATER DISTRIBUTION" : "SCADA DISTRIBUSI AIR"}
               </h1>
-              <p className="text-[11px] sm:text-xs font-medium text-[#47729f] dark:text-slate-400">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 {isEn
                   ? "Distribution Network, Daily Flow Trend, YTD Consumption & Manual Distribution Table"
                   : "Diagram Distribusi Air, Trend Harian Bulanan, Konsumsi YTD & Tabel Input Distribusi"}
@@ -838,15 +878,15 @@ export default function WaterDistribution() {
       {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REAL DATA ONLY) ═══════════ */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
         {/* KPI 1: Total Production */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Total Production" : "Total Produksi"}
             </span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
               </svg>
@@ -861,24 +901,24 @@ export default function WaterDistribution() {
                   <span className="text-slate-400">—</span>
                 )}
               </div>
-              <div className="mt-0.5 text-[10.5px] font-mono font-bold text-[#47729f] dark:text-slate-400 leading-tight">
+              <div className="mt-0.5 text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400 leading-tight">
                 {dw3TodayM3 !== null ? `${formatIdInt(dw3TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
+          <div className="mt-2 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
             {hasTodayRawDb ? "Deep Well 3 (DW-3)" : "Belum ada data"}
           </div>
         </div>
 
         {/* KPI 2: Factory 1 */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">Factory 1</span>
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">Factory 1</span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                 <ellipse cx="12" cy="6" rx="7" ry="2.5" />
                 <path d="M5 6v12c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6" />
@@ -886,7 +926,7 @@ export default function WaterDistribution() {
               </svg>
             </span>
             <div className="min-w-0">
-              <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
+              <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-slate-100 leading-tight">
                 {factory1TodayM3 !== null ? (
                   <>
                     {formatIdNum(factory1TodayM3, 2)} <span className="text-xs font-bold">m³</span>
@@ -895,24 +935,24 @@ export default function WaterDistribution() {
                   <span className="text-slate-400">—</span>
                 )}
               </div>
-              <div className="mt-0.5 text-[10.5px] font-mono font-bold text-emerald-600 dark:text-emerald-400 leading-tight">
+              <div className="mt-0.5 text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400 leading-tight">
                 {factory1TodayM3 !== null ? `${formatIdInt(factory1TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Tank-3 • Level {tank3LevelPct !== null ? `${formatIdNum(tank3LevelPct, 1)}%` : "— (No API)"}
+          <div className="mt-2 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+            Tank-3 (Level: No API)
           </div>
         </div>
 
         {/* KPI 3: Factory 2 */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">Factory 2</span>
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">Factory 2</span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-cyan-500/12 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                 <ellipse cx="12" cy="6" rx="7" ry="2.5" />
                 <path d="M5 6v12c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6" />
@@ -920,7 +960,7 @@ export default function WaterDistribution() {
               </svg>
             </span>
             <div className="min-w-0">
-              <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-slate-100 leading-tight">
+              <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-slate-100 leading-tight">
                 {factory2TodayM3 !== null ? (
                   <>
                     {formatIdNum(factory2TodayM3, 2)} <span className="text-xs font-bold">m³</span>
@@ -929,32 +969,32 @@ export default function WaterDistribution() {
                   <span className="text-slate-400">—</span>
                 )}
               </div>
-              <div className="mt-0.5 text-[10.5px] font-mono font-bold text-cyan-600 dark:text-cyan-400 leading-tight">
+              <div className="mt-0.5 text-[11px] font-mono font-bold text-cyan-600 dark:text-cyan-400 leading-tight">
                 {factory2TodayM3 !== null ? `${formatIdInt(factory2TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-mono font-semibold text-[#47729f] dark:text-slate-400">
-            Tank-1 & Tank-2 (Level: No API)
+          <div className="mt-2 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+            Tank-1 & Tank-2 • Level {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "— (No API)"}
           </div>
         </div>
 
         {/* KPI 4: Konsumsi Hari Ini */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Consumption Today" : "Konsumsi Hari Ini"}
             </span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-blue-500/12 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
               </svg>
             </span>
             <div className="min-w-0">
-              <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
+              <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
                 {dw3TodayM3 !== null ? (
                   <>
                     {formatIdNum(dw3TodayM3, 2)} <span className="text-xs font-bold">m³</span>
@@ -963,33 +1003,33 @@ export default function WaterDistribution() {
                   <span className="text-slate-400">—</span>
                 )}
               </div>
-              <div className="mt-0.5 text-[10.5px] font-mono font-bold text-[#1f6fb5] dark:text-sky-400 leading-tight">
+              <div className="mt-0.5 text-[11px] font-mono font-bold text-sky-600 dark:text-sky-400 leading-tight">
                 {dw3TodayM3 !== null ? `${formatIdInt(dw3TodayM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
+          <div className="mt-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             {isEn ? "Factory 1 + Factory 2 (Today)" : "Total Factory 1 + Factory 2"}
           </div>
         </div>
 
         {/* KPI 5: Konsumsi Tahun Ini (YTD — Real PostgreSQL) */}
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 truncate">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Yearly Consumption (YTD)" : "Konsumsi Tahun Ini"}
             </span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasYearRawDb ? "bg-emerald-500" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                 <rect x="3" y="4" width="18" height="17" rx="2" />
                 <path strokeLinecap="round" d="M8 2v4M16 2v4M3 10h18" />
               </svg>
             </span>
             <div className="min-w-0">
-              <div className="text-xl font-extrabold font-mono text-[#002b5c] dark:text-white leading-tight">
+              <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
                 {yearlyTotalM3 !== null ? (
                   <>
                     {formatIdNum(yearlyTotalM3, 2)} <span className="text-xs font-bold">m³</span>
@@ -998,12 +1038,12 @@ export default function WaterDistribution() {
                   <span className="text-slate-400">—</span>
                 )}
               </div>
-              <div className="mt-0.5 text-[10.5px] font-mono font-bold text-indigo-600 dark:text-indigo-400 leading-tight">
+              <div className="mt-0.5 text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400 leading-tight">
                 {yearlyTotalM3 !== null ? `${formatIdInt(yearlyTotalM3 * 1000)} L` : "—"}
               </div>
             </div>
           </div>
-          <div className="mt-2 text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
+          <div className="mt-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             {hasYearRawDb
               ? isEn
                 ? `Cumulative YTD ${selectedYear} (DB)`
@@ -1016,15 +1056,15 @@ export default function WaterDistribution() {
       </section>
 
       {/* ═══════════ ROW 2: FULL WATER DISTRIBUTION FLOW DIAGRAM ═══════════ */}
-      <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="w-6 h-6 rounded-lg bg-[#1f6fb5]/15 text-[#1f6fb5] dark:text-sky-400 flex items-center justify-center shrink-0">
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+            <span className="w-7 h-7 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
               </svg>
             </span>
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#002b5c] dark:text-slate-100 truncate">
+            <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Water Distribution Flow Diagram" : "Flow Diagram Distribusi Air"}
             </h2>
           </div>
@@ -1045,10 +1085,10 @@ export default function WaterDistribution() {
       {/* ═══════════ ROW 3: DISTRIBUTION CONSUMPTION TODAY (MANUAL INPUT) + DAILY MONTHLY TREND ═══════════ */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* LEFT (5 cols): Distribution Consumption (Today) — Manual User Input from /air/laporan */}
-        <div className="xl:col-span-5 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+        <div className="xl:col-span-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100 truncate">
+              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100 truncate">
                 {isEn ? "Distribution Consumption (Today)" : "Konsumsi Distribusi (Hari Ini)"}
               </h3>
             </div>
@@ -1062,11 +1102,11 @@ export default function WaterDistribution() {
             </div>
           </div>
 
-          <div className="p-3 flex-1 flex flex-col">
+          <div className="p-3.5 flex-1 flex flex-col">
             <div className="overflow-x-auto scrollbar-thin flex-1">
               <table className="w-full min-w-[440px] text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800 text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     <th className="py-2 px-1.5 text-center w-8">No</th>
                     <th className="py-2 px-2 text-left">{isEn ? "Distribution Line" : "Jalur Distribusi"}</th>
                     <th className="py-2 px-1.5 text-right">Flow (L/min)</th>
@@ -1076,41 +1116,41 @@ export default function WaterDistribution() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  <tr className="bg-[#eef6ff]/90 dark:bg-slate-900/80">
-                    <td colSpan={6} className="py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-[#1f6fb5] dark:text-sky-400">
+                  <tr className="bg-slate-100/80 dark:bg-slate-800/70">
+                    <td colSpan={6} className="py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
                       Factory 2 — {isEn ? "Main Manifold (8 Lines incl. RW-1.3)" : "Jalur Utama (8 Jalur incl. RW-1.3)"}
                     </td>
                   </tr>
                   {factory2TableEntries.map((def) => {
                     const row = todayEntryMap.get(def.lineKey);
                     return (
-                      <tr key={def.lineKey} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
-                        <td className="py-1.5 px-1.5 text-center font-mono text-[#47729f] dark:text-slate-400">
+                      <tr key={def.lineKey} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                        <td className="py-1.5 px-1.5 text-center font-mono text-slate-500 dark:text-slate-400">
                           {def.no}
                         </td>
-                        <td className="py-1.5 px-2 font-bold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                        <td className="py-1.5 px-2 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: def.color }} />
                             <span>{def.label}</span>
                           </span>
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
                           {row && row.flowLpm !== null ? formatIdNum(row.flowLpm, 1) : "-"}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
                           {row && row.flowM3h !== null ? formatIdNum(row.flowM3h, 2) : "-"}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-white">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-slate-900 dark:text-white">
                           {row && row.consumptionM3 !== null ? formatIdNum(row.consumptionM3, 1) : "-"}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-bold text-sky-600 dark:text-sky-400">
                           {row && row.pctTotal !== null ? `${formatIdNum(row.pctTotal, 1)}%` : "-"}
                         </td>
                       </tr>
                     );
                   })}
 
-                  <tr className="bg-emerald-50/90 dark:bg-emerald-950/35">
+                  <tr className="bg-emerald-50/80 dark:bg-emerald-950/35">
                     <td colSpan={6} className="py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       Factory 1 — {isEn ? "After Flowmeter (7 Lines incl. RW-2)" : "Setelah Flowmeter (7 Jalur incl. RW-2)"}
                     </td>
@@ -1118,26 +1158,26 @@ export default function WaterDistribution() {
                   {factory1TableEntries.map((def) => {
                     const row = todayEntryMap.get(def.lineKey);
                     return (
-                      <tr key={def.lineKey} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/50">
-                        <td className="py-1.5 px-1.5 text-center font-mono text-[#47729f] dark:text-slate-400">
+                      <tr key={def.lineKey} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                        <td className="py-1.5 px-1.5 text-center font-mono text-slate-500 dark:text-slate-400">
                           {def.no}
                         </td>
-                        <td className="py-1.5 px-2 font-bold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                        <td className="py-1.5 px-2 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: def.color }} />
                             <span>{def.label}</span>
                           </span>
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
                           {row && row.flowLpm !== null ? formatIdNum(row.flowLpm, 1) : "-"}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-[#47729f] dark:text-slate-300">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
                           {row && row.flowM3h !== null ? formatIdNum(row.flowM3h, 2) : "-"}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-[#002b5c] dark:text-white">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-slate-900 dark:text-white">
                           {row && row.consumptionM3 !== null ? formatIdNum(row.consumptionM3, 1) : "-"}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
+                        <td className="py-1.5 px-1.5 text-right font-mono font-bold text-sky-600 dark:text-sky-400">
                           {row && row.pctTotal !== null ? `${formatIdNum(row.pctTotal, 1)}%` : "-"}
                         </td>
                       </tr>
@@ -1145,7 +1185,7 @@ export default function WaterDistribution() {
                   })}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-[#1f6fb5] dark:bg-sky-900/75 text-white font-extrabold">
+                  <tr className="bg-sky-600 dark:bg-sky-900/75 text-white font-extrabold">
                     <td colSpan={2} className="py-2 px-2 rounded-bl-lg">
                       {isEn ? "Total Distribution" : "Total Distribusi"}
                     </td>
@@ -1173,26 +1213,26 @@ export default function WaterDistribution() {
         </div>
 
         {/* RIGHT (7 cols): Real Daily Distribution Flow Trend — Range Per Month (PostgreSQL raw_water ONLY) */}
-        <div className="xl:col-span-7 rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+        <div className="xl:col-span-7 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100 truncate">
+              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100 truncate">
                 {isEn ? "Distribution Flow Trend (Daily / Month)" : "Trend Distribusi Air (Per Hari / Bulan)"}
               </h3>
-              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#e8f3ff] dark:bg-sky-950/60 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 whitespace-nowrap">
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 whitespace-nowrap">
                 {isEn ? "Daily • 1 Month Range" : "Per Hari • Range 1 Bulan"}
               </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <div className="inline-flex rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[10.5px] font-bold">
+              <div className="inline-flex rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 text-[10.5px] font-bold">
                 <button
                   type="button"
                   onClick={() => setTrendMode("summary")}
                   className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
                     trendMode === "summary"
-                      ? "bg-[#1f6fb5] text-white"
-                      : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      ? "bg-sky-600 text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
                   }`}
                 >
                   Total & Factory
@@ -1202,8 +1242,8 @@ export default function WaterDistribution() {
                   onClick={() => setTrendMode("byLine")}
                   className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
                     trendMode === "byLine"
-                      ? "bg-[#1f6fb5] text-white"
-                      : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      ? "bg-sky-600 text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
                   }`}
                 >
                   {isEn ? "Per Line" : "Per Jalur"}
@@ -1219,7 +1259,7 @@ export default function WaterDistribution() {
                     setSelectedYear(val.slice(0, 4));
                   }
                 }}
-                className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-mono font-bold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono font-bold text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
               />
               {trendMode === "byLine" ? (
                 <StaticApiBadge compact />
@@ -1230,26 +1270,26 @@ export default function WaterDistribution() {
             </div>
           </div>
 
-          <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+          <div className="p-4 flex-1 flex flex-col justify-between gap-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
-                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2">
+                <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? `Total (${selectedMonth})` : `Total Bulan (${selectedMonth})`}
                 </div>
-                <div className="mt-0.5 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white">
+                <div className="mt-0.5 font-mono text-sm font-extrabold text-slate-900 dark:text-white">
                   {selectedMonthTotalM3 !== null ? `${formatIdNum(selectedMonthTotalM3, 2)} m³` : "—"}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
-                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2">
+                <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Daily Average" : "Rata-Rata Harian"}
                 </div>
-                <div className="mt-0.5 font-mono text-sm font-extrabold text-[#1f6fb5] dark:text-sky-400">
+                <div className="mt-0.5 font-mono text-sm font-extrabold text-sky-600 dark:text-sky-400">
                   {dailyAvgM3 !== null ? `${formatIdNum(dailyAvgM3, 2)} m³/hari` : "—"}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#acd3ff]/60 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 px-3 py-2">
-                <div className="text-[10px] font-bold text-[#47729f] dark:text-slate-400">
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2">
+                <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Days Recorded" : "Hari Terekam (DB)"}
                 </div>
                 <div className="mt-0.5 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
@@ -1296,26 +1336,26 @@ export default function WaterDistribution() {
       </section>
 
       {/* ═══════════ ROW 4: TOTAL CONSUMPTION (REAL YTD — MONTHLY PER YEAR) ═══════════ */}
-      <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100 truncate">
+            <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100 truncate">
               {isEn ? `Total Consumption (YTD ${selectedYear})` : `Total Konsumsi (YTD ${selectedYear})`}
             </h3>
-            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#e8f3ff] dark:bg-sky-950/60 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-800/60 whitespace-nowrap">
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 whitespace-nowrap">
               {isEn ? "Monthly • Yearly Range (YTD)" : "Per Bulan • Range 1 Tahun (YTD)"}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <div className="inline-flex rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[10.5px] font-bold">
+            <div className="inline-flex rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 text-[10.5px] font-bold">
               <button
                 type="button"
                 onClick={() => setYtdChartMode("monthlyBar")}
                 className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
                   ytdChartMode === "monthlyBar"
-                    ? "bg-[#1f6fb5] text-white"
-                    : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    ? "bg-sky-600 text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
                 }`}
               >
                 {isEn ? "Monthly Bar (Jan–Dec)" : "Bar Bulanan (Jan–Des)"}
@@ -1325,8 +1365,8 @@ export default function WaterDistribution() {
                 onClick={() => setYtdChartMode("donut")}
                 className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
                   ytdChartMode === "donut"
-                    ? "bg-[#1f6fb5] text-white"
-                    : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    ? "bg-sky-600 text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
                 }`}
               >
                 {isEn ? "Line Donut (YTD)" : "Donut Jalur (YTD)"}
@@ -1341,7 +1381,7 @@ export default function WaterDistribution() {
                   setSelectedMonth(`${yr}-${selectedMonth.slice(5, 7)}`);
                 }
               }}
-              className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-mono font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-mono font-extrabold text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
             >
               {yearOptions.map((yr) => (
                 <option key={yr} value={yr}>
@@ -1356,32 +1396,32 @@ export default function WaterDistribution() {
 
         <div className="p-4 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/70 px-3.5 py-2.5">
-              <div className="text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3.5 py-2.5">
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 {isEn ? `Selected Month (${selectedMonth})` : `Konsumsi Bulan (${selectedMonth})`}
               </div>
-              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-white">
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white">
                 {selectedMonthTotalM3 !== null ? `${formatIdNum(selectedMonthTotalM3, 2)} m³` : "—"}
               </div>
             </div>
-            <div className="rounded-xl border border-indigo-300/70 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 px-3.5 py-2.5">
-              <div className="text-[10.5px] font-bold text-indigo-700 dark:text-indigo-400">
+            <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/60 dark:bg-indigo-950/30 px-3.5 py-2.5">
+              <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400">
                 Total YTD ({selectedYear})
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-indigo-900 dark:text-indigo-200">
                 {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.totalYtdM3, 2)} m³` : "—"}
               </div>
             </div>
-            <div className="rounded-xl border border-sky-300/70 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 px-3.5 py-2.5">
-              <div className="text-[10.5px] font-bold text-[#1f6fb5] dark:text-sky-400">
+            <div className="rounded-xl border border-sky-200/80 dark:border-sky-800/60 bg-sky-50/60 dark:bg-sky-950/30 px-3.5 py-2.5">
+              <div className="text-[11px] font-bold text-sky-700 dark:text-sky-400">
                 Factory 2 YTD (DW-3 − Fact-1)
               </div>
-              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-[#002b5c] dark:text-sky-200">
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-sky-200">
                 {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory2YtdM3, 2)} m³` : "—"}
               </div>
             </div>
-            <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5">
-              <div className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400">
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 px-3.5 py-2.5">
+              <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
                 Factory 1 YTD (RWU3)
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-emerald-800 dark:text-emerald-200">
@@ -1419,9 +1459,9 @@ export default function WaterDistribution() {
 
             {/* 15-Line Breakdown Lists (No Sub-Line Flowmeter API -> All show "—" + Disconnected Badge) */}
             <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-[#acd3ff]/70 dark:border-slate-800 bg-[#f8fbff]/80 dark:bg-slate-900/60 p-3">
-                <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#acd3ff]/50 dark:border-slate-800">
-                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#1f6fb5] dark:text-sky-400">
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-slate-200/80 dark:border-slate-800">
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
                     Factory 2 (8 {isEn ? "Lines" : "Jalur"})
                   </span>
                   <StaticApiBadge compact label="No API" />
@@ -1431,7 +1471,7 @@ export default function WaterDistribution() {
                     <div key={item.lineKey} className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                        <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">{item.label}</span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
                       </div>
                       <span className="font-mono font-bold text-slate-400 whitespace-nowrap">—</span>
                     </div>
@@ -1439,7 +1479,7 @@ export default function WaterDistribution() {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3">
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3">
                 <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-emerald-200/70 dark:border-emerald-900/60">
                   <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                     Factory 1 (7 {isEn ? "Lines" : "Jalur"})
@@ -1451,7 +1491,7 @@ export default function WaterDistribution() {
                     <div key={item.lineKey} className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                        <span className="font-bold text-[#002b5c] dark:text-slate-200 truncate">{item.label}</span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
                       </div>
                       <span className="font-mono font-bold text-slate-400 whitespace-nowrap">—</span>
                     </div>
@@ -1467,6 +1507,19 @@ export default function WaterDistribution() {
       <WaterZoomModal
         open={zoomView !== null}
         onClose={() => setZoomView(null)}
+        badge={
+          zoomView === "diagram"
+            ? rawApiOnline
+              ? "live"
+              : "static"
+            : zoomView === "trend"
+              ? hasMonthlyDailyDb
+                ? "live"
+                : "static"
+              : hasYtdMonthlyDb
+                ? "live"
+                : "static"
+        }
         title={
           zoomView === "diagram"
             ? isEn
@@ -1482,7 +1535,7 @@ export default function WaterDistribution() {
         }
         subtitle={
           zoomView === "diagram"
-            ? "DW-3 → Tank-1 & Tank-2 → 8 Main Lines (+ RW-1.3) & Factory-1 Pipeline → Factory-1 Tank → Flowmeter → 7 Sub-Lines (+ RW-2)"
+            ? "DW-3 → Tank-1 & Tank-2 (Fact-2) → 8 Main Lines (+ RW-1.3) & Factory-1 Pipeline → Factory-1 Tank (Tank-3) → Flowmeter → 7 Sub-Lines (+ RW-2)"
             : zoomView === "trend"
               ? isEn
                 ? "Real daily raw water volumes from PostgreSQL"
@@ -1493,7 +1546,7 @@ export default function WaterDistribution() {
         }
         headerExtra={
           zoomView === "diagram" ? (
-            <div className="inline-flex items-center gap-1 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-[11px] font-bold">
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800 p-0.5 text-[11px] font-bold">
               {[75, 85, 100, 115, 125].map((z) => (
                 <button
                   key={z}
@@ -1501,8 +1554,8 @@ export default function WaterDistribution() {
                   onClick={() => setDiagramZoom(z)}
                   className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
                     diagramZoom === z
-                      ? "bg-[#1f6fb5] text-white"
-                      : "text-[#47729f] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                      ? "bg-sky-600 text-white"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700"
                   }`}
                 >
                   {z}%

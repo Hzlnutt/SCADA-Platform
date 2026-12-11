@@ -5,9 +5,18 @@ import { authenticate, authorize } from "../auth/auth.middleware";
 import { env } from "../../config/env.config";
 import { logger } from "../../config/logger.config";
 import { getPostgresPool } from "../../database/postgres";
+import { getSocketServer } from "../../services/socket.manager";
+import { clearElectricityAnalyticsCache } from "../analytics/analytics.controller";
 import {
+  discoverAllEwEndpointsRaw,
+  fetchEwEndpointRaw,
   fetchLivePmEndpointSnapshot,
+  formatMinuteString,
   getLatestEwLiveRecords,
+  getSyncedNow,
+  parseEwApi,
+  refreshDynamicCustomPmSources,
+  updateLatestPmRecords,
   type ElectricPmRecord
 } from "../../core/scheduler";
 import {
@@ -26,7 +35,13 @@ import {
   shiftWibTimestamp
 } from "./pm-health.analyzer";
 import { pmHealthStore } from "./pm-health.store";
-import { PM_CATALOG, resolvePmMeta } from "./pm-health.catalog";
+import {
+  ensureDynamicPmCatalogLoaded,
+  getAllCatalogPms,
+  normalizePmId,
+  registerDynamicPmInMemory,
+  resolvePmMeta
+} from "./pm-health.catalog";
 import {
   computeCrosscheckReport,
   CROSSCHECK_PARAM_SPECS,
@@ -380,6 +395,7 @@ pmHealthRouter.get("/pm-health/overview", ...adminOnly, async (req: Request, res
   ensurePollerStarted();
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   try {
+    await ensureDynamicPmCatalogLoaded();
     const source = parseSourceParam(req.query.source);
     const resetAt = pmHealthStore.getResetAt();
     const sinceReset = req.query.sinceReset === "true" && Boolean(resetAt);
@@ -884,11 +900,12 @@ pmHealthRouter.post("/pm-health/checklist/unlock", ...adminOnly, async (req: Req
   }
 });
 
-pmHealthRouter.get("/pm-health/checklist", ...adminOnly, (_req: Request, res: Response) => {
+pmHealthRouter.get("/pm-health/checklist", ...adminOnly, async (_req: Request, res: Response) => {
+  const catalog = await ensureDynamicPmCatalogLoaded();
   res.json({
     ok: true,
     items: pmHealthStore.getAllChecklist(),
-    catalog: PM_CATALOG
+    catalog
   });
 });
 
@@ -1417,6 +1434,583 @@ pmHealthRouter.delete("/pm-health/crosscheck/:pmId", ...adminOnly, (req: Request
   pmCrosscheckStore.clearPm(pmId);
   broadcastSse("crosscheck_updated", { pmId, cleared: true });
   res.json({ ok: true });
+});
+
+const RESERVED_DISCOVERY_TOKENS = new Set([
+  "PM",
+  "PM_UNKNOWN",
+  "PM8000",
+  "PM5500",
+  "PM5560",
+  "PM5500_WF1",
+  "PM5500_WF2",
+  "PM5560_WF1",
+  "PM5560_WF2",
+  "CUBICLE_PLN_PM8000",
+  "FEEDER_WF1_PM5560",
+  "FEEDER_WF2_PM5500"
+]);
+
+function extractCandidatePmIdsFromRawKey(rawKey: string): string[] {
+  const cleaned = String(rawKey || "").replace(/PM(?:5500|5560|8000)(?:_WF[12])?_/gi, "");
+  const out: string[] = [];
+  const regex = /(?:^|[^A-Z0-9])PM_?(\d+[A-Z0-9]*)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(cleaned)) !== null) {
+    const token = normalizePmId(`PM${match[1]}`);
+    if (token && !RESERVED_DISCOVERY_TOKENS.has(token)) {
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+function collectDetectedFieldsForRecord(rec: ElectricPmRecord): string[] {
+  const fieldPairs: Array<[string, unknown]> = [
+    ["status", rec.status],
+    ["volt_ab", rec.volt_ab],
+    ["volt_bc", rec.volt_bc],
+    ["volt_ca", rec.volt_ca],
+    ["volt_ll", rec.volt_ll],
+    ["volt_an", rec.volt_an],
+    ["volt_bn", rec.volt_bn],
+    ["volt_cn", rec.volt_cn],
+    ["volt_ln", rec.volt_ln],
+    ["current_a", rec.current_a],
+    ["current_b", rec.current_b],
+    ["current_c", rec.current_c],
+    ["frequency", rec.frequency],
+    ["active_power_total", rec.active_power_total],
+    ["reactive_power_total", rec.reactive_power_total],
+    ["apparent_power_total", rec.apparent_power_total],
+    ["power_factor", rec.power_factor],
+    ["voltage_unbalance", rec.voltage_unbalance],
+    ["current_unbalance", rec.current_unbalance],
+    ["thd_volt_a", rec.thd_volt_a],
+    ["thd_volt_b", rec.thd_volt_b],
+    ["thd_volt_c", rec.thd_volt_c],
+    ["thd_current_a", rec.thd_current_a],
+    ["thd_current_b", rec.thd_current_b],
+    ["thd_current_c", rec.thd_current_c],
+    ["active_energy", rec.active_energy],
+    ["kvarh", rec.kvarh],
+    ["kvah", rec.kvah]
+  ];
+  return fieldPairs
+    .filter(([, val]) => val !== null && val !== undefined)
+    .map(([name]) => name);
+}
+
+function mapAreaToCategory(area: string, explicitCategory?: string): { category: string; categoryLabel: string; department: string } {
+  const cat = String(explicitCategory || "").trim().toLowerCase();
+  const a = String(area || "").trim().toLowerCase();
+  if (cat === "cooling_tower" || a.includes("cooling")) {
+    return { category: "cooling_tower", categoryLabel: "Cooling Tower", department: "Utility" };
+  }
+  if (cat === "chiller" || a.includes("chiller")) {
+    return { category: "chiller", categoryLabel: "Chiller", department: "HVAC" };
+  }
+  if (cat === "boiler" || a.includes("boiler")) {
+    return { category: "boiler", categoryLabel: "Boiler", department: "Utility" };
+  }
+  if (cat === "compressed_air" || a.includes("compress")) {
+    return { category: "compressed_air", categoryLabel: "Compressed Air", department: "Utility" };
+  }
+  if (cat === "hvac_wh" || a.includes("warehouse") || a.includes("penerangan") || a.includes("lighting")) {
+    return { category: "hvac_wh", categoryLabel: "HVAC Warehouse & Penerangan", department: "HVAC" };
+  }
+  if (cat === "hvac_qc" || a.includes("hvac") || a.includes("qc")) {
+    return { category: "hvac_qc", categoryLabel: "HVAC QC & Produksi", department: "HVAC" };
+  }
+  if (cat === "distribution" || a.includes("distribusi") || a.includes("water") || a.includes("panel")) {
+    return { category: "distribution", categoryLabel: "Panel Distribusi & Water Treatment", department: "Utility" };
+  }
+  if (cat === "cubicles" || a.includes("incoming") || a.includes("cubicle")) {
+    return { category: "cubicles", categoryLabel: "Incoming Cubicles", department: "Utility" };
+  }
+  return { category: cat || "custom", categoryLabel: area || "Kustom / Lainnya", department: "Utility" };
+}
+
+/**
+ * Unified 3-API Discovery for Power Meter Monitoring (Master Onboarding Hub).
+ * Simultaneously scans electric_ew21, electric_ew22, and electric_ew23 from Ignition
+ * and surfaces every PM present in the live API payloads that is NOT yet registered in the system.
+ */
+pmHealthRouter.get("/pm-health/discover-new", ...adminOnly, async (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  try {
+    const catalog = await ensureDynamicPmCatalogLoaded(true);
+    const registeredSet = new Set<string>(catalog.map((p) => normalizePmId(p.pmId)));
+    const ts = getSyncedNow();
+
+    const ewSnapshots = await discoverAllEwEndpointsRaw();
+    const endpointsSummary: Array<{
+      groupId: "ew21" | "ew22" | "ew23";
+      endpoint: string;
+      label: string;
+      suggestedFactory: "Factory 1" | "Factory 2";
+      reachable: boolean;
+      source: string;
+      totalInApi: number;
+      registeredCount: number;
+      newCount: number;
+    }> = [];
+
+    const unregisteredMap = new Map<
+      string,
+      {
+        pmId: string;
+        groupId: "ew21" | "ew22" | "ew23";
+        endpoint: string;
+        suggestedFactory: "Factory 1" | "Factory 2";
+        status: boolean | null;
+        activePowerKw: number | null;
+        activeEnergyKwh: number | null;
+        voltLl: number | null;
+        currentAvg: number | null;
+        powerFactor: number | null;
+        frequency: number | null;
+        detectedParamCount: number;
+        detectedFields: string[];
+      }
+    >();
+
+    for (const ep of ewSnapshots) {
+      const detectedIdsInEp = new Set<string>();
+      const parsedById = new Map<string, ElectricPmRecord>();
+
+      if (ep.reachable && ep.raw) {
+        const parsed = parseEwApi(ep.raw, ts, ep.groupId);
+        for (const rec of parsed) {
+          const normId = normalizePmId(rec.pm_id);
+          if (!normId || RESERVED_DISCOVERY_TOKENS.has(normId)) continue;
+          detectedIdsInEp.add(normId);
+          parsedById.set(normId, { ...rec, pm_id: normId });
+        }
+
+        // Also inspect raw top-level keys/array items in case a new PM uses non-standard fields
+        if (Array.isArray(ep.raw)) {
+          for (const item of ep.raw) {
+            if (!item || typeof item !== "object") continue;
+            if (item.pm_id || item.pm) {
+              const id = normalizePmId(String(item.pm_id || item.pm));
+              if (id && !RESERVED_DISCOVERY_TOKENS.has(id)) detectedIdsInEp.add(id);
+            }
+            for (const k of Object.keys(item)) {
+              for (const id of extractCandidatePmIdsFromRawKey(k)) {
+                detectedIdsInEp.add(id);
+              }
+            }
+          }
+        } else if (typeof ep.raw === "object") {
+          for (const [k, v] of Object.entries(ep.raw)) {
+            for (const id of extractCandidatePmIdsFromRawKey(k)) {
+              detectedIdsInEp.add(id);
+            }
+            if (v && typeof v === "object" && !Array.isArray(v)) {
+              for (const subK of Object.keys(v)) {
+                for (const id of extractCandidatePmIdsFromRawKey(subK)) {
+                  detectedIdsInEp.add(id);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let regCount = 0;
+      let newCount = 0;
+
+      for (const normId of detectedIdsInEp) {
+        if (registeredSet.has(normId)) {
+          regCount++;
+          continue;
+        }
+        newCount++;
+        if (unregisteredMap.has(normId)) continue;
+        const rec = parsedById.get(normId);
+        const currents = [rec?.current_a, rec?.current_b, rec?.current_c].filter(
+          (v): v is number => typeof v === "number" && Number.isFinite(v)
+        );
+        const currentAvg =
+          currents.length > 0
+            ? Number((currents.reduce((a, b) => a + b, 0) / currents.length).toFixed(2))
+            : null;
+        const detectedFields = rec ? collectDetectedFieldsForRecord(rec) : [];
+        const voltLl =
+          rec?.volt_ll ??
+          rec?.volt_ab ??
+          rec?.volt_bc ??
+          rec?.volt_ca ??
+          null;
+
+        unregisteredMap.set(normId, {
+          pmId: normId,
+          groupId: ep.groupId,
+          endpoint: ep.endpoint,
+          suggestedFactory: ep.suggestedFactory,
+          status: rec?.status ?? null,
+          activePowerKw: rec?.active_power_total ?? null,
+          activeEnergyKwh: rec?.active_energy ?? null,
+          voltLl,
+          currentAvg,
+          powerFactor: rec?.power_factor ?? null,
+          frequency: rec?.frequency ?? null,
+          detectedParamCount: detectedFields.length,
+          detectedFields
+        });
+      }
+
+      endpointsSummary.push({
+        groupId: ep.groupId,
+        endpoint: ep.endpoint,
+        label: ep.label,
+        suggestedFactory: ep.suggestedFactory,
+        reachable: ep.reachable,
+        source: ep.source,
+        totalInApi: detectedIdsInEp.size,
+        registeredCount: regCount,
+        newCount
+      });
+    }
+
+    const unregisteredPms = Array.from(unregisteredMap.values()).sort((a, b) => {
+      const numA = parseInt(a.pmId.replace(/\D/g, "") || "99999", 10);
+      const numB = parseInt(b.pmId.replace(/\D/g, "") || "99999", 10);
+      if (numA !== numB) return numA - numB;
+      return a.pmId.localeCompare(b.pmId);
+    });
+
+    res.json({
+      ok: true,
+      scannedAt: formatWibNow(),
+      registeredCount: catalog.length,
+      dynamicRegisteredPms: catalog.filter((p) => p.isDynamic),
+      endpoints: endpointsSummary,
+      unregisteredPms
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Gagal memindai 3 API Ignition Power Meter" });
+  }
+});
+
+/**
+ * Master Power Meter Onboarding endpoint (called from Power Meter Monitoring).
+ * Registers new PM(s) into PostgreSQL master registry (`pm_registry`), writes the initial
+ * WIB-aligned telemetry row into minute & hourly tables, starts live polling immediately,
+ * and broadcasts registry updates to all connected clients.
+ * Does NOT force-enable the PM on Per-Equipment / Sub-Distribution / Konsumsi Realtime —
+ * those pages pick up the newly registered PM automatically in their "Tambah / Kelola PM" pickers.
+ */
+pmHealthRouter.post("/pm-health/register-pm", ...adminOnly, async (req: Request, res: Response) => {
+  try {
+    const rawList: any[] = Array.isArray(req.body?.pms)
+      ? req.body.pms
+      : [req.body || {}];
+
+    if (rawList.length === 0) {
+      res.status(400).json({ ok: false, error: "Minimal 1 Power Meter wajib dipilih." });
+      return;
+    }
+
+    const catalog = await ensureDynamicPmCatalogLoaded(true);
+    const existingIds = new Set(catalog.map((p) => normalizePmId(p.pmId)));
+    const pool = getPostgresPool();
+    const actor = req.user?.name || req.user?.id || "Admin";
+    const ts = getSyncedNow();
+    const minuteWibStr = formatMinuteString(ts);
+    const hourWibStr = `${minuteWibStr.slice(0, 13)}:00:00`;
+
+    // Cache live EW payloads per group so batch registration hits each Ignition API at most once
+    const ewCache = new Map<string, ElectricPmRecord[]>();
+    const getParsedForGroup = async (groupId: "ew21" | "ew22" | "ew23"): Promise<ElectricPmRecord[]> => {
+      if (ewCache.has(groupId)) return ewCache.get(groupId)!;
+      const { raw } = await fetchEwEndpointRaw(groupId);
+      const parsed = raw ? parseEwApi(raw, ts, groupId) : [];
+      ewCache.set(groupId, parsed);
+      return parsed;
+    };
+
+    const registered: any[] = [];
+    const errors: Array<{ pmId: string; error: string }> = [];
+    const initialLiveRecords: ElectricPmRecord[] = [];
+
+    for (const item of rawList) {
+      const pmId = normalizePmId(String(item.pmId || item.pm_id || ""));
+      const name = String(item.name || item.label || "").trim();
+      const rawGroup = String(item.groupId || item.group_id || "").trim().toLowerCase();
+      const groupId: "ew21" | "ew22" | "ew23" =
+        rawGroup === "ew21" || rawGroup === "ew22" || rawGroup === "ew23"
+          ? rawGroup
+          : String(item.factory || "").toLowerCase().includes("1")
+            ? "ew21"
+            : "ew22";
+
+      if (!pmId || RESERVED_DISCOVERY_TOKENS.has(pmId)) {
+        errors.push({ pmId: pmId || "-", error: "PM ID tidak valid." });
+        continue;
+      }
+      if (!name) {
+        errors.push({ pmId, error: `Nama peralatan untuk ${pmId} wajib diisi.` });
+        continue;
+      }
+      if (existingIds.has(pmId)) {
+        errors.push({ pmId, error: `Power Meter ${pmId} sudah terdaftar di sistem.` });
+        continue;
+      }
+
+      const rawFactory = String(item.factory || "").trim();
+      const factory: "Factory 1" | "Factory 2" | "Incoming PLN" | "Lainnya" =
+        rawFactory === "Factory 1" || rawFactory === "Factory 2" || rawFactory === "Incoming PLN" || rawFactory === "Lainnya"
+          ? rawFactory
+          : groupId === "ew21"
+            ? "Factory 1"
+            : "Factory 2";
+      const area = String(item.area || "Lainnya").trim() || "Lainnya";
+      const model = String(item.model || "Power Meter").trim() || "Power Meter";
+      const { category, categoryLabel, department: inferredDept } = mapAreaToCategory(area, item.category);
+      const department = String(item.department || inferredDept || "Utility").trim();
+      const endpointUrl = `electric_${groupId}`;
+      const registeredAt = new Date().toISOString();
+
+      const registryValue = {
+        pm_id: pmId,
+        pmId,
+        json_key: pmId,
+        name,
+        model,
+        factory,
+        group_id: groupId,
+        groupId,
+        area,
+        category,
+        categoryLabel,
+        department,
+        endpoint_url: endpointUrl,
+        is_new_pm: true,
+        registered_at: registeredAt,
+        registered_by: actor
+      };
+
+      // 1. Persist into PostgreSQL Master PM Registry (`electricity_config` config_type = 'pm_registry')
+      await pool.query(
+        `INSERT INTO electricity_config (config_type, config_key, label, value, sort_order, enabled, updated_at)
+         VALUES ('pm_registry', $1, $2, $3, 999, true, NOW())
+         ON CONFLICT (config_type, config_key)
+         DO UPDATE SET label = EXCLUDED.label, value = EXCLUDED.value, enabled = true, updated_at = NOW()`,
+        [pmId.toLowerCase(), name, JSON.stringify(registryValue)]
+      );
+
+      // 2. Immediately update in-memory catalog so scheduler, PM Monitor, and DB queries recognize it
+      const meta = {
+        pmId,
+        name,
+        factory,
+        groupId,
+        area,
+        model,
+        category,
+        department,
+        endpointUrl,
+        isDynamic: true,
+        registeredAt
+      };
+      registerDynamicPmInMemory(meta);
+      existingIds.add(pmId);
+
+      // 3. Extract live 28-parameter snapshot from Ignition API & write initial WIB-aligned rows to PostgreSQL
+      const parsedGroup = await getParsedForGroup(groupId);
+      const liveRec = parsedGroup.find((r) => normalizePmId(r.pm_id) === pmId);
+      const initialRec: ElectricPmRecord = liveRec
+        ? { ...liveRec, pm_id: pmId, group_id: groupId, t_stamp: ts }
+        : {
+            t_stamp: ts,
+            group_id: groupId,
+            pm_id: pmId,
+            status: null,
+            volt_ab: null,
+            volt_bc: null,
+            volt_ca: null,
+            volt_ll: null,
+            volt_an: null,
+            volt_bn: null,
+            volt_cn: null,
+            volt_ln: null,
+            current_a: null,
+            current_b: null,
+            current_c: null,
+            frequency: null,
+            active_power_total: null,
+            reactive_power_total: null,
+            apparent_power_total: null,
+            power_factor: null,
+            voltage_unbalance: null,
+            current_unbalance: null,
+            thd_volt_a: null,
+            thd_volt_b: null,
+            thd_volt_c: null,
+            thd_current_a: null,
+            thd_current_b: null,
+            thd_current_c: null,
+            active_energy: null,
+            kvarh: null,
+            kvah: null
+          };
+
+      if (liveRec && hasAnyNumericLiveValue(initialRec)) {
+        initialLiveRecords.push(initialRec);
+        const telemetryParams = [
+          minuteWibStr,
+          groupId,
+          pmId,
+          initialRec.status,
+          initialRec.volt_ab,
+          initialRec.volt_bc,
+          initialRec.volt_ca,
+          initialRec.volt_ll,
+          initialRec.volt_an ?? null,
+          initialRec.volt_bn ?? null,
+          initialRec.volt_cn ?? null,
+          initialRec.volt_ln ?? null,
+          initialRec.current_a,
+          initialRec.current_b,
+          initialRec.current_c,
+          initialRec.frequency,
+          initialRec.active_power_total,
+          initialRec.reactive_power_total,
+          initialRec.apparent_power_total,
+          initialRec.power_factor,
+          initialRec.voltage_unbalance,
+          initialRec.current_unbalance,
+          initialRec.thd_volt_a,
+          initialRec.thd_volt_b,
+          initialRec.thd_volt_c,
+          initialRec.thd_current_a,
+          initialRec.thd_current_b,
+          initialRec.thd_current_c,
+          initialRec.active_energy,
+          initialRec.kvarh ?? null,
+          initialRec.kvah ?? null
+        ];
+        try {
+          await pool.query(
+            `INSERT INTO electric_pm_telemetry_minute (
+              t_stamp, group_id, pm_id, status, volt_ab, volt_bc, volt_ca, volt_ll,
+              volt_an, volt_bn, volt_cn, volt_ln,
+              current_a, current_b, current_c, frequency, active_power_total,
+              reactive_power_total, apparent_power_total, power_factor,
+              voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
+              thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
+            ) VALUES (
+              $1::timestamp, $2, $3, $4, $5, $6, $7, $8,
+              $9, $10, $11, $12,
+              $13, $14, $15, $16, $17,
+              $18, $19, $20,
+              $21, $22, $23, $24, $25,
+              $26, $27, $28, $29, $30, $31
+            )
+            ON CONFLICT (t_stamp, pm_id) DO UPDATE SET
+              group_id = EXCLUDED.group_id,
+              status = EXCLUDED.status,
+              volt_ab = EXCLUDED.volt_ab, volt_bc = EXCLUDED.volt_bc, volt_ca = EXCLUDED.volt_ca, volt_ll = EXCLUDED.volt_ll,
+              volt_an = EXCLUDED.volt_an, volt_bn = EXCLUDED.volt_bn, volt_cn = EXCLUDED.volt_cn, volt_ln = EXCLUDED.volt_ln,
+              current_a = EXCLUDED.current_a, current_b = EXCLUDED.current_b, current_c = EXCLUDED.current_c,
+              frequency = EXCLUDED.frequency,
+              active_power_total = EXCLUDED.active_power_total,
+              reactive_power_total = EXCLUDED.reactive_power_total,
+              apparent_power_total = EXCLUDED.apparent_power_total,
+              power_factor = EXCLUDED.power_factor,
+              voltage_unbalance = EXCLUDED.voltage_unbalance,
+              current_unbalance = EXCLUDED.current_unbalance,
+              thd_volt_a = EXCLUDED.thd_volt_a, thd_volt_b = EXCLUDED.thd_volt_b, thd_volt_c = EXCLUDED.thd_volt_c,
+              thd_current_a = EXCLUDED.thd_current_a, thd_current_b = EXCLUDED.thd_current_b, thd_current_c = EXCLUDED.thd_current_c,
+              active_energy = EXCLUDED.active_energy, kvarh = EXCLUDED.kvarh, kvah = EXCLUDED.kvah`,
+            telemetryParams
+          );
+
+          const hourlyParams = [...telemetryParams];
+          hourlyParams[0] = hourWibStr;
+          await pool.query(
+            `INSERT INTO electric_pm_telemetry (
+              t_stamp, group_id, pm_id, status, volt_ab, volt_bc, volt_ca, volt_ll,
+              volt_an, volt_bn, volt_cn, volt_ln,
+              current_a, current_b, current_c, frequency, active_power_total,
+              reactive_power_total, apparent_power_total, power_factor,
+              voltage_unbalance, current_unbalance, thd_volt_a, thd_volt_b, thd_volt_c,
+              thd_current_a, thd_current_b, thd_current_c, active_energy, kvarh, kvah
+            ) VALUES (
+              $1::timestamp, $2, $3, $4, $5, $6, $7, $8,
+              $9, $10, $11, $12,
+              $13, $14, $15, $16, $17,
+              $18, $19, $20,
+              $21, $22, $23, $24, $25,
+              $26, $27, $28, $29, $30, $31
+            )
+            ON CONFLICT (t_stamp, pm_id) DO NOTHING`,
+            hourlyParams
+          );
+        } catch (insertErr: any) {
+          logger.warn(`[PM-Health] Initial telemetry write warning for ${pmId}: ${insertErr?.message || insertErr}`);
+        }
+      }
+
+      registered.push({
+        ...meta,
+        initialActivePowerKw: initialRec.active_power_total,
+        initialActiveEnergyKwh: initialRec.active_energy,
+        initialTelemetryWritten: Boolean(liveRec && hasAnyNumericLiveValue(initialRec))
+      });
+    }
+
+    if (registered.length === 0) {
+      res.status(errors.some((e) => e.error.includes("sudah terdaftar")) ? 409 : 400).json({
+        ok: false,
+        error: errors[0]?.error || "Tidak ada Power Meter yang berhasil didaftarkan.",
+        errors
+      });
+      return;
+    }
+
+    if (initialLiveRecords.length > 0) {
+      updateLatestPmRecords(initialLiveRecords);
+    }
+
+    await refreshDynamicCustomPmSources();
+    clearOverviewCache();
+    liveDbFallbackCache = null;
+    try {
+      clearElectricityAnalyticsCache();
+    } catch {}
+
+    const updatedCatalog = getAllCatalogPms();
+    broadcastSse("pm_registry_updated", {
+      registered,
+      totalPms: updatedCatalog.length,
+      updatedAt: formatWibNow()
+    });
+
+    const io = getSocketServer();
+    if (io) {
+      io.emit("electricity:pm_registry_updated", {
+        action: "register_pm",
+        registered,
+        totalPms: updatedCatalog.length
+      });
+    }
+
+    res.json({
+      ok: true,
+      message:
+        registered.length === 1
+          ? `Power Meter ${registered[0].pmId} (${registered[0].name}) berhasil ditambahkan ke sistem & database, serta langsung aktif dipantau di Power Meter Monitoring.`
+          : `${registered.length} Power Meter baru berhasil ditambahkan ke sistem & database, serta langsung aktif dipantau di Power Meter Monitoring.`,
+      registered,
+      errors,
+      catalog: updatedCatalog
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Gagal mendaftarkan Power Meter baru." });
+  }
 });
 
 pmHealthRouter.get(

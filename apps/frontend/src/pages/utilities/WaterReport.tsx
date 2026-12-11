@@ -416,14 +416,14 @@ export default function WaterReport() {
 
   const renderGroupRows = (defs: WaterDistLineDef[], groupTitle: string, badgeTone: "sky" | "emerald") => (
     <>
-      <tr className="bg-[#eef6ff]/90 dark:bg-slate-900/90">
+      <tr className="bg-slate-100/80 dark:bg-slate-900/90">
         <td
           colSpan={showFlowCols ? 8 : 6}
-          className="py-2 px-3 text-[11px] font-extrabold uppercase tracking-wider text-[#002b5c] dark:text-slate-200 border-y border-[#acd3ff]/70 dark:border-slate-800"
+          className="py-2 px-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-900 dark:text-slate-200 border-y border-slate-200/80 dark:border-slate-800"
         >
           <span
             className={`inline-block w-2 h-2 rounded-full mr-2 ${
-              badgeTone === "sky" ? "bg-[#1f6fb5]" : "bg-emerald-500"
+              badgeTone === "sky" ? "bg-sky-600" : "bg-emerald-500"
             }`}
           />
           {groupTitle}
@@ -437,15 +437,15 @@ export default function WaterReport() {
         return (
           <tr
             key={def.lineKey}
-            className="border-b border-slate-100 dark:border-slate-800/70 hover:bg-[#f8fbff]/80 dark:hover:bg-slate-900/40"
+            className="border-b border-slate-100 dark:border-slate-800/70 hover:bg-slate-50/70/80 dark:hover:bg-slate-900/40"
           >
-            <td className="py-2 px-2 text-center font-mono text-xs text-[#47729f] dark:text-slate-400">
+            <td className="py-2 px-2 text-center font-mono text-xs text-slate-500 dark:text-slate-400">
               {def.no}
             </td>
             <td className="py-2 px-2.5 whitespace-nowrap">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: def.color }} />
-                <span className="font-extrabold text-xs text-[#002b5c] dark:text-slate-100">{def.label}</span>
+                <span className="font-extrabold text-xs text-slate-900 dark:text-slate-100">{def.label}</span>
               </div>
             </td>
             <td className="py-2 px-2">
@@ -457,10 +457,10 @@ export default function WaterReport() {
                 placeholder="-"
                 value={row.consumptionM3}
                 onChange={(e) => updateField(def.lineKey, "consumptionM3", e.target.value)}
-                className="w-32 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-right font-mono text-xs font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none focus:ring-2 focus:ring-sky-400/30"
+                className="w-32 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-right font-mono text-xs font-extrabold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-400/30"
               />
             </td>
-            <td className="py-2 px-2 text-right font-mono text-[11px] font-semibold text-[#47729f] dark:text-slate-400 whitespace-nowrap">
+            <td className="py-2 px-2 text-right font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
               {liters !== null ? `${formatIdInt(liters)} L` : "-"}
             </td>
             {showFlowCols && (
@@ -474,7 +474,7 @@ export default function WaterReport() {
                     placeholder="-"
                     value={row.flowLpm}
                     onChange={(e) => updateField(def.lineKey, "flowLpm", e.target.value)}
-                    className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/80 px-2 py-1.5 text-right font-mono text-xs font-semibold text-[#002b5c] dark:text-slate-200 focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/80 px-2 py-1.5 text-right font-mono text-xs font-semibold text-slate-900 dark:text-slate-200 focus:border-sky-600 focus:outline-none"
                   />
                 </td>
                 <td className="py-2 px-2">
@@ -486,12 +486,12 @@ export default function WaterReport() {
                     placeholder="-"
                     value={row.flowM3h}
                     onChange={(e) => updateField(def.lineKey, "flowM3h", e.target.value)}
-                    className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/80 px-2 py-1.5 text-right font-mono text-xs font-semibold text-[#002b5c] dark:text-slate-200 focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/80 px-2 py-1.5 text-right font-mono text-xs font-semibold text-slate-900 dark:text-slate-200 focus:border-sky-600 focus:outline-none"
                   />
                 </td>
               </>
             )}
-            <td className="py-2 px-2 text-right font-mono text-xs font-extrabold text-[#1f6fb5] dark:text-sky-400 whitespace-nowrap">
+            <td className="py-2 px-2 text-right font-mono text-xs font-extrabold text-sky-600 dark:text-sky-400 whitespace-nowrap">
               {calc?.pct !== null && calc?.pct !== undefined ? `${formatIdNum(calc.pct, 1)}%` : "-"}
             </td>
             <td className="py-2 px-2">
@@ -501,7 +501,7 @@ export default function WaterReport() {
                 placeholder={isEn ? "Optional note..." : "Catatan opsional..."}
                 value={row.notes}
                 onChange={(e) => updateField(def.lineKey, "notes", e.target.value)}
-                className="w-full min-w-[140px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-2.5 py-1.5 text-xs text-[#002b5c] dark:text-slate-200 focus:border-[#1f6fb5] focus:outline-none"
+                className="w-full min-w-[140px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-200 focus:border-sky-600 focus:outline-none"
               />
             </td>
           </tr>
@@ -515,7 +515,7 @@ export default function WaterReport() {
       <WaterSubNav active="report" />
 
       {/* ═══════════ HEADER BANNER ═══════════ */}
-      <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3.5 shadow-sm">
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-9 h-9 rounded-xl bg-emerald-500/12 border border-emerald-400/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -524,10 +524,10 @@ export default function WaterReport() {
               </svg>
             </span>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-slate-100 tracking-tight">
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
                 {isEn ? "WATER DISTRIBUTION REPORT (INPUT)" : "LAPORAN KONSUMSI DISTRIBUSI AIR"}
               </h1>
-              <p className="text-[11px] sm:text-xs font-medium text-[#47729f] dark:text-slate-400">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400">
                 {isEn
                   ? "Manual daily consumption entry per distribution line (populates the 'Distribution Consumption (Today)' card on Water Distribution)"
                   : "Input konsumsi harian per jalur distribusi air (mengisi tabel 'Konsumsi Distribusi (Hari Ini)' pada halaman Distribusi Air)"}
@@ -546,7 +546,7 @@ export default function WaterReport() {
             </Link>
             <Link
               to="/air/distribusi"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#e8f3ff] hover:bg-[#d6e9ff] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/30 transition"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 border border-slate-200/80 dark:border-sky-500/30 transition"
             >
               <span>←</span>
               <span>{isEn ? "View Water Distribution" : "Lihat Distribusi Air"}</span>
@@ -557,11 +557,11 @@ export default function WaterReport() {
 
       {/* ═══════════ LIVE PREVIEW KPI STRIP ═══════════ */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm">
-          <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             {isEn ? `Total Consumption (${selectedDate})` : `Total Konsumsi (${selectedDate})`}
           </div>
-          <div className="mt-1 text-xl font-extrabold font-mono text-[#002b5c] dark:text-white">
+          <div className="mt-1 text-xl font-extrabold font-mono text-slate-900 dark:text-white">
             {liveCalc.totalM3 !== null ? `${formatIdNum(liveCalc.totalM3, 1)} m³` : "-"}
           </div>
           <div className="mt-0.5 text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
@@ -569,38 +569,38 @@ export default function WaterReport() {
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm">
-          <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             {isEn ? "Factory 2 Subtotal (8 Lines)" : "Subtotal Factory 2 (8 Jalur)"}
           </div>
-          <div className="mt-1 text-xl font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400">
+          <div className="mt-1 text-xl font-extrabold font-mono text-sky-600 dark:text-sky-400">
             {liveCalc.f2M3 !== null ? `${formatIdNum(liveCalc.f2M3, 1)} m³` : "-"}
           </div>
-          <div className="mt-0.5 text-[10.5px] font-medium text-[#47729f] dark:text-slate-400">
+          <div className="mt-0.5 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
             Multimedia, Hydrant, Sanitari, Softener, CSR, RW-1.3
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm">
-          <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             {isEn ? "Factory 1 Subtotal (7 Lines)" : "Subtotal Factory 1 (7 Jalur)"}
           </div>
           <div className="mt-1 text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
             {liveCalc.f1M3 !== null ? `${formatIdNum(liveCalc.f1M3, 1)} m³` : "-"}
           </div>
-          <div className="mt-0.5 text-[10.5px] font-medium text-[#47729f] dark:text-slate-400">
+          <div className="mt-0.5 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
             WFIU1-3, Sanitari F1, Hydrant F1, RW-2
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 shadow-sm">
-          <div className="text-[11px] font-bold text-[#47729f] dark:text-slate-400">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             {isEn ? "Lines Filled" : "Jalur Terisi"}
           </div>
-          <div className="mt-1 text-xl font-extrabold font-mono text-[#002b5c] dark:text-white">
-            {liveCalc.filledCount} <span className="text-xs font-bold text-[#47729f]">/ 15</span>
+          <div className="mt-1 text-xl font-extrabold font-mono text-slate-900 dark:text-white">
+            {liveCalc.filledCount} <span className="text-xs font-bold text-slate-500">/ 15</span>
           </div>
-          <div className="mt-0.5 text-[10.5px] font-medium text-[#47729f] dark:text-slate-400 truncate">
+          <div className="mt-0.5 text-[10.5px] font-medium text-slate-500 dark:text-slate-400 truncate">
             {lastSavedMeta?.updatedAt
               ? `${isEn ? "Saved by" : "Disimpan"} ${lastSavedMeta.enteredBy || "-"}`
               : isEn
@@ -611,18 +611,18 @@ export default function WaterReport() {
       </section>
 
       {/* ═══════════ INPUT FORM CARD ═══════════ */}
-      <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
         {/* Toolbar */}
-        <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
+            <label className="text-xs font-extrabold text-slate-900 dark:text-slate-200">
               {isEn ? "Report Date:" : "Tanggal Laporan:"}
             </label>
             <div className="inline-flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => handleDateChange(shiftIsoDate(selectedDate, -1))}
-                className="px-2 py-1.5 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#002b5c] dark:text-slate-200 hover:bg-[#e8f3ff] dark:hover:bg-slate-800 cursor-pointer"
+                className="px-2 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer"
                 title={isEn ? "Previous Day" : "Hari Sebelumnya"}
               >
                 ‹
@@ -631,12 +631,12 @@ export default function WaterReport() {
                 type="date"
                 value={selectedDate}
                 onChange={(e) => handleDateChange(e.target.value)}
-                className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono font-bold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => handleDateChange(shiftIsoDate(selectedDate, 1))}
-                className="px-2 py-1.5 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#002b5c] dark:text-slate-200 hover:bg-[#e8f3ff] dark:hover:bg-slate-800 cursor-pointer"
+                className="px-2 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer"
                 title={isEn ? "Next Day" : "Hari Berikutnya"}
               >
                 ›
@@ -644,7 +644,7 @@ export default function WaterReport() {
               <button
                 type="button"
                 onClick={() => handleDateChange(getWibTodayIso())}
-                className="ml-1 px-2.5 py-1.5 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#1f6fb5] dark:text-sky-400 hover:bg-[#e8f3ff] dark:hover:bg-slate-800 cursor-pointer"
+                className="ml-1 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 {isEn ? "Today" : "Hari Ini"}
               </button>
@@ -652,12 +652,12 @@ export default function WaterReport() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#47729f] dark:text-slate-300 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-500 dark:text-slate-300 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={showFlowCols}
                 onChange={(e) => setShowFlowCols(e.target.checked)}
-                className="rounded accent-[#1f6fb5]"
+                className="rounded accent-sky-600"
               />
               <span>{isEn ? "Optional Flow (L/min & m³/h)" : "Kolom Flow Opsional (L/min & m³/h)"}</span>
             </label>
@@ -675,7 +675,7 @@ export default function WaterReport() {
               type="button"
               onClick={handleSave}
               disabled={saving || loadingDaily}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-extrabold bg-[#1f6fb5] hover:bg-[#185a96] text-white shadow-xs disabled:opacity-50 cursor-pointer transition"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white shadow-xs disabled:opacity-50 cursor-pointer transition"
             >
               {saving ? (
                 <span>{isEn ? "Saving..." : "Menyimpan..."}</span>
@@ -709,14 +709,14 @@ export default function WaterReport() {
         {/* Input Table */}
         <div className="p-3 sm:p-4">
           {loadingDaily ? (
-            <div className="py-12 text-center text-xs font-bold text-[#47729f] dark:text-slate-400">
+            <div className="py-12 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
               {isEn ? "Loading report data..." : "Memuat data laporan..."}
             </div>
           ) : (
             <div className="overflow-x-auto scrollbar-thin">
               <table className="w-full min-w-[680px] text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff] dark:border-slate-800 text-[11px] font-extrabold text-[#47729f] dark:text-slate-400">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-extrabold text-slate-500 dark:text-slate-400">
                     <th className="py-2.5 px-2 text-center w-10">No</th>
                     <th className="py-2.5 px-2.5">{isEn ? "Distribution Line" : "Jalur Distribusi"}</th>
                     <th className="py-2.5 px-2 text-left">
@@ -750,7 +750,7 @@ export default function WaterReport() {
                   )}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-[#1f6fb5] dark:bg-sky-900/75 text-white font-extrabold">
+                  <tr className="bg-sky-600 dark:bg-sky-900/75 text-white font-extrabold">
                     <td colSpan={2} className="py-2.5 px-3 rounded-bl-lg">
                       {isEn ? "Total Distribution Consumption" : "Total Konsumsi Distribusi"}
                     </td>
@@ -780,7 +780,7 @@ export default function WaterReport() {
 
           {/* Bottom Save CTA */}
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800/70">
-            <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400">
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               {isEn
                 ? "Tip: Leave unmeasured lines blank — they will automatically show '-' on Water Distribution while % Total recalculates from entered values."
                 : "Tips: Kosongkan jalur yang belum ada pengukuran — otomatis tampil '-' di halaman Distribusi Air, sedangkan % Total dihitung otomatis dari jalur yang diisi."}
@@ -789,7 +789,7 @@ export default function WaterReport() {
               type="button"
               onClick={handleSave}
               disabled={saving || loadingDaily}
-              className="px-5 py-2 rounded-lg text-xs font-extrabold bg-[#1f6fb5] hover:bg-[#185a96] text-white shadow-sm disabled:opacity-50 cursor-pointer transition"
+              className="px-5 py-2 rounded-lg text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white shadow-sm disabled:opacity-50 cursor-pointer transition"
             >
               {saving
                 ? isEn
@@ -807,13 +807,13 @@ export default function WaterReport() {
       <div
         id="enpi-config"
         ref={enpiSectionRef}
-        className={`rounded-xl border bg-white dark:bg-slate-950 shadow-sm overflow-hidden transition-all duration-300 scroll-mt-4 ${
+        className={`rounded-2xl border bg-white dark:bg-slate-900 shadow-sm overflow-hidden transition-all duration-300 scroll-mt-4 ${
           highlightEnpi
-            ? "border-[#1f6fb5] ring-2 ring-sky-400/50 dark:border-sky-400"
-            : "border-[#acd3ff] dark:border-slate-800"
+            ? "border-sky-600 ring-2 ring-sky-400/50 dark:border-sky-400"
+            : "border-slate-200/80 dark:border-slate-800"
         }`}
       >
-        <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
@@ -823,12 +823,12 @@ export default function WaterReport() {
               </svg>
             </span>
             <div className="min-w-0">
-              <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100">
+              <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100">
                 {isEn
                   ? "EnPI / EnB Baseline, Target SEC & Meter Calibration Input"
                   : "Input Energy Baseline (EnB), Target SEC & Kalibrasi Meter"}
               </h2>
-              <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {isEn
                   ? "Values entered here directly populate the Energy Baseline (EnB), Target SEC, reference lines, and Meter Calibration fields on the EnPI/EnB sub-page."
                   : "Nilai yang diisi di sini otomatis tampil pada card Energy Baseline (EnB), Target SEC, garis acuan grafik, dan Kalibrasi Meter di sub-page EnPI/EnB."}
@@ -838,7 +838,7 @@ export default function WaterReport() {
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {enpiUpdatedMeta?.at && (
-              <span className="text-[10.5px] font-semibold text-[#47729f] dark:text-slate-400">
+              <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
                 {isEn ? "Updated by" : "Diperbarui"}: <strong>{enpiUpdatedMeta.by || "-"}</strong>
               </span>
             )}
@@ -846,7 +846,7 @@ export default function WaterReport() {
               type="button"
               onClick={handleSaveEnpiConfig}
               disabled={savingEnpi || loadingEnpi}
-              className="px-4 py-1.5 rounded-lg text-xs font-extrabold bg-[#1f6fb5] hover:bg-[#185a96] text-white shadow-xs disabled:opacity-50 cursor-pointer transition"
+              className="px-4 py-1.5 rounded-lg text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white shadow-xs disabled:opacity-50 cursor-pointer transition"
             >
               {savingEnpi
                 ? isEn
@@ -880,7 +880,7 @@ export default function WaterReport() {
 
         <div className="p-4 space-y-4">
           {loadingEnpi ? (
-            <div className="py-8 text-center text-xs font-bold text-[#47729f] dark:text-slate-400">
+            <div className="py-8 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
               {isEn ? "Loading EnPI/EnB settings..." : "Memuat pengaturan EnPI/EnB..."}
             </div>
           ) : (
@@ -899,9 +899,9 @@ export default function WaterReport() {
                     placeholder="cth: 0.620"
                     value={enbSecInput}
                     onChange={(e) => setEnbSecInput(e.target.value)}
-                    className="w-full rounded-lg border border-amber-300 dark:border-amber-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-amber-300 dark:border-amber-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-extrabold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none"
                   />
-                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                  <p className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
                     {isEn ? "Baseline reference line on EnPI charts" : "Garis acuan baseline (kuning) di grafik EnPI"}
                   </p>
                 </div>
@@ -918,9 +918,9 @@ export default function WaterReport() {
                     placeholder="cth: 0.560"
                     value={targetSecInput}
                     onChange={(e) => setTargetSecInput(e.target.value)}
-                    className="w-full rounded-lg border border-cyan-300 dark:border-cyan-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-cyan-300 dark:border-cyan-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-extrabold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none"
                   />
-                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                  <p className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
                     {isEn ? "Target reference line on EnPI charts" : "Garis target SEC (biru) di grafik EnPI"}
                   </p>
                 </div>
@@ -933,15 +933,15 @@ export default function WaterReport() {
                     type="date"
                     value={meterCalDateInput}
                     onChange={(e) => setMeterCalDateInput(e.target.value)}
-                    className="w-full rounded-lg border border-emerald-300 dark:border-emerald-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs font-extrabold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-emerald-300 dark:border-emerald-700/70 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs font-extrabold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none"
                   />
-                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                  <p className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
                     {isEn ? "Displayed in Status Data & Instrumen" : "Tampil pada card Status Data & Instrumen"}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-[#acd3ff]/80 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/50 p-3">
-                  <label className="block text-[11px] font-extrabold text-[#002b5c] dark:text-slate-200 mb-1">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3">
+                  <label className="block text-[11px] font-extrabold text-slate-900 dark:text-slate-200 mb-1">
                     {isEn ? "Calibration Note / Cert No." : "Keterangan Kalibrasi (Opsional)"}
                   </label>
                   <input
@@ -950,9 +950,9 @@ export default function WaterReport() {
                     placeholder={isEn ? "e.g. Verified by Lab / Next Sep 2027" : "cth: Sertifikat Lab / Valid s/d Sep 2027"}
                     value={meterCalNoteInput}
                     onChange={(e) => setMeterCalNoteInput(e.target.value)}
-                    className="w-full rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none"
                   />
-                  <p className="mt-1 text-[10px] font-medium text-[#47729f] dark:text-slate-400">
+                  <p className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
                     {isEn ? "Optional certificate or technician note" : "Catatan tambahan kalibrasi meter"}
                   </p>
                 </div>
@@ -961,7 +961,7 @@ export default function WaterReport() {
               {/* Additional EnB ISO 50001 Metadata Fields */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800/70">
                 <div>
-                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
                     {isEn ? "Baseline Period" : "Periode Baseline"}
                   </label>
                   <input
@@ -969,11 +969,11 @@ export default function WaterReport() {
                     maxLength={120}
                     value={baselinePeriodInput}
                     onChange={(e) => setBaselinePeriodInput(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:border-sky-600 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
                     {isEn ? "Determination Method" : "Metode Penetapan"}
                   </label>
                   <input
@@ -981,11 +981,11 @@ export default function WaterReport() {
                     maxLength={160}
                     value={baselineMethodInput}
                     onChange={(e) => setBaselineMethodInput(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:border-sky-600 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
                     {isEn ? "Relevant Variables / Normalization" : "Variabel Relevan / Normalisasi"}
                   </label>
                   <input
@@ -993,11 +993,11 @@ export default function WaterReport() {
                     maxLength={350}
                     value={relevantVarsInput}
                     onChange={(e) => setRelevantVarsInput(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:border-sky-600 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-[#47729f] dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
                     {isEn ? "Review Notes" : "Catatan Review"}
                   </label>
                   <input
@@ -1005,7 +1005,7 @@ export default function WaterReport() {
                     maxLength={350}
                     value={reviewNotesInput}
                     onChange={(e) => setReviewNotesInput(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#002b5c] dark:text-slate-100 focus:border-[#1f6fb5] focus:outline-none"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:border-sky-600 focus:outline-none"
                   />
                 </div>
               </div>
@@ -1015,13 +1015,13 @@ export default function WaterReport() {
       </div>
 
       {/* ═══════════ MONTHLY REPORT HISTORY LOG ═══════════ */}
-      <section className="rounded-xl border border-[#acd3ff] dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#acd3ff]/50 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#002b5c] dark:text-slate-100">
+            <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100">
               {isEn ? "Submitted Report History" : "Riwayat Laporan Tersimpan"}
             </h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#e8f3ff] dark:bg-slate-800 text-[#1f6fb5] dark:text-sky-300">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 dark:bg-slate-800 text-sky-600 dark:text-sky-300">
               {historyRows.length} {isEn ? "days" : "hari"}
             </span>
           </div>
@@ -1030,7 +1030,7 @@ export default function WaterReport() {
               type="month"
               value={historyMonth}
               onChange={(e) => setHistoryMonth(e.target.value)}
-              className="rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono font-bold text-[#002b5c] dark:text-white focus:border-[#1f6fb5] focus:outline-none"
+              className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono font-bold text-slate-900 dark:text-white focus:border-sky-600 focus:outline-none"
             />
             <button
               type="button"
@@ -1045,11 +1045,11 @@ export default function WaterReport() {
 
         <div className="p-3 sm:p-4">
           {loadingHistory ? (
-            <div className="py-8 text-center text-xs font-semibold text-[#47729f] dark:text-slate-400">
+            <div className="py-8 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
               {isEn ? "Loading history..." : "Memuat riwayat..."}
             </div>
           ) : historyRows.length === 0 ? (
-            <div className="py-8 text-center text-xs font-semibold text-[#47729f] dark:text-slate-400">
+            <div className="py-8 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
               {isEn
                 ? `No manual water distribution reports saved for ${historyMonth} yet.`
                 : `Belum ada laporan konsumsi distribusi air yang tersimpan untuk bulan ${historyMonth}.`}
@@ -1058,7 +1058,7 @@ export default function WaterReport() {
             <div className="overflow-x-auto scrollbar-thin">
               <table className="w-full min-w-[640px] text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff]/60 dark:border-slate-800 text-[10.5px] font-bold text-[#47729f] dark:text-slate-400">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800 text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     <th className="py-2 px-2.5">{isEn ? "Date" : "Tanggal"}</th>
                     <th className="py-2 px-2 text-center">{isEn ? "Lines Filled" : "Jalur Terisi"}</th>
                     <th className="py-2 px-2 text-right">Factory 2 (m³)</th>
@@ -1072,33 +1072,33 @@ export default function WaterReport() {
                   {historyRows.map((row) => (
                     <tr
                       key={row.date}
-                      className={`hover:bg-[#f8fbff] dark:hover:bg-slate-900/50 ${
-                        row.date === selectedDate ? "bg-[#e8f3ff]/60 dark:bg-sky-950/30" : ""
+                      className={`hover:bg-slate-50/70 dark:hover:bg-slate-900/50 ${
+                        row.date === selectedDate ? "bg-sky-50/70 dark:bg-sky-950/30" : ""
                       }`}
                     >
-                      <td className="py-2 px-2.5 font-mono font-extrabold text-[#002b5c] dark:text-slate-100 whitespace-nowrap">
+                      <td className="py-2 px-2.5 font-mono font-extrabold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                         {row.date}
                       </td>
-                      <td className="py-2 px-2 text-center font-mono font-bold text-[#47729f] dark:text-slate-300">
+                      <td className="py-2 px-2 text-center font-mono font-bold text-slate-500 dark:text-slate-300">
                         {row.filledCount} / 15
                       </td>
-                      <td className="py-2 px-2 text-right font-mono font-bold text-[#1f6fb5] dark:text-sky-400">
+                      <td className="py-2 px-2 text-right font-mono font-bold text-sky-600 dark:text-sky-400">
                         {row.factory2M3 !== null ? formatIdNum(row.factory2M3, 1) : "-"}
                       </td>
                       <td className="py-2 px-2 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
                         {row.factory1M3 !== null ? formatIdNum(row.factory1M3, 1) : "-"}
                       </td>
-                      <td className="py-2 px-2 text-right font-mono font-extrabold text-[#002b5c] dark:text-white">
+                      <td className="py-2 px-2 text-right font-mono font-extrabold text-slate-900 dark:text-white">
                         {row.totalM3 !== null ? formatIdNum(row.totalM3, 1) : "-"}
                       </td>
-                      <td className="py-2 px-2 text-[#47729f] dark:text-slate-300 whitespace-nowrap">
+                      <td className="py-2 px-2 text-slate-500 dark:text-slate-300 whitespace-nowrap">
                         {row.enteredBy || "-"}
                       </td>
                       <td className="py-2 px-2 text-right whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => handleDateChange(row.date)}
-                          className="px-2.5 py-1 rounded-md text-[11px] font-extrabold bg-[#e8f3ff] hover:bg-[#d6e9ff] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#1f6fb5] dark:text-sky-300 cursor-pointer transition"
+                          className="px-2.5 py-1 rounded-md text-[11px] font-extrabold bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 cursor-pointer transition"
                         >
                           {row.date === selectedDate
                             ? isEn
@@ -1125,13 +1125,13 @@ export default function WaterReport() {
           onClick={() => setConfirmDeleteOpen(false)}
         >
           <div
-            className="relative w-[420px] max-w-full max-h-[90vh] overflow-y-auto rounded-2xl border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl"
+            className="relative w-[420px] max-w-full max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-extrabold text-[#002b5c] dark:text-white">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
               {isEn ? "Delete Report Entries?" : "Hapus Data Laporan?"}
             </h3>
-            <p className="mt-2 text-xs text-[#47729f] dark:text-slate-300 leading-relaxed">
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-300 leading-relaxed">
               {isEn
                 ? `All manual distribution inputs for ${selectedDate} will be permanently deleted. Empty values will display as '-' on Water Distribution.`
                 : `Seluruh data input distribusi air untuk tanggal ${selectedDate} akan dihapus permanen. Data yang kosong akan tampil '-' di halaman Distribusi Air.`}

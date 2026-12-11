@@ -1,9 +1,28 @@
+import { getJson } from "../services/api.client";
+
 export type PowerMeterInfo = {
   name: string;
   model: string;
   category?: string;
   location?: string;
   diewonName?: string;
+  groupId?: string;
+  area?: string;
+  isDynamic?: boolean;
+};
+
+export type PmRegistryEntry = {
+  pmId: string;
+  name: string;
+  factory: string;
+  groupId: string;
+  area: string;
+  model?: string;
+  category?: string;
+  department?: string;
+  endpointUrl?: string;
+  isDynamic?: boolean;
+  registeredAt?: string | null;
 };
 
 export const PM_NAME_MAPPING: Record<string, PowerMeterInfo> = {
@@ -86,14 +105,57 @@ export const PM_NAME_MAPPING: Record<string, PowerMeterInfo> = {
   Feeder_WF2_PM5500: { name: "incoming cubicle WF2", model: "PM5560", category: "Feeder WF2", location: "Factory 2" }
 };
 
+// Runtime overlay populated from PostgreSQL Master PM Registry (/config/electricity/pm-registry)
+const DYNAMIC_PM_MAPPING: Record<string, PowerMeterInfo> = {};
+
+export const syncDynamicPmMapping = (entries: PmRegistryEntry[]): void => {
+  if (!Array.isArray(entries)) return;
+  for (const item of entries) {
+    const pmId = String(item?.pmId || "").trim().toUpperCase();
+    if (!pmId) continue;
+    const info: PowerMeterInfo = {
+      name: item.name || pmId,
+      model: item.model || PM_NAME_MAPPING[pmId]?.model || "Power Meter",
+      category: item.area || item.category || PM_NAME_MAPPING[pmId]?.category || "Sub-Distribution",
+      location: item.factory || PM_NAME_MAPPING[pmId]?.location || "Factory Utility",
+      diewonName: item.name || pmId,
+      groupId: item.groupId,
+      area: item.area,
+      isDynamic: Boolean(item.isDynamic)
+    };
+    DYNAMIC_PM_MAPPING[pmId] = info;
+    // Also index numeric suffix for legacy callers passing numeric strings (e.g. "190")
+    const numOnly = pmId.replace(/^PM/i, "");
+    if (/^\d+$/.test(numOnly)) {
+      DYNAMIC_PM_MAPPING[numOnly] = info;
+    }
+  }
+};
+
+export const fetchAndSyncPmRegistry = async (): Promise<PmRegistryEntry[]> => {
+  try {
+    const res = await getJson<{ success?: boolean; data?: PmRegistryEntry[] }>("/config/electricity/pm-registry");
+    if (res?.data && Array.isArray(res.data)) {
+      syncDynamicPmMapping(res.data);
+      return res.data;
+    }
+  } catch {
+    // Non-fatal; fall back to static PM_NAME_MAPPING
+  }
+  return [];
+};
+
 export const getPmInfo = (pmId: string): PowerMeterInfo => {
   const normalized = (pmId || "").trim();
+  const upper = normalized.toUpperCase();
+  if (DYNAMIC_PM_MAPPING[upper]) return DYNAMIC_PM_MAPPING[upper];
+  if (DYNAMIC_PM_MAPPING[normalized]) return DYNAMIC_PM_MAPPING[normalized];
   if (PM_NAME_MAPPING[normalized]) return PM_NAME_MAPPING[normalized];
-  if (PM_NAME_MAPPING[normalized.toUpperCase()]) return PM_NAME_MAPPING[normalized.toUpperCase()];
+  if (PM_NAME_MAPPING[upper]) return PM_NAME_MAPPING[upper];
 
   // Return fallback formatted name if not explicitly mapped
   return {
-    name: normalized.toUpperCase(),
+    name: upper || "POWER METER",
     model: "Power Meter",
     category: "Sub-Distribution",
     location: "Factory Utility"

@@ -2846,7 +2846,7 @@ async function doComputeEquipmentMonthlyBatch(
 
   try {
     const customConfigRes = await pool.query(`
-      SELECT config_key, label, value FROM electricity_config WHERE config_type = 'equipment_display'
+      SELECT config_key, label, value FROM electricity_config WHERE config_type IN ('pm_registry', 'equipment_display')
     `);
     for (const row of customConfigRes.rows) {
       const val = row.value || {};
@@ -2999,7 +2999,7 @@ async function doComputeEquipmentMonthlyBatch(
   // Also map custom equipment alias keys
   try {
     const customConfigRes = await pool.query(`
-      SELECT config_key, label, value FROM electricity_config WHERE config_type = 'equipment_display'
+      SELECT config_key, label, value FROM electricity_config WHERE config_type IN ('pm_registry', 'equipment_display')
     `);
     for (const row of customConfigRes.rows) {
       const val = row.value || {};

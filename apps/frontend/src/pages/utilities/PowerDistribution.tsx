@@ -8,10 +8,14 @@ import { useSystemStore } from "../../store/system.store";
 import { getJson, postJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
 import { useAuthStore } from "../../store/auth.store";
-import { canAccessConfigAndAudit } from "../../utils/roles";
+import { canAccessConfigAndAudit, isSeniorUnitHeadOrAdmin } from "../../utils/roles";
 import { EwPowerMetersGrid } from "../../components/electricity/EwPowerMetersGrid";
+import {
+  SubDistributionConfigModal,
+  type SubDistributionDisplayItem
+} from "../../components/electricity/SubDistributionConfigModal";
 import type { ElectricPmItem } from "../../components/electricity/PmDetailModal";
-import { getPmSortIndex } from "../../data/pmMapping";
+import { fetchAndSyncPmRegistry, getPmSortIndex } from "../../data/pmMapping";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useConfigStore } from "../../store/config.store";
 
@@ -2401,12 +2405,66 @@ export default function PowerDistribution() {
   // Sub-Distribution Power Meters (EW23, EW21, EW22) — derived instantly from atomic snapshot
   const [selectedEwGroup, setSelectedEwGroup] = useState<"ew23" | "ew21" | "ew22">("ew23");
   const [allPowerMeters, setAllPowerMeters] = useState<ElectricPmItem[]>([]);
+  const [subDistItems, setSubDistItems] = useState<SubDistributionDisplayItem[]>([]);
+  const [subDistConfigLoaded, setSubDistConfigLoaded] = useState(false);
+  const [subDistModalOpen, setSubDistModalOpen] = useState(false);
+
+  const loadSubDistributionConfig = useCallback(async () => {
+    try {
+      await fetchAndSyncPmRegistry();
+      const res = await getJson<{ success: boolean; data: SubDistributionDisplayItem[] }>(
+        "/config/electricity/sub-distribution-items"
+      );
+      if (res?.data && Array.isArray(res.data)) {
+        setSubDistItems(res.data);
+        setSubDistConfigLoaded(true);
+      }
+    } catch {
+      // Non-fatal; fallback to showing all live EW meters
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSubDistributionConfig();
+    const socket = getSocket();
+    const handleSubDistSync = () => {
+      void loadSubDistributionConfig();
+    };
+    socket.on("electricity:sub_distribution_updated", handleSubDistSync);
+    socket.on("electricity:pm_registry_updated", handleSubDistSync);
+    return () => {
+      socket.off("electricity:sub_distribution_updated", handleSubDistSync);
+      socket.off("electricity:pm_registry_updated", handleSubDistSync);
+    };
+  }, [loadSubDistributionConfig]);
+
+  const subDistEnabledSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of subDistItems) {
+      if (item.enabled) {
+        set.add((item.pmId || item.config_key || "").trim().toUpperCase());
+      }
+    }
+    return set;
+  }, [subDistItems]);
+
+  const pendingNewSubDistCount = useMemo(
+    () =>
+      subDistItems.filter(
+        (item) => !item.enabled && Boolean(item.isDynamic || item.isRegisteredOnly)
+      ).length,
+    [subDistItems]
+  );
 
   const ewPowerMeters = useMemo(() => {
     return allPowerMeters
-      .filter((pm) => (pm.group_id || "").toLowerCase() === selectedEwGroup)
+      .filter((pm) => {
+        if ((pm.group_id || "").toLowerCase() !== selectedEwGroup) return false;
+        if (!subDistConfigLoaded) return true;
+        return subDistEnabledSet.has((pm.pm_id || "").trim().toUpperCase());
+      })
       .sort((a, b) => getPmSortIndex(a.pm_id) - getPmSortIndex(b.pm_id));
-  }, [allPowerMeters, selectedEwGroup]);
+  }, [allPowerMeters, selectedEwGroup, subDistConfigLoaded, subDistEnabledSet]);
 
   const toKv = (v: number | null | undefined): number | null => {
     if (v === null || v === undefined || isNaN(Number(v))) return null;
@@ -2836,6 +2894,7 @@ export default function PowerDistribution() {
 
   const role = useAuthStore((state) => state.user?.role ?? "user");
   const canAccessConfig = canAccessConfigAndAudit(role);
+  const canManageSubDist = isSeniorUnitHeadOrAdmin(role);
 
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -4208,23 +4267,41 @@ export default function PowerDistribution() {
             </h3>
           </div>
 
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            {(["ew23", "ew21", "ew22"] as const).map((grp) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageSubDist && (
               <button
-                key={grp}
-                onClick={() => {
-                  if (selectedEwGroup === grp) return;
-                  setSelectedEwGroup(grp);
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold uppercase transition-all cursor-pointer ${
-                  selectedEwGroup === grp
-                    ? "bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm"
-                    : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-                }`}
+                type="button"
+                onClick={() => setSubDistModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 text-xs font-bold transition cursor-pointer"
+                title="Kelola kartu Power Meter yang tampil di Sub-Distribution (Senior Unit Head & Admin)"
               >
-                {grp.toUpperCase()}
+                <span>⚙️ Kelola / Tambah PM</span>
+                {pendingNewSubDistCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-extrabold leading-none">
+                    +{pendingNewSubDistCount}
+                  </span>
+                )}
               </button>
-            ))}
+            )}
+
+            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {(["ew23", "ew21", "ew22"] as const).map((grp) => (
+                <button
+                  key={grp}
+                  onClick={() => {
+                    if (selectedEwGroup === grp) return;
+                    setSelectedEwGroup(grp);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold uppercase transition-all cursor-pointer ${
+                    selectedEwGroup === grp
+                      ? "bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
+                  }`}
+                >
+                  {grp.toUpperCase()}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -4678,6 +4755,15 @@ export default function PowerDistribution() {
         </div>,
         document.body
       )}
+
+      <SubDistributionConfigModal
+        isOpen={subDistModalOpen}
+        initialGroup={selectedEwGroup}
+        onClose={() => setSubDistModalOpen(false)}
+        onUpdated={() => {
+          void loadSubDistributionConfig();
+        }}
+      />
     </div>
   );
 }

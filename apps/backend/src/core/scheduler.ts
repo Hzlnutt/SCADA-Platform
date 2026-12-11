@@ -13,6 +13,11 @@ import {
 import { setLatestSolarLiveState, getLatestSolarLiveState, SolarLiveState } from "../modules/analytics/solar.analytics";
 import { clearElectricityAnalyticsCache, clearSolarAnalyticsCache } from "../modules/analytics/analytics.controller";
 import {
+  isKnownCatalogPm,
+  refreshDynamicPmCatalog,
+  resolvePmMeta
+} from "../modules/pm-health/pm-health.catalog";
+import {
   GAS_PB_BAR,
   GAS_TB_C,
   GAS_K_COEFF,
@@ -1427,6 +1432,19 @@ export const fetchLivePmEndpointSnapshot = async (
       }
     }
   }
+  if (!resolvedGroup || !EW_GROUP_PMS[resolvedGroup]) {
+    const dynMatch = cachedDynamicCustomPms.find(
+      (c) => c.pm_id.toUpperCase() === normId || c.pm_id.toUpperCase().replace(/^PM_(\d+)$/, "PM$1") === normId
+    );
+    if (dynMatch && (dynMatch.group_id === "ew21" || dynMatch.group_id === "ew22" || dynMatch.group_id === "ew23")) {
+      resolvedGroup = dynMatch.group_id;
+    } else {
+      const metaGrp = resolvePmMeta(normId).groupId?.toLowerCase();
+      if (metaGrp === "ew21" || metaGrp === "ew22" || metaGrp === "ew23") {
+        resolvedGroup = metaGrp;
+      }
+    }
+  }
 
   const ts = getSyncedNow();
 
@@ -2321,6 +2339,60 @@ const fetchApiData = async (endpoint: string) => {
   return null;
 };
 
+export const fetchEwEndpointRaw = async (
+  groupId: "ew21" | "ew22" | "ew23"
+): Promise<{ raw: any | null; source: "live_http" | "live_cache" | "unreachable" }> => {
+  const endpoint = `electric_${groupId}`;
+  try {
+    const live = await fetchApiData(endpoint);
+    if (live && typeof live === "object") {
+      latestRawApiData[endpoint] = { data: live, ts: Date.now() };
+      return { raw: live, source: "live_http" };
+    }
+  } catch {
+    // Fall back to recent in-memory raw cache below
+  }
+  const cached = latestRawApiData[endpoint];
+  if (cached?.data && Date.now() - cached.ts < 120_000) {
+    return { raw: cached.data, source: "live_cache" };
+  }
+  return { raw: null, source: "unreachable" };
+};
+
+export const discoverAllEwEndpointsRaw = async (): Promise<
+  Array<{
+    groupId: "ew21" | "ew22" | "ew23";
+    endpoint: string;
+    label: string;
+    suggestedFactory: "Factory 1" | "Factory 2";
+    reachable: boolean;
+    source: "live_http" | "live_cache" | "unreachable";
+    raw: any | null;
+  }>
+> => {
+  const defs: Array<{
+    groupId: "ew21" | "ew22" | "ew23";
+    endpoint: string;
+    label: string;
+    suggestedFactory: "Factory 1" | "Factory 2";
+  }> = [
+    { groupId: "ew21", endpoint: "electric_ew21", label: "EW21 (Factory 1)", suggestedFactory: "Factory 1" },
+    { groupId: "ew22", endpoint: "electric_ew22", label: "EW22 (Factory 2)", suggestedFactory: "Factory 2" },
+    { groupId: "ew23", endpoint: "electric_ew23", label: "EW23 (Factory 2 / Incoming)", suggestedFactory: "Factory 2" }
+  ];
+  return Promise.all(
+    defs.map(async (d) => {
+      const { raw, source } = await fetchEwEndpointRaw(d.groupId);
+      return {
+        ...d,
+        reachable: raw !== null,
+        source,
+        raw
+      };
+    })
+  );
+};
+
 export interface DynamicCustomPm {
   id: number;
   config_key: string;
@@ -2377,6 +2449,7 @@ export const refreshDynamicCustomPmSources = async (): Promise<void> => {
     }
     cachedDynamicCustomPms = list;
     lastDynamicPmFetch = Date.now();
+    await refreshDynamicPmCatalog().catch(() => {});
   } catch (err: any) {
     logger.warn(`Failed to refresh dynamic custom PM sources: ${err.message}`);
   }
@@ -2385,6 +2458,7 @@ export const refreshDynamicCustomPmSources = async (): Promise<void> => {
 const isRegisteredPmInSystem = (pmId: string): boolean => {
   const up = String(pmId || "").toUpperCase().trim();
   const norm = up.replace(/^PM_(\d+)$/, "PM$1");
+  if (isKnownCatalogPm(up) || isKnownCatalogPm(norm)) return true;
   for (const grp of Object.values(EW_GROUP_PMS)) {
     if (grp.includes(up) || grp.includes(norm)) return true;
   }

@@ -26,7 +26,7 @@ export function StaticApiBadge({ compact = false, label }: { compact?: boolean; 
           ? "Sensor / PLC API is not connected — no telemetry data available"
           : "API sensor / PLC belum tersambung — tidak ada data telemetri"
       }
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/35 whitespace-nowrap shrink-0 select-none"
+      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 whitespace-nowrap shrink-0 select-none"
     >
       <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
       <span>{text}</span>
@@ -59,11 +59,11 @@ export function WaterNoApiEmptyState({
 
   return (
     <div
-      className={`w-full h-full flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-rose-300/80 dark:border-rose-800/60 bg-rose-50/40 dark:bg-rose-950/15 ${
+      className={`w-full h-full flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/35 ${
         compact ? "p-4 min-h-[160px]" : "p-6 min-h-[220px]"
       }`}
     >
-      <div className="w-10 h-10 rounded-full bg-rose-500/12 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-2.5">
+      <div className="w-10 h-10 rounded-full bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-2.5">
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
           <path
             strokeLinecap="round"
@@ -72,10 +72,10 @@ export function WaterNoApiEmptyState({
           />
         </svg>
       </div>
-      <div className="text-xs sm:text-sm font-extrabold text-rose-700 dark:text-rose-300">
+      <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
         {heading}
       </div>
-      <p className="mt-1 max-w-md text-[11px] font-medium text-[#47729f] dark:text-slate-400">
+      <p className="mt-1 max-w-md text-xs font-medium text-slate-500 dark:text-slate-400">
         {desc}
       </p>
     </div>
@@ -99,10 +99,10 @@ export function WaterLiveBadge({ online, compact = false }: { online: boolean; c
             ? "Raw Water API standby / reconnecting"
             : "API Raw Water standby / menghubungkan ulang"
       }
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide border whitespace-nowrap shrink-0 select-none ${
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 select-none ${
         online
-          ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
-          : "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35"
+          ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30"
+          : "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30"
       }`}
     >
       <span
@@ -140,7 +140,7 @@ export function ManualDataBadge({ compact = false }: { compact?: boolean }) {
           ? "Real data from User Water Distribution Report (saved in PostgreSQL)"
           : "Data real dari input Laporan Distribusi Air user (tersimpan di PostgreSQL)"
       }
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold tracking-wide bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 whitespace-nowrap shrink-0 select-none"
+      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 whitespace-nowrap shrink-0 select-none"
     >
       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
       <span>
@@ -176,7 +176,7 @@ export function ReportEditIconLink({
     <Link
       to={to}
       title={tooltip}
-      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-[#e8f3ff] hover:bg-[#d3e8ff] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/35 transition shrink-0"
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 hover:border-sky-300 dark:hover:border-sky-600 transition shrink-0 shadow-2xs"
     >
       <svg className="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
         <path
@@ -191,7 +191,7 @@ export function ReportEditIconLink({
 }
 
 /**
- * Clean 5-tab sub-navigation strip for Utility Consumption -> Water:
+ * Uniform segmented navigation rail shared across all Water pages (matches BigDataSubNav & GasSubNav):
  * Overview (/air) | Distribusi Air (/air/distribusi) | EnPI/EnB (/air/enpi-enb) | Energy (/air/energy) | Laporan (/air/laporan)
  */
 export function WaterSubNav({
@@ -202,31 +202,39 @@ export function WaterSubNav({
   const { language } = useTranslation();
   const isEn = language === "en";
 
-  const tabCls = (isActive: boolean) =>
-    `px-3.5 py-2 rounded-t-lg text-xs font-extrabold tracking-wide transition-colors border-b-2 ${
-      isActive
-        ? "border-[#1f6fb5] dark:border-sky-400 text-[#002b5c] dark:text-sky-300 bg-[#e8f3ff]/70 dark:bg-sky-950/40"
-        : "border-transparent text-[#47729f] dark:text-slate-400 hover:text-[#002b5c] dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50"
-    }`;
+  const tabs: Array<{ id: "overview" | "distribution" | "enpi" | "energy" | "report"; to: string; label: string }> = [
+    { id: "overview", to: "/air", label: isEn ? "Overview (Deep Well)" : "Ikhtisar (Deep Well)" },
+    { id: "distribution", to: "/air/distribusi", label: isEn ? "Water Distribution" : "Distribusi Air" },
+    { id: "enpi", to: "/air/enpi-enb", label: "EnPI/EnB" },
+    { id: "energy", to: "/air/energy", label: "Energy" },
+    { id: "report", to: "/air/laporan", label: isEn ? "Report" : "Laporan" }
+  ];
 
   return (
-    <div className="mb-4 border-b border-[#acd3ff] dark:border-slate-800">
-      <nav className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin whitespace-nowrap py-1">
-        <Link to="/air" className={tabCls(active === "overview")}>
-          Overview (Deep Well)
-        </Link>
-        <Link to="/air/distribusi" className={tabCls(active === "distribution")}>
-          {isEn ? "Water Distribution" : "Distribusi Air"}
-        </Link>
-        <Link to="/air/enpi-enb" className={tabCls(active === "enpi")}>
-          EnPI/EnB
-        </Link>
-        <Link to="/air/energy" className={tabCls(active === "energy")}>
-          Energy
-        </Link>
-        <Link to="/air/laporan" className={tabCls(active === "report")}>
-          {isEn ? "Report" : "Laporan"}
-        </Link>
+    <div className="mb-1">
+      <nav className="inline-flex max-w-full items-center gap-1 overflow-x-auto scrollbar-thin whitespace-nowrap rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/90 dark:bg-slate-800/80 p-1">
+        {tabs.map((tab) => {
+          const isActive = tab.id === active;
+          if (isActive) {
+            return (
+              <span
+                key={tab.id}
+                className="inline-flex items-center px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-bold shadow-[0_2px_10px_rgba(2,132,199,0.28)]"
+              >
+                {tab.label}
+              </span>
+            );
+          }
+          return (
+            <Link
+              key={tab.id}
+              to={tab.to}
+              className="inline-flex items-center px-4 py-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700/80 hover:text-sky-700 dark:hover:text-white hover:shadow-sm text-sm font-semibold transition"
+            >
+              {tab.label}
+            </Link>
+          );
+        })}
       </nav>
     </div>
   );
@@ -272,7 +280,7 @@ export function TargetCircularGauge({
           strokeDashoffset={offset}
         />
       </svg>
-      <span className="absolute text-[10.5px] font-extrabold font-mono text-[#002b5c] dark:text-slate-100">
+      <span className="absolute text-[10.5px] font-extrabold font-mono text-slate-900 dark:text-slate-100">
         {percent.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%
       </span>
     </div>
@@ -296,22 +304,22 @@ export function CylindricalTankSvg({
   large?: boolean;
 }) {
   const hasLevel = levelPct !== null && Number.isFinite(levelPct);
-  const w = large ? 124 : 104;
-  const h = large ? 148 : 136;
-  const bodyTop = 22;
-  const bodyBottom = h - 18;
+  const w = large ? 144 : 126;
+  const h = large ? 172 : 158;
+  const bodyTop = 24;
+  const bodyBottom = h - 20;
   const bodyH = bodyBottom - bodyTop;
-  const fillH = hasLevel ? Math.max(8, (Math.min(100, Math.max(0, levelPct)) / 100) * bodyH) : 0;
+  const fillH = hasLevel ? Math.max(12, (Math.min(100, Math.max(0, levelPct)) / 100) * bodyH) : 0;
   const fillY = bodyBottom - fillH;
-  const rx = (w - 12) / 2;
+  const rx = (w - 14) / 2;
   const cx = w / 2;
   const gradId = `tank-body-${name.replace(/\W+/g, "")}`;
   const waterGradId = `tank-water-${name.replace(/\W+/g, "")}`;
 
   return (
     <div className="flex flex-col items-center select-none">
-      <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 leading-tight">{name}</div>
-      <div className="text-[10.5px] font-mono font-bold text-[#47729f] dark:text-slate-400 mb-1">
+      <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-tight">{name}</div>
+      <div className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 mb-1.5">
         {capacityL.toLocaleString("id-ID")} L
       </div>
       <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="drop-shadow-sm">
@@ -331,9 +339,9 @@ export function CylindricalTankSvg({
 
         {/* Tank Outer Cylinder Body */}
         <rect
-          x={6}
+          x={7}
           y={bodyTop}
-          width={w - 12}
+          width={w - 14}
           height={bodyH}
           fill={`url(#${gradId})`}
           stroke="#64748b"
@@ -344,7 +352,7 @@ export function CylindricalTankSvg({
         {hasLevel ? (
           <>
             {/* Water Fill Body */}
-            <rect x={7} y={fillY} width={w - 14} height={fillH} fill={`url(#${waterGradId})`} opacity="0.9" />
+            <rect x={8} y={fillY} width={w - 16} height={fillH} fill={`url(#${waterGradId})`} opacity="0.92" />
             {/* Water Bottom Ellipse */}
             <ellipse cx={cx} cy={bodyBottom} rx={rx - 1} ry={10} fill="#0369a1" stroke="#0284c7" strokeWidth="1" />
             {/* Water Surface Meniscus */}
@@ -358,29 +366,30 @@ export function CylindricalTankSvg({
         <ellipse cx={cx} cy={bodyTop} rx={rx} ry={11} fill="#cbd5e1" stroke="#64748b" strokeWidth="1.5" opacity="0.88" />
         <ellipse cx={cx} cy={bodyTop} rx={rx - 6} ry={7} fill="#f1f5f9" opacity="0.65" />
 
-        {/* Level Readout */}
+        {/* Level Readout (enlarged for crisp readability) */}
         {hasLevel ? (
           <>
             <text
               x={cx}
-              y={fillY + Math.min(fillH / 2 + 4, fillH - 18)}
+              y={fillY + Math.min(fillH / 2 + 5, fillH - 22)}
               textAnchor="middle"
               fill="#ffffff"
-              fontSize="16"
+              fontSize="20"
               fontWeight="800"
               fontFamily="ui-monospace, SFMono-Regular, monospace"
-              style={{ textShadow: "0 1px 4px rgba(0,0,0,0.45)" }}
+              style={{ textShadow: "0 1px 4px rgba(0,0,0,0.5)" }}
             >
               {levelPct.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%
             </text>
             <text
               x={cx}
-              y={fillY + Math.min(fillH / 2 + 19, fillH - 4)}
+              y={fillY + Math.min(fillH / 2 + 23, fillH - 4)}
               textAnchor="middle"
               fill="#e0f2fe"
-              fontSize="10"
+              fontSize="12"
               fontWeight="700"
               fontFamily="ui-monospace, SFMono-Regular, monospace"
+              style={{ textShadow: "0 1px 3px rgba(0,0,0,0.45)" }}
             >
               ({(volumeL ?? 0).toLocaleString("id-ID")} L)
             </text>
@@ -392,7 +401,7 @@ export function CylindricalTankSvg({
               y={bodyTop + bodyH / 2 - 2}
               textAnchor="middle"
               fill="#be123c"
-              fontSize="15"
+              fontSize="18"
               fontWeight="800"
               fontFamily="ui-monospace, SFMono-Regular, monospace"
             >
@@ -400,10 +409,10 @@ export function CylindricalTankSvg({
             </text>
             <text
               x={cx}
-              y={bodyTop + bodyH / 2 + 14}
+              y={bodyTop + bodyH / 2 + 16}
               textAnchor="middle"
               fill="#9f1239"
-              fontSize="9"
+              fontSize="11.5"
               fontWeight="800"
               fontFamily="ui-sans-serif, system-ui, sans-serif"
             >
@@ -417,7 +426,7 @@ export function CylindricalTankSvg({
 }
 
 /**
- * Consistent "Perbesar / Enlarge" button matching WH-7 & Electricity diagrams/charts
+ * Consistent "Perbesar / Enlarge" button matching BigData, Electricity & Gas diagrams/charts
  */
 export function ZoomExpandButton({
   onClick,
@@ -432,10 +441,10 @@ export function ZoomExpandButton({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-[#e8f3ff] hover:bg-[#d6e9ff] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#1f6fb5] dark:text-sky-300 border border-[#acd3ff] dark:border-sky-500/30 transition cursor-pointer shrink-0"
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-sky-300 dark:hover:border-sky-600 transition cursor-pointer shrink-0 shadow-2xs"
       title={text}
     >
-      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.3">
+      <svg className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
         <path strokeLinecap="round" strokeLinejoin="round" d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4" />
       </svg>
       <span>{text}</span>
@@ -459,7 +468,7 @@ export function WaterZoomModal({
   onClose: () => void;
   title: string;
   subtitle?: string;
-  badge?: "static" | "manual" | "none";
+  badge?: "live" | "static" | "manual" | "none";
   headerExtra?: ReactNode;
   children: ReactNode;
 }) {
@@ -488,21 +497,22 @@ export function WaterZoomModal({
       onClick={onClose}
     >
       <div
-        className="relative w-[94vw] max-w-[1440px] max-h-[90vh] bg-white dark:bg-slate-900 border border-[#acd3ff] dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="relative w-[94vw] max-w-[1440px] max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-[#f8fbff] dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm sm:text-base font-extrabold text-[#002b5c] dark:text-white uppercase tracking-wide">
+              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
                 {title}
               </h3>
+              {badge === "live" && <WaterLiveBadge online compact />}
               {badge === "static" && <StaticApiBadge compact />}
               {badge === "manual" && <ManualDataBadge compact />}
             </div>
             {subtitle && (
-              <p className="text-[11px] font-medium text-[#47729f] dark:text-slate-400 mt-0.5">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
                 {subtitle}
               </p>
             )}
@@ -513,7 +523,7 @@ export function WaterZoomModal({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
             >
               <span>✕</span>
               <span>{isEn ? "Close" : "Tutup"}</span>
