@@ -328,12 +328,15 @@ export function classifyWeatherCondition(params: {
   // CRITICAL: When live rooftop PLTS confirms a dark storm sky (pvRatio <= 0.28, both inverters ON),
   // never let dry GFS surface humidity or coastal Juanda (WARR, 28 km away) veto genuine Pandaan rain!
   const isRainOrTrace = code >= 51 || precip >= DRIZZLE_THRESHOLD_MM_H;
-  // Rooftop PLTS bright-sky shield ALWAYS applies when solar roof receives strong daylight (>=30% clear-sky,
-  // e.g. 420-1,660 kW on PT Widatra's 1.8 MWp array) — active rainfall over the factory roof consistently
-  // suppresses PV below ~25% clear-sky. Never let off-site airport METAR (WARR, 28 km away) override
-  // actual bright daylight measured directly on the factory roof!
+  // Rooftop PLTS bright-sky shield ALWAYS applies when solar roof receives strong daylight
+  // (>=28% clear-sky for light forecast rain <3.5 mm/h, or >=30% for heavier <4.5 mm/h) — active rainfall
+  // over PT Widatra's 1.8 MWp roof consistently suppresses PV to <=25% clear-sky. Never let off-site
+  // forecasts or airport METAR (WARR, 28 km away) override actual bright daylight measured on the roof!
   const factoryPvProvesBrightSky =
-    params.isDay && pvBothOnline && pvRatio !== null && pvRatio >= 0.30 && precip < 4.5;
+    params.isDay &&
+    pvBothOnline &&
+    pvRatio !== null &&
+    ((pvRatio >= 0.28 && precip < 3.5) || (pvRatio >= 0.30 && precip < 4.5));
 
   const localRainCorroborated =
     !factoryPvProvesBrightSky &&
@@ -810,14 +813,14 @@ async function getBmkgSidomuktiForecast(): Promise<BmkgLocalForecast | null> {
 
     const nowMs = Date.now();
     // Pick the active 3-hour BMKG slot covering current time: prefer past/current slots (0..180 min ago)
-    // and only accept an upcoming future slot within 45 minutes so e.g. a 15:00 forecast never triggers early at 13:30!
+    // and only accept an upcoming future slot within 10 minutes so e.g. a 15:00 forecast never triggers early!
     let best: any = null;
     let bestScore = Infinity;
     for (const s of slots) {
       const dtMs = Date.parse(s.datetime || s.utc_datetime || "");
       if (!Number.isFinite(dtMs)) continue;
       const ageMs = nowMs - dtMs; // positive = slot started in the past, negative = future slot
-      if (ageMs < -45 * 60_000 || ageMs > 3.5 * 3600_000) continue;
+      if (ageMs < -10 * 60_000 || ageMs > 3.5 * 3600_000) continue;
       const score = ageMs >= 0 ? ageMs : Math.abs(ageMs) + 30 * 60_000;
       if (score < bestScore) {
         bestScore = score;
@@ -914,6 +917,33 @@ async function getNearbyMetarGroundTruth(): Promise<MetarGroundTruth | null> {
   }
 }
 
+async function ensureCachedPvPeakKw(): Promise<number> {
+  if (Date.now() - cachedPvPeakAt <= 3600_000 && cachedPvPeakAt > 0) {
+    return cachedPvPeakKw;
+  }
+  try {
+    const pool = getPostgresPool();
+    const peakRes = await pool.query(`
+      SELECT COALESCE(MAX(poi1_kw), 0)::float + COALESCE(MAX(poi2_kw), 0)::float AS peak_kw
+      FROM (
+        SELECT
+          t_stamp,
+          MAX(CASE WHEN poi_id = 'POI_1' THEN active_power END) AS poi1_kw,
+          MAX(CASE WHEN poi_id = 'POI_2' THEN active_power END) AS poi2_kw
+        FROM electric_plts_telemetry
+        WHERE t_stamp >= ((NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '30 days')
+        GROUP BY t_stamp
+      ) sub
+    `);
+    const peakKw = Number(peakRes.rows[0]?.peak_kw || 0);
+    if (peakKw >= 300) cachedPvPeakKw = peakKw;
+    cachedPvPeakAt = Date.now();
+  } catch {
+    // Keep existing calibrated peak fallback
+  }
+  return cachedPvPeakKw;
+}
+
 /**
  * Computes the ratio of live rooftop PLTS active power (POI_1 + POI_2) to the expected
  * clear-sky solar bell curve for Sidomukti, Pandaan.
@@ -930,23 +960,7 @@ async function getLiveFactoryPvClearSkyRatio(hour: number, minute: number): Prom
   try {
     const pool = getPostgresPool();
     // Auto-calibrate installed PLTS peak capacity from last 30 days (cached 1h)
-    if (Date.now() - cachedPvPeakAt > 3600_000) {
-      const peakRes = await pool.query(`
-        SELECT COALESCE(MAX(poi1_kw), 0)::float + COALESCE(MAX(poi2_kw), 0)::float AS peak_kw
-        FROM (
-          SELECT
-            t_stamp,
-            MAX(CASE WHEN poi_id = 'POI_1' THEN active_power END) AS poi1_kw,
-            MAX(CASE WHEN poi_id = 'POI_2' THEN active_power END) AS poi2_kw
-          FROM electric_plts_telemetry
-          WHERE t_stamp >= ((NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '30 days')
-          GROUP BY t_stamp
-        ) sub
-      `);
-      const peakKw = Number(peakRes.rows[0]?.peak_kw || 0);
-      if (peakKw >= 300) cachedPvPeakKw = peakKw;
-      cachedPvPeakAt = Date.now();
-    }
+    const peakKw = await ensureCachedPvPeakKw();
 
     const wibNow = getWibNowParts();
     const liveRes = await pool.query(
@@ -977,7 +991,7 @@ async function getLiveFactoryPvClearSkyRatio(hour: number, minute: number): Prom
     const solarElev = Math.sin(((hDec - 5.5) / 12) * Math.PI);
     if (solarElev <= 0.25) return null;
 
-    const expectedClearSkyKw = cachedPvPeakKw * solarElev;
+    const expectedClearSkyKw = peakKw * solarElev;
     if (expectedClearSkyKw <= 100) return null;
     return {
       ratio: Number((liveKw / expectedClearSkyKw).toFixed(2)),
@@ -1077,13 +1091,13 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
   });
 
   // Distinguish rooftop PV regimes (only when BOTH POI_1 & POI_2 are online):
-  // - Bright sky (>= 30% clear-sky, e.g. 420-1,660 kW midday): actively vetoes forecast/off-site rain!
+  // - Bright sky (>= 28% clear-sky, e.g. 355-1,660 kW midday/afternoon): actively vetoes forecast/off-site light rain!
   // - Rain-dark sky (<= 25% clear-sky, e.g. 140-420 kW midday rain): allows high-res best_match (>=0.8 mm/h)
   //   corroborated by >=1 primary source (ECMWF >=0.3, BMKG, or MET Norway) to confirm local rain even when
   //   coarse GFS/ICON miss it.
   // - Storm-core blackout (<= 8% clear-sky, e.g. 7-80 kW heavy downpour): strongest local rain corroboration.
   const pvProvesBrightSky =
-    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio >= 0.30;
+    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio >= 0.28;
   const pvConfirmsDarkRainSky =
     isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.25;
   const pvConfirmsStormCore =
@@ -1923,14 +1937,274 @@ async function ensureArchiveWeatherForRange(startDate: string, endDate: string):
   }
 }
 
+/**
+ * One-time, strictly idempotent recalibration of weather cache rows ONLY (`plts_weather_minute`
+ * and `plts_weather_hourly`) for 2026-12-11 11:00–14:19 WIB that were saved prior to the
+ * rooftop PLTS rain-calibration fix (`da92f18`).
+ * SAFETY INVARIANT: strictly READ-ONLY against `electric_plts_telemetry*` — never writes to any
+ * SCADA telemetry table. Skips immediately in <1 ms once `+cal2` rows are present.
+ */
+export async function recalibratePreFixDec11WeatherCache(): Promise<{ updatedMinutes: number; hoursRolled: number }> {
+  const TARGET_DATE = "2026-12-11";
+  const START_TS = `${TARGET_DATE} 11:00:00`;
+  const END_TS = `${TARGET_DATE} 14:40:59`;
+  const MARKER = "+cal3";
+
+  try {
+    const pool = getPostgresPool();
+    const pendingRes = await pool.query(
+      `
+      SELECT COUNT(*)::int AS cnt
+      FROM plts_weather_minute
+      WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+        AND COALESCE(source, '') NOT LIKE $3
+      `,
+      [START_TS, END_TS, `%${MARKER}%`]
+    );
+    if (Number(pendingRes.rows[0]?.cnt || 0) === 0) {
+      return { updatedMinutes: 0, hoursRolled: 0 };
+    }
+
+    const [peakKw, pvMinuteMap, wxRowsRes, bestRes, ecmwfRes] = await Promise.all([
+      ensureCachedPvPeakKw(),
+      loadPltsMinutePvMap(TARGET_DATE),
+      pool.query(
+        `
+        SELECT
+          to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') AS t_stamp_str,
+          weather_code, weather_key, weather_label,
+          temperature_c::float AS temperature_c,
+          humidity_pct::float AS humidity_pct,
+          cloud_cover_pct::float AS cloud_cover_pct,
+          effective_cloud_pct::float AS effective_cloud_pct,
+          precipitation_mm::float AS precipitation_mm,
+          solar_radiation_wm2::float AS solar_radiation_wm2,
+          direct_radiation_wm2::float AS direct_radiation_wm2,
+          is_day, source
+        FROM plts_weather_minute
+        WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+        ORDER BY t_stamp ASC
+        `,
+        [START_TS, END_TS]
+      ),
+      fetchJsonWithTimeout(
+        `https://api.open-meteo.com/v1/forecast?latitude=${FACTORY_WEATHER_LOCATION.lat}` +
+          `&longitude=${FACTORY_WEATHER_LOCATION.lon}` +
+          `&minutely_15=temperature_2m,precipitation,weather_code,cloud_cover,shortwave_radiation,direct_radiation` +
+          `&hourly=temperature_2m,relative_humidity_2m,precipitation,weather_code,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high` +
+          `&timezone=Asia%2FJakarta&past_days=2&forecast_days=1`,
+        8000
+      ).catch(() => null),
+      fetchJsonWithTimeout(
+        `https://api.open-meteo.com/v1/forecast?latitude=${FACTORY_WEATHER_LOCATION.lat}` +
+          `&longitude=${FACTORY_WEATHER_LOCATION.lon}` +
+          `&models=ecmwf_ifs025&hourly=temperature_2m,relative_humidity_2m,precipitation,weather_code,cloud_cover` +
+          `&timezone=Asia%2FJakarta&past_days=2&forecast_days=1`,
+        8000
+      ).catch(() => null),
+    ]);
+
+    if (wxRowsRes.rows.length === 0 || pvMinuteMap.size === 0 || !bestRes || !ecmwfRes) {
+      return { updatedMinutes: 0, hoursRolled: 0 };
+    }
+
+    const best15m = new Map<string, { code: number; precipHr: number; tempC: number | null; cloudPct: number | null }>();
+    const mTimes: string[] = bestRes?.minutely_15?.time || [];
+    for (let i = 0; i < mTimes.length; i++) {
+      if (!mTimes[i].startsWith(`${TARGET_DATE}T`)) continue;
+      const hm = mTimes[i].slice(11, 16);
+      best15m.set(hm, {
+        code: Number(bestRes.minutely_15.weather_code?.[i] ?? 0),
+        precipHr: normalizePrecipToHourlyMm(toNum(bestRes.minutely_15.precipitation?.[i]), 900),
+        tempC: round1(toNum(bestRes.minutely_15.temperature_2m?.[i])),
+        cloudPct: round1(toNum(bestRes.minutely_15.cloud_cover?.[i])),
+      });
+    }
+
+    const bestHourly = new Map<
+      number,
+      { code: number; precipHr: number; tempC: number | null; humPct: number | null; cloudPct: number | null; low: number | null; mid: number | null; high: number | null }
+    >();
+    const bhTimes: string[] = bestRes?.hourly?.time || [];
+    for (let i = 0; i < bhTimes.length; i++) {
+      if (!bhTimes[i].startsWith(`${TARGET_DATE}T`)) continue;
+      const hr = parseInt(bhTimes[i].slice(11, 13), 10);
+      bestHourly.set(hr, {
+        code: Number(bestRes.hourly.weather_code?.[i] ?? 0),
+        precipHr: Math.max(0, toNum(bestRes.hourly.precipitation?.[i]) ?? 0),
+        tempC: round1(toNum(bestRes.hourly.temperature_2m?.[i])),
+        humPct: round1(toNum(bestRes.hourly.relative_humidity_2m?.[i])),
+        cloudPct: round1(toNum(bestRes.hourly.cloud_cover?.[i])),
+        low: toNum(bestRes.hourly.cloud_cover_low?.[i]),
+        mid: toNum(bestRes.hourly.cloud_cover_mid?.[i]),
+        high: toNum(bestRes.hourly.cloud_cover_high?.[i]),
+      });
+    }
+
+    const ecmwfHourly = new Map<number, { precipHr: number; tempC: number | null; humPct: number | null }>();
+    const ehTimes: string[] = ecmwfRes?.hourly?.time || [];
+    for (let i = 0; i < ehTimes.length; i++) {
+      if (!ehTimes[i].startsWith(`${TARGET_DATE}T`)) continue;
+      const hr = parseInt(ehTimes[i].slice(11, 13), 10);
+      ecmwfHourly.set(hr, {
+        precipHr: Math.max(0, toNum(ecmwfRes.hourly.precipitation?.[i]) ?? 0),
+        tempC: round1(toNum(ecmwfRes.hourly.temperature_2m?.[i])),
+        humPct: round1(toNum(ecmwfRes.hourly.relative_humidity_2m?.[i])),
+      });
+    }
+
+    if (!bestHourly.has(11) || !ecmwfHourly.has(11)) {
+      return { updatedMinutes: 0, hoursRolled: 0 };
+    }
+
+    const isRainKey = (k: string) =>
+      k === "drizzle" || k === "rain_light" || k === "rain_moderate" || k === "rain_heavy" || k === "thunderstorm";
+
+    let updatedMinutes = 0;
+    for (const row of wxRowsRes.rows) {
+      const ts = String(row.t_stamp_str);
+      const existingSource = String(row.source || "ensemble");
+      if (existingSource.includes(MARKER)) continue;
+
+      const timePart = ts.split(" ")[1] || "00:00:00";
+      const hr = parseInt(timePart.split(":")[0] || "0", 10);
+      const mi = parseInt(timePart.split(":")[1] || "0", 10);
+      const hDec = hr + mi / 60;
+      const solarElev = Math.sin(((hDec - 5.5) / 12) * Math.PI);
+      const pv = pvMinuteMap.get(ts);
+      const pvBothOnline = Boolean(pv?.bothOnline);
+      const pvRatio =
+        pv && pv.totalKw > 5 && solarElev > 0.25 && peakKw * solarElev > 100
+          ? Number((pv.totalKw / (peakKw * solarElev)).toFixed(2))
+          : null;
+
+      const slotHm = `${pad2(hr)}:${pad2(Math.floor(mi / 15) * 15)}`;
+      const s15 = best15m.get(slotHm);
+      const bh = bestHourly.get(hr);
+      const eh = ecmwfHourly.get(hr);
+
+      let nextCode = Number(row.weather_code);
+      let nextKey = row.weather_key as PltsWeatherKey;
+      let nextLabel = String(row.weather_label);
+      let nextTemp = toNum(row.temperature_c);
+      let nextHum = toNum(row.humidity_pct);
+      let nextCloud = toNum(row.cloud_cover_pct);
+      let nextEffCloud = toNum(row.effective_cloud_pct);
+      let nextPrecip = Math.max(0, toNum(row.precipitation_mm) ?? 0);
+
+      // Case 1: Bright rooftop PLTS (>=28% for light rain <3.5 mm/h or >=30% for <4.5 mm/h) vetoes false pre-fix rain (e.g. 13:27–14:36)
+      if (
+        pvBothOnline &&
+        pvRatio !== null &&
+        isRainKey(nextKey) &&
+        ((pvRatio >= 0.28 && nextPrecip < 3.5) || (pvRatio >= 0.30 && nextPrecip < 4.5))
+      ) {
+        const classified = classifyWeatherCondition({
+          weatherCode: 3,
+          precipitationMm: 0,
+          humidityPct: nextHum,
+          cloudCoverPct: nextCloud ?? nextEffCloud ?? 75,
+          shortwaveRadiationWm2: toNum(row.solar_radiation_wm2),
+          directRadiationWm2: toNum(row.direct_radiation_wm2),
+          isDay: true,
+          pvClearSkyRatio: pvRatio,
+          pvBothOnline: true,
+        });
+        nextCode = classified.weatherCode;
+        nextKey = classified.weatherKey;
+        nextLabel = classified.label;
+        nextEffCloud = classified.effectiveCloudPct ?? nextEffCloud;
+        nextPrecip = 0;
+      }
+      // Case 2: Dark/dimmed rooftop PLTS (<28% clear-sky, both inverters online) during primary-confirmed rain (11:00–12:30)
+      else if (
+        pvBothOnline &&
+        pvRatio !== null &&
+        pvRatio < 0.28 &&
+        bh &&
+        bh.precipHr >= 0.8 &&
+        eh &&
+        eh.precipHr >= 0.3
+      ) {
+        const use15m = Boolean(s15 && s15.precipHr >= 0.8);
+        const rainRate = use15m ? s15!.precipHr : bh.precipHr;
+        const rainCode = use15m ? s15!.code : bh.code;
+        const rainTemp = round1(medianNums([use15m ? s15!.tempC : bh.tempC, eh.tempC])) ?? nextTemp;
+        const rainHum = round1(Math.max(nextHum ?? 0, bh.humPct ?? 0, eh.humPct ?? 0, 74));
+        const rainCloud = round1(Math.max(nextCloud ?? 0, s15?.cloudPct ?? 0, bh.cloudPct ?? 0, 82));
+
+        const classified = classifyWeatherCondition({
+          weatherCode: rainCode,
+          precipitationMm: rainRate,
+          humidityPct: rainHum,
+          cloudCoverPct: rainCloud,
+          cloudLowPct: bh.low,
+          cloudMidPct: bh.mid,
+          cloudHighPct: bh.high,
+          shortwaveRadiationWm2: toNum(row.solar_radiation_wm2),
+          directRadiationWm2: toNum(row.direct_radiation_wm2),
+          isDay: true,
+          pvClearSkyRatio: pvRatio,
+          pvBothOnline: true,
+          pvConfirmsDarkRainSky: true,
+        });
+        nextCode = classified.weatherCode;
+        nextKey = classified.weatherKey;
+        nextLabel = classified.label;
+        nextTemp = rainTemp;
+        nextHum = rainHum;
+        nextCloud = rainCloud;
+        nextEffCloud = classified.effectiveCloudPct ?? Math.max(nextEffCloud ?? 85, 85);
+        nextPrecip = round1(classified.effectivePrecipMm) ?? 0;
+      }
+
+      const baseSource = existingSource.replace(/\+cal\d+/g, "").slice(0, 40 - MARKER.length);
+      const nextSource = `${baseSource}${MARKER}`;
+      await pool.query(
+        `
+        UPDATE plts_weather_minute
+        SET weather_code = $2,
+            weather_key = $3,
+            weather_label = $4,
+            temperature_c = $5,
+            humidity_pct = $6,
+            cloud_cover_pct = $7,
+            effective_cloud_pct = $8,
+            precipitation_mm = $9,
+            source = $10
+        WHERE t_stamp = $1::timestamp
+        `,
+        [ts, nextCode, nextKey, nextLabel, nextTemp, nextHum, nextCloud, nextEffCloud, nextPrecip, nextSource]
+      );
+      updatedMinutes += 1;
+    }
+
+    const hoursToRoll = [11, 12, 13, 14];
+    for (const h of hoursToRoll) {
+      await rollupWeatherHourFromMinutes(TARGET_DATE, h);
+    }
+
+    logger.info(
+      { targetDate: TARGET_DATE, updatedMinutes, hoursRolled: hoursToRoll.length },
+      "[PLTS-Weather] Recalibrated pre-fix 2026-12-11 11:00–14:19 weather cache using rooftop PLTS + primary NWP"
+    );
+    return { updatedMinutes, hoursRolled: hoursToRoll.length };
+  } catch (err: any) {
+    logger.warn(`[PLTS-Weather] Pre-fix weather cache recalibration skipped: ${err?.message || err}`);
+    return { updatedMinutes: 0, hoursRolled: 0 };
+  }
+}
+
 export function startPltsWeatherPolling(): void {
   if (weatherPollerStarted) return;
   weatherPollerStarted = true;
 
-  // Initial non-blocking startup sequence: record live ensemble first, then backfill recent 2 days sequentially
+  // Initial non-blocking startup sequence: record live ensemble first, then recalibrate any pre-fix weather cache & backfill recent 2 days
   const initTimer = setTimeout(() => {
     void recordCurrentPltsWeatherMinute().finally(() => {
-      void backfillRecentPltsWeather();
+      void recalibratePreFixDec11WeatherCache().finally(() => {
+        void backfillRecentPltsWeather();
+      });
     });
   }, 1500);
   initTimer.unref?.();
@@ -1991,6 +2265,111 @@ export async function getLatestPltsWeatherSnapshot(): Promise<PltsLiveWeatherSna
 }
 
 const archivePvHourlyCache = new Map<string, { fetchedAt: number; map: Map<string, number> }>();
+const minutePvMapCache = new Map<string, { fetchedAt: number; map: Map<string, { totalKw: number; bothOnline: boolean }> }>();
+
+/**
+ * Strictly READ-ONLY loader of minute-level rooftop PLTS active power (POI_1 + POI_2) for a single WIB date.
+ * Used for display-layer weather cross-checking and weather-cache recalibration without ever mutating PLTS tables.
+ */
+async function loadPltsMinutePvMap(
+  dateStr: string
+): Promise<Map<string, { totalKw: number; bothOnline: boolean }>> {
+  const wibToday = getWibNowParts().dateStr;
+  const ttlMs = dateStr === wibToday ? 30_000 : 10 * 60_000;
+  const cached = minutePvMapCache.get(dateStr);
+  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
+    return cached.map;
+  }
+
+  const map = new Map<string, { totalKw: number; bothOnline: boolean }>();
+  try {
+    const pool = getPostgresPool();
+    const res = await pool.query(
+      `
+      SELECT
+        to_char(date_trunc('minute', t_stamp), 'YYYY-MM-DD HH24:MI:00') AS m_ts,
+        MAX(CASE WHEN poi_id = 'POI_1' THEN COALESCE(active_power, 0) END)::float AS poi1_kw,
+        MAX(CASE WHEN poi_id = 'POI_2' THEN COALESCE(active_power, 0) END)::float AS poi2_kw
+      FROM electric_plts_telemetry_minute
+      WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+        AND poi_id IN ('POI_1', 'POI_2')
+      GROUP BY 1
+      `,
+      [`${dateStr} 06:00:00`, `${dateStr} 17:59:59`]
+    );
+    for (const r of res.rows) {
+      const p1 = Number(r.poi1_kw || 0);
+      const p2 = Number(r.poi2_kw || 0);
+      map.set(String(r.m_ts), {
+        totalKw: p1 + p2,
+        bothOnline: p1 >= 2 && p2 >= 2,
+      });
+    }
+  } catch {
+    // Non-fatal: fall back to stored weather rows without PV cross-check
+  }
+  minutePvMapCache.set(dateStr, { fetchedAt: Date.now(), map });
+  return map;
+}
+
+/**
+ * Read-only display-layer cross-check for per-minute weather rows against actual rooftop PLTS output.
+ * Prevents any historical false-rain minute (saved when rooftop PV was bright >=30% clear-sky with both
+ * inverters online and precip < 4.5 mm/h) from showing rain on charts/tooltips without mutating PostgreSQL.
+ */
+function sanitizeWeatherMinuteRowWithPv(
+  row: WeatherMinuteRow,
+  pvMinuteMap: Map<string, { totalKw: number; bothOnline: boolean }>,
+  peakKw: number
+): WeatherMinuteRow {
+  if (!row.is_day) return row;
+  const isRainKey =
+    row.weather_key === "drizzle" ||
+    row.weather_key === "rain_light" ||
+    row.weather_key === "rain_moderate" ||
+    row.weather_key === "rain_heavy" ||
+    row.weather_key === "thunderstorm";
+  if (!isRainKey) return row;
+
+  const precip = Math.max(0, row.precipitation_mm ?? 0);
+  if (precip >= 4.5) return row;
+
+  const pv = pvMinuteMap.get(row.t_stamp_str);
+  if (!pv || !pv.bothOnline || pv.totalKw <= 5) return row;
+
+  const timePart = row.t_stamp_str.split(" ")[1] || "00:00:00";
+  const hr = parseInt(timePart.split(":")[0] || "0", 10);
+  const mi = parseInt(timePart.split(":")[1] || "0", 10);
+  const hDec = hr + mi / 60;
+  if (hDec < 7.0 || hDec > 16.5) return row;
+
+  const solarElev = Math.sin(((hDec - 5.5) / 12) * Math.PI);
+  if (solarElev <= 0.25 || peakKw * solarElev <= 100) return row;
+
+  const pvRatio = pv.totalKw / (peakKw * solarElev);
+  const brightVeto = (pvRatio >= 0.28 && precip < 3.5) || (pvRatio >= 0.30 && precip < 4.5);
+  if (!brightVeto) return row;
+
+  const classified = classifyWeatherCondition({
+    weatherCode: 3,
+    precipitationMm: 0,
+    humidityPct: row.humidity_pct,
+    cloudCoverPct: row.cloud_cover_pct ?? row.effective_cloud_pct ?? 75,
+    shortwaveRadiationWm2: row.solar_radiation_wm2,
+    isDay: true,
+    pvClearSkyRatio: pvRatio,
+    pvBothOnline: true,
+  });
+
+  return {
+    ...row,
+    weather_code: classified.weatherCode,
+    weather_key: classified.weatherKey,
+    weather_label: classified.label,
+    effective_cloud_pct: classified.effectiveCloudPct ?? row.effective_cloud_pct,
+    precipitation_mm: 0,
+  };
+}
 
 async function loadHistoricalPltsHourlyKwh(minDate: string, maxDate: string): Promise<Map<string, number>> {
   const key = `${minDate}_${maxDate}`;
@@ -2037,17 +2416,18 @@ async function loadHistoricalPltsHourlyKwh(minDate: string, maxDate: string): Pr
 }
 
 /**
- * Sanitizes historical ERA5 `open-meteo-archive` hourly rows (25 km mountain grid spanning
- * Mt. Arjuno/Welirang) at the analytics/display layer without modifying PostgreSQL rows.
- * Rejects phantom mountain-slope rain when local humidity is dry (<72%), cloud cover is sparse (<65%),
- * trace precip < 1.0 mm/h, solar radiation is high (>=600 W/m²), or PT Widatra's own rooftop PLTS
- * generated >=45% of clear-sky power during that exact hour.
+ * Sanitizes stored hourly weather rows at the analytics/display layer without modifying PostgreSQL rows:
+ * - For historical ERA5 `open-meteo-archive` rows (25 km mountain grid spanning Mt. Arjuno/Welirang):
+ *   rejects phantom mountain-slope rain when humidity <72%, cloud <65%, precip <1.0 mm/h, radiation >=600 W/m²,
+ *   or PT Widatra's rooftop PLTS generated >=45% of clear-sky power during that hour.
+ * - For recorded `minute-rollup` / `open-meteo-15m` rows: preserves genuine rain/storms and only filters
+ *   false daytime rain (precip <4.5 mm/h) when the entire hour's rooftop PLTS output proved bright daylight (>=45% clear-sky).
  */
 function sanitizeArchiveHourlyPoint(
   point: PltsHourlyWeatherPoint,
-  pvHourlyMap: Map<string, number>
+  pvHourlyMap: Map<string, number>,
+  peakKw = cachedPvPeakKw
 ): PltsHourlyWeatherPoint {
-  if (point.source !== "open-meteo-archive") return point;
   const isRainKey =
     point.dominantWeatherKey === "drizzle" ||
     point.dominantWeatherKey === "rain_light" ||
@@ -2067,18 +2447,20 @@ function sanitizeArchiveHourlyPoint(
     const pvKwh = pvHourlyMap.get(dh);
     const solarElev = Math.sin(((point.hour + 0.5 - 5.5) / 12) * Math.PI);
     if (pvKwh !== undefined && pvKwh > 50 && solarElev > 0.25) {
-      pvRatio = pvKwh / (cachedPvPeakKw * solarElev);
+      pvRatio = pvKwh / (peakKw * solarElev);
     }
   }
 
-  const isPhantomMountainRain =
-    mm < 1.0 ||
-    (hu !== null && hu < 72) ||
-    (cc !== null && cc < 65) ||
-    (point.isDay && rad !== null && rad >= 600 && mm < 3.5) ||
-    (pvRatio !== null && pvRatio >= 0.45);
+  const isPhantomRain =
+    point.source === "open-meteo-archive"
+      ? mm < 1.0 ||
+        (hu !== null && hu < 72) ||
+        (cc !== null && cc < 65) ||
+        (point.isDay && rad !== null && rad >= 600 && mm < 3.5) ||
+        (pvRatio !== null && pvRatio >= 0.45)
+      : point.isDay && mm < 4.5 && pvRatio !== null && pvRatio >= 0.45;
 
-  if (!isPhantomMountainRain) return point;
+  if (!isPhantomRain) return point;
 
   let effCloud = cc ?? 45;
   if (pvRatio !== null && pvRatio >= 0.72 && effCloud > 48) {
@@ -2281,18 +2663,36 @@ export async function getPltsWeatherForAnalytics(params: {
     )
     .catch(() => ({ rows: [] as any[] }));
 
-  const archiveDates: string[] = [];
+  const isRainyKey = (k: string) =>
+    k === "drizzle" || k === "rain_light" || k === "rain_moderate" || k === "rain_heavy" || k === "thunderstorm";
+
+  const pvCheckDates: string[] = [];
   for (const r of hourlyTargetRes.rows) {
-    if (r.source === "open-meteo-archive") archiveDates.push(String(r.date_str));
+    if (r.source === "open-meteo-archive" || (r.is_day && isRainyKey(String(r.dominant_weather_key)))) {
+      pvCheckDates.push(String(r.date_str));
+    }
   }
   for (const r of rangeRes.rows) {
-    if (r.source === "open-meteo-archive") archiveDates.push(String(r.date_str));
+    if (r.source === "open-meteo-archive" || (r.is_day && isRainyKey(String(r.dominant_weather_key)))) {
+      pvCheckDates.push(String(r.date_str));
+    }
   }
-  let archivePvMap = new Map<string, number>();
-  if (archiveDates.length > 0) {
-    archiveDates.sort();
-    archivePvMap = await loadHistoricalPltsHourlyKwh(archiveDates[0], archiveDates[archiveDates.length - 1]);
-  }
+
+  const hasRainyMinuteRow = (minuteRowsRes.rows as WeatherMinuteRow[]).some(
+    (r) => r.is_day && isRainyKey(r.weather_key)
+  );
+  const [peakKw, archivePvMap, minutePvMap] = await Promise.all([
+    pvCheckDates.length > 0 || hasRainyMinuteRow ? ensureCachedPvPeakKw() : Promise.resolve(cachedPvPeakKw),
+    pvCheckDates.length > 0
+      ? (() => {
+          pvCheckDates.sort();
+          return loadHistoricalPltsHourlyKwh(pvCheckDates[0], pvCheckDates[pvCheckDates.length - 1]);
+        })()
+      : Promise.resolve(new Map<string, number>()),
+    hasRainyMinuteRow
+      ? loadPltsMinutePvMap(targetDate)
+      : Promise.resolve(new Map<string, { totalKw: number; bothOnline: boolean }>()),
+  ]);
 
   for (const r of hourlyTargetRes.rows) {
     const h = Number(r.hour_num);
@@ -2315,12 +2715,14 @@ export async function getPltsWeatherForAnalytics(params: {
       source: r.source || "minute-rollup",
       segments: rawSegs,
     };
-    hourly[h] = sanitizeArchiveHourlyPoint(rawPoint, archivePvMap);
+    hourly[h] = sanitizeArchiveHourlyPoint(rawPoint, archivePvMap, peakKw);
   }
 
   // Override any hour that has live per-minute rows so minute-by-minute changes appear immediately
+  // (read-only cross-check against rooftop PLTS cleans any legacy false-rain minute without mutating DB)
   const minuteRowsByHour = new Map<number, WeatherMinuteRow[]>();
-  for (const row of minuteRowsRes.rows as WeatherMinuteRow[]) {
+  for (const rawRow of minuteRowsRes.rows as WeatherMinuteRow[]) {
+    const row = hasRainyMinuteRow ? sanitizeWeatherMinuteRowWithPv(rawRow, minutePvMap, peakKw) : rawRow;
     const timePart = row.t_stamp_str.split(" ")[1] || "00:00:00";
     const h = parseInt(timePart.split(":")[0] || "0", 10);
     if (h < 0 || h > 23) continue;
@@ -2355,7 +2757,7 @@ export async function getPltsWeatherForAnalytics(params: {
       source: r.source || "minute-rollup",
       segments: [],
     };
-    list.push(sanitizeArchiveHourlyPoint(rawPoint, archivePvMap));
+    list.push(sanitizeArchiveHourlyPoint(rawPoint, archivePvMap, peakKw));
     hoursByDate.set(dStr, list);
   }
 
