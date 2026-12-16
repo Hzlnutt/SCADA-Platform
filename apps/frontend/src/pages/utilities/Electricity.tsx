@@ -21,7 +21,6 @@ import { fetchAndSyncPmRegistry } from "../../data/pmMapping";
 import {
   PltsWeatherSvgIcon,
   buildPltsWeatherTooltipLines,
-  createPltsDistributedBarsPlugin,
   createPltsExternalTooltipHandler,
   createPltsWeatherIconsPlugin,
   destroyPltsExternalTooltip,
@@ -264,7 +263,6 @@ interface MonthlyBreakdownItem {
   poi2: number;
   wbp: number;
   lwbp: number;
-  distributedNote?: string;
 }
 
 const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
@@ -395,7 +393,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
               },
               {
                 label: prevMonthName ? `Solar PLTS (${prevMonthName})` : "Solar Bulan Lalu",
-                _isPrevDistributedTarget: true,
                 data: paddedSolarPrev,
                 backgroundColor: pvPrevBg,
                 hoverBackgroundColor: pvPrevHover,
@@ -409,7 +406,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
           : [
               {
                 label: prevMonthName ? `Bulan Lalu (${prevMonthName})` : "Bulan Lalu",
-                _isPrevDistributedTarget: true,
                 data: paddedPreviousData,
                 backgroundColor: plnPrevBg,
                 hoverBackgroundColor: plnPrevHover,
@@ -438,7 +434,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
           },
           {
             label: "Solar PLTS",
-            _isPltsDistributedTarget: true,
             data: solarData,
             backgroundColor: "rgba(16, 185, 129, 0.85)",
             hoverBackgroundColor: "rgba(5, 150, 105, 1)",
@@ -459,7 +454,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
       datasets: [
         {
           label: currMonthName ? `Bulan Ini (${currMonthName})` : "Bulan Ini",
-          _isPltsDistributedTarget: true,
           data: paddedCurrentData,
           backgroundColor: "rgba(59, 130, 246, 0.85)",
           hoverBackgroundColor: "rgba(37, 99, 235, 1)",
@@ -471,7 +465,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
         },
         ...(showPrevious ? [{
           label: prevMonthName ? `Bulan Lalu (${prevMonthName})` : "Bulan Lalu",
-          _isPrevDistributedTarget: true,
           data: paddedPreviousData,
           backgroundColor: isPvSelector ? pvPrevBg : plnPrevBg,
           hoverBackgroundColor: isPvSelector ? pvPrevHover : plnPrevHover,
@@ -487,36 +480,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
 
   const innerIsDarkRef = useRef<boolean>(isDark);
   innerIsDarkRef.current = isDark;
-  const monthlyDistributedFlags = useMemo(
-    () =>
-      Array.from({ length: daysInMonth }, (_, i) =>
-        Boolean(currentBreakdown?.[i]?.distributedNote)
-      ),
-    [currentBreakdown, daysInMonth]
-  );
-  const monthlyDistributedFlagsRef = useRef<boolean[]>(monthlyDistributedFlags);
-  monthlyDistributedFlagsRef.current = monthlyDistributedFlags;
-  const monthlyPrevDistributedFlags = useMemo(
-    () =>
-      showPrevious
-        ? Array.from({ length: daysInMonth }, (_, i) =>
-            Boolean(previousBreakdown?.[i]?.distributedNote)
-          )
-        : [],
-    [previousBreakdown, showPrevious, daysInMonth]
-  );
-  const monthlyPrevDistributedFlagsRef = useRef<boolean[]>(monthlyPrevDistributedFlags);
-  monthlyPrevDistributedFlagsRef.current = monthlyPrevDistributedFlags;
-  const monthlyDistributedPlugin = useMemo(
-    () =>
-      createPltsDistributedBarsPlugin(monthlyDistributedFlagsRef, innerIsDarkRef, {
-        badgePlacement: "above",
-        accentColor: "#0284c7",
-        prevFlagsRef: monthlyPrevDistributedFlagsRef,
-        prevAccentColor: "#475569"
-      }),
-    []
-  );
   const innerExternalTooltipHandler = useMemo(
     () => createPltsExternalTooltipHandler(innerIsDarkRef),
     []
@@ -614,16 +577,10 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
               const b = currentBreakdown?.[idx];
               if (b && (b.poi1 > 0 || b.poi2 > 0)) {
                 lines.push(`• Rincian PLTS ${currMonthName || "Bulan Ini"}: POI-1 ${b.poi1.toLocaleString("id-ID", { maximumFractionDigits: 2 })} | POI-2 ${b.poi2.toLocaleString("id-ID", { maximumFractionDigits: 2 })} kWh`);
-                if (b.distributedNote) {
-                  lines.push(`ℹ PLTS: ${b.distributedNote}`);
-                }
               }
               const pb = previousBreakdown?.[idx];
               if (showPrevious && pb && (pb.poi1 > 0 || pb.poi2 > 0)) {
                 lines.push(`• Rincian PLTS ${prevMonthName || "Pembanding"}: POI-1 ${pb.poi1.toLocaleString("id-ID", { maximumFractionDigits: 2 })} | POI-2 ${pb.poi2.toLocaleString("id-ID", { maximumFractionDigits: 2 })} kWh`);
-                if (pb.distributedNote) {
-                  lines.push(`ℹ ${prevMonthName || "Pembanding"}: ${pb.distributedNote}`);
-                }
               }
               lines.push(`Total Konsumsi ${currMonthName || "Bulan Ini"}: ${curVal.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 3 })} kWh`);
               if (showPrevious && prevVal > 0) {
@@ -643,13 +600,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
               if (b && (b.wbp > 0 || b.lwbp > 0)) {
                 lines.push(`• LWBP: ${b.lwbp.toLocaleString("id-ID", { maximumFractionDigits: 1 })} | WBP: ${b.wbp.toLocaleString("id-ID", { maximumFractionDigits: 1 })} kWh`);
               }
-              if (b?.distributedNote) {
-                lines.push(`ℹ ${currMonthName || "Bulan Ini"}: ${b.distributedNote}`);
-              }
-              const pb = showPrevious ? previousBreakdown?.[idx] : undefined;
-              if (pb?.distributedNote) {
-                lines.push(`ℹ ${prevMonthName || "Pembanding"}: ${pb.distributedNote}`);
-              }
             } else if (selectorType === "poi1" || selectorType === "poi2") {
               const b = currentBreakdown?.[idx];
               if (b) {
@@ -662,13 +612,6 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
                   lines.push(`• Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
                 }
                 lines.push(`• Estimasi Hemat: Rp ${savings.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-                if (b.distributedNote) {
-                  lines.push(`ℹ ${currMonthName || "Bulan Ini"}: ${b.distributedNote}`);
-                }
-              }
-              const pb = showPrevious ? previousBreakdown?.[idx] : undefined;
-              if (pb?.distributedNote) {
-                lines.push(`ℹ ${prevMonthName || "Pembanding"}: ${pb.distributedNote}`);
               }
             }
 
@@ -739,7 +682,7 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
     }
   }), [isDark, paddedCurrentData, paddedPreviousData, currentRanges, previousRanges, currMonthName, prevMonthName, selectorType, currentBreakdown, previousBreakdown, solarRate, pvRate, showPrevious, isZoomed, dayLabels, dynamicMax]);
 
-  return <Bar data={data} options={options} plugins={[monthlyDistributedPlugin]} />;
+  return <Bar data={data} options={options} />;
 });
 
 const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
@@ -861,24 +804,6 @@ const MonthlyComparisonChart = memo(function MonthlyComparisonChart({
 
         {/* Top-Right: Month badge & Zoom Button */}
         <div className="flex flex-wrap items-center gap-2">
-          {(currentBreakdown?.some((b) => Boolean(b.distributedNote)) ||
-            (showPrevious && previousBreakdown?.some((b) => Boolean(b.distributedNote)))) && (
-              <span
-                title="Bar berpola garis diagonal menandakan konsumsi yang dibagi rata dari akumulasi lonjakan setelah koneksi power meter terputus"
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25"
-              >
-                <span
-                  className="inline-block w-3.5 h-2.5 rounded-[3px] border border-sky-500/60 shrink-0"
-                  style={{
-                    background:
-                      "repeating-linear-gradient(-45deg, rgba(2,132,199,0.85) 0 2px, rgba(255,255,255,0.85) 2px 4px)"
-                  }}
-                />
-                <span>
-                  <strong>{selectorType === "all" || selectorType === "poi1" || selectorType === "poi2" ? "≈ Rata PLTS" : "≈ Rata"}</strong> = bagi rata pasca-disconnect
-                </span>
-              </span>
-            )}
           {showPrevious && (
             isLoading ? (
               <div className="h-6 w-36 bg-amber-500/15 dark:bg-amber-400/15 rounded-lg animate-pulse" />
@@ -3339,12 +3264,12 @@ export default function Electricity() {
     const daysCount = Math.max(daysInCurrMonth, daysInPrevMonth, 28);
 
     // Build solar daily lookup from solarData if needed as fallback
-    const solarDailyMap: Record<string, { poi1: number; poi2: number; wbp: number; lwbp: number; distributedNote?: string }> = {};
+    const solarDailyMap: Record<string, { poi1: number; poi2: number; wbp: number; lwbp: number }> = {};
     (solarData?.charts?.daily || []).forEach((d: any) => {
       if (d.day) {
         const p1 = (typeof d.poi1 === "number" && d.poi1 > 0) ? d.poi1 : 0;
         const p2 = (typeof d.poi2 === "number" && d.poi2 > 0) ? d.poi2 : 0;
-        solarDailyMap[d.day] = { poi1: p1, poi2: p2, wbp: d.wbp || 0, lwbp: d.lwbp || 0, distributedNote: d.distributedNote };
+        solarDailyMap[d.day] = { poi1: p1, poi2: p2, wbp: d.wbp || 0, lwbp: d.lwbp || 0 };
       }
     });
 
@@ -3367,7 +3292,6 @@ export default function Electricity() {
       plnLwbp: number;
       pvWbp: number;
       pvLwbp: number;
-      distributedNote?: string;
     }
 
     const currMap: Record<number, DayDetail> = {};
@@ -3399,7 +3323,6 @@ export default function Electricity() {
         ? (typeof d.plnLwbp === "number" ? d.plnLwbp : (plnDailyMap[d.day]?.lwbp ?? Math.max(0, (d.lwbp || 0) - pvLwbpVal)))
         : (d.lwbp || 0);
 
-      const isSolarRelated = cubicleSelector === "all" || cubicleSelector === "poi1" || cubicleSelector === "poi2";
       const entry: DayDetail = {
         val: totalVal,
         pln: plnVal,
@@ -3410,8 +3333,7 @@ export default function Electricity() {
         plnWbp: plnWbpVal,
         plnLwbp: plnLwbpVal,
         pvWbp: pvWbpVal,
-        pvLwbp: pvLwbpVal,
-        distributedNote: d.distributedNote || (isSolarRelated ? solarDailyMap[d.day]?.distributedNote : undefined)
+        pvLwbp: pvLwbpVal
       };
 
       if (isCurr) currMap[dayNum] = entry;
@@ -3442,8 +3364,7 @@ export default function Electricity() {
             plnWbp: pwbp,
             plnLwbp: plwbp,
             pvWbp: swbp,
-            pvLwbp: slwbp,
-            distributedNote: solarDailyMap[curDayStr]?.distributedNote
+            pvLwbp: slwbp
           };
         }
 
@@ -3465,8 +3386,7 @@ export default function Electricity() {
             plnWbp: pwbp,
             plnLwbp: plwbp,
             pvWbp: swbp,
-            pvLwbp: slwbp,
-            distributedNote: solarDailyMap[prevDayStr]?.distributedNote
+            pvLwbp: slwbp
           };
         }
       }
@@ -3474,8 +3394,8 @@ export default function Electricity() {
 
     const currentData: number[] = [];
     const previousData: number[] = [];
-    const currentBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number; distributedNote?: string }[] = [];
-    const previousBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number; distributedNote?: string }[] = [];
+    const currentBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number }[] = [];
+    const previousBreakdown: { day: number; pln: number; poi1: number; poi2: number; wbp: number; lwbp: number; plnWbp?: number; plnLwbp?: number; pvWbp: number; pvLwbp: number }[] = [];
 
     for (let i = 1; i <= daysCount; i++) {
       const cur = currMap[i] || { val: 0, pln: 0, poi1: 0, poi2: 0, wbp: 0, lwbp: 0, plnWbp: 0, plnLwbp: 0, pvWbp: 0, pvLwbp: 0 };
@@ -3494,8 +3414,7 @@ export default function Electricity() {
         plnWbp: cur.plnWbp,
         plnLwbp: cur.plnLwbp,
         pvWbp: cur.pvWbp,
-        pvLwbp: cur.pvLwbp,
-        ...(cur.distributedNote ? { distributedNote: cur.distributedNote } : {})
+        pvLwbp: cur.pvLwbp
       });
 
       if (monthlyCompareEnabled) {
@@ -3509,8 +3428,7 @@ export default function Electricity() {
           plnWbp: prev.plnWbp,
           plnLwbp: prev.plnLwbp,
           pvWbp: prev.pvWbp,
-          pvLwbp: prev.pvLwbp,
-          ...(prev.distributedNote ? { distributedNote: prev.distributedNote } : {})
+          pvLwbp: prev.pvLwbp
         });
       }
     }
@@ -5724,45 +5642,11 @@ export default function Electricity() {
     []
   );
 
-  const solarDistributedFlags = useMemo<boolean[]>(() => {
-    if (solarRange === "day") {
-      const targetMonthStr = `${solarSelectedYear}-${String(solarSelectedMonth + 1).padStart(2, "0")}`;
-      const daysCount = new Date(solarSelectedYear, solarSelectedMonth + 1, 0).getDate();
-      const lookup: Record<string, boolean> = {};
-      (solarData?.charts?.daily || []).forEach((d: any) => {
-        if (d.day && d.day.startsWith(targetMonthStr) && d.isDistributed) {
-          lookup[d.day] = true;
-        }
-      });
-      return Array.from({ length: daysCount }, (_, i) => {
-        const dStr = `${targetMonthStr}-${String(i + 1).padStart(2, "0")}`;
-        return Boolean(lookup[dStr]);
-      });
-    }
-    if (solarRange === "custom" && solarStartDate !== solarEndDate) {
-      return (solarData?.charts?.daily || []).map((d: any) => Boolean(d?.isDistributed));
-    }
-    return [];
-  }, [solarRange, solarStartDate, solarEndDate, solarSelectedYear, solarSelectedMonth, solarData]);
-
-  const solarDistributedFlagsRef = useRef<boolean[]>(solarDistributedFlags);
-  solarDistributedFlagsRef.current = solarDistributedFlags;
-  const pltsDistributedBarsPlugin = useMemo(
-    () =>
-      createPltsDistributedBarsPlugin(solarDistributedFlagsRef, solarIsDarkRef, {
-        badgePlacement: "inside",
-        accentColor: "#0284c7"
-      }),
-    []
-  );
-  const hasSolarDistributedDays = solarDistributedFlags.some(Boolean);
-
   const solarBarData = useMemo(() => {
     const datasets: any[] = [];
     if (solarShowPoi1) {
       datasets.push({
         label: "POI-1 (kWh)",
-        _isPltsDistributedTarget: true,
         data: solarPoi1Values.map((v: number) => (v > 0 ? v : null)),
         backgroundColor: "rgba(59, 130, 246, 0.85)",
         borderColor: "rgba(37, 99, 235, 1)",
@@ -5776,7 +5660,6 @@ export default function Electricity() {
     if (solarShowPoi2) {
       datasets.push({
         label: "POI-2 (kWh)",
-        _isPltsDistributedTarget: true,
         data: solarPoi2Values.map((v: number) => (v > 0 ? v : null)),
         backgroundColor: "rgba(6, 182, 212, 0.85)",
         borderColor: "rgba(8, 145, 178, 1)",
@@ -5940,15 +5823,6 @@ export default function Electricity() {
               lines.push(`Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
             }
             lines.push(`Estimasi Hemat: Rp ${savings.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-            if (!isHourlyView && (solarRange === "day" || solarRange === "custom")) {
-              const targetMonthStr = `${solarSelectedYear}-${String(solarSelectedMonth + 1).padStart(2, "0")}`;
-              const dayObj = solarRange === "day"
-                ? (solarData?.charts?.daily || []).find((d: any) => d.day === `${targetMonthStr}-${String(idx + 1).padStart(2, "0")}`)
-                : (solarData?.charts?.daily || [])[idx];
-              if (dayObj?.distributedNote) {
-                lines.push(`ℹ ${dayObj.distributedNote}`);
-              }
-            }
             if (isHourlyView) {
               lines.push(`Zona Tarif PLN: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${plnRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh)`);
             }
@@ -7471,27 +7345,12 @@ export default function Electricity() {
           </div>
           <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 border border-slate-100 dark:border-slate-800/80 flex-1 min-h-[290px] flex flex-col justify-between gap-2">
             <div className="h-[290px] w-full">
-              <Bar data={solarBarData} options={solarBarOptions} plugins={[pltsDistributedBarsPlugin, pltsWeatherIconsPlugin]} />
+              <Bar data={solarBarData} options={solarBarOptions} plugins={[pltsWeatherIconsPlugin]} />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-slate-500 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
               <span>
                 Lokasi Cuaca: <strong className="text-slate-600 dark:text-slate-300">Sidomukti, Kec. Pandaan, Pasuruan</strong> (Jl. Stadion / Jl. Sidomukti No. 1)
               </span>
-              {hasSolarDistributedDays && (
-                <span
-                  title="Bar berpola garis diagonal menandakan hasil bagi rata dari akumulasi lonjakan setelah koneksi pembacaan sempat terputus"
-                  className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300 font-semibold"
-                >
-                  <span
-                    className="inline-block w-3.5 h-2.5 rounded-[3px] border border-sky-500/60 shrink-0"
-                    style={{
-                      background:
-                        "repeating-linear-gradient(-45deg, rgba(6,182,212,0.85) 0 2px, rgba(255,255,255,0.85) 2px 4px)"
-                    }}
-                  />
-                  <span><strong>≈ Rata</strong> = dibagi rata dari lonjakan pasca-disconnect</span>
-                </span>
-              )}
             </div>
           </div>
         </section>

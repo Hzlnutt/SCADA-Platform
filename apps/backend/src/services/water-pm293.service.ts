@@ -5,7 +5,7 @@ import { getTariffForDate, type ElectricityTariff } from "../modules/analytics/e
 // =============================================================================
 // Deep Well DW-3 Power Meter (PM293 on Ignition electric_ew22) Service
 // - Receives 1-second live PM293 updates directly from scheduler.ts (ZERO duplicate HTTP calls, ZERO polling conflict)
-// - Physics-verified W/VA/VAR -> kW/kVA/kVAR unit normalization (raw DB tables remain untouched)
+// - Pure raw actual pass-through from endpoint (ZERO slope / rescaling — unit scaling handled on endpoint side)
 // - Standar A hourly cumulative active_energy deltas + configured WBP/LWBP tariff costing
 // - Feeds Water Overview (/air), Water Energy (/air/energy), and Water EnPI/EnB (/air/enpi)
 // =============================================================================
@@ -13,7 +13,6 @@ import { getTariffForDate, type ElectricityTariff } from "../modules/analytics/e
 export const WATER_PM293_ID = "PM293";
 const DEFAULT_WBP_RATE = 1553.67;
 const DEFAULT_LWBP_RATE = 1035.78;
-const SQRT3 = Math.sqrt(3);
 
 export interface WaterPm293LivePayload {
   pmId: string;
@@ -22,7 +21,6 @@ export interface WaterPm293LivePayload {
   ts: number;
   wibTimestamp: string;
   pumpRunning: boolean;
-  powerUnitScale: number; // 0.001 if raw endpoint sends W/VA/VAR, 1 if kW/kVA/kVAR
   voltAb: number | null;
   voltBc: number | null;
   voltCa: number | null;
@@ -86,7 +84,7 @@ export interface WaterPm293MinutePoint {
   volt_rn: number | null;
   volt_sn: number | null;
   volt_tn: number | null;
-  active_power_total: number | null; // Normalized kW
+  active_power_total: number | null; // Pure raw actual endpoint value
 }
 
 export interface WaterPm293HourlyBarPoint {
@@ -126,10 +124,6 @@ export interface WaterEnergyOverviewPayload {
   currentWibDate: string;
   currentWibHour: number;
 }
-
-// Weidmuller PM293 on Ignition electric_ew22 sends power registers in W / VA / VAR (scale 0.001 -> kW/kVA/kVAR).
-// Automatically re-verified against sqrt(3) * Vll * Iavg whenever pump is running so future Ignition scaling changes adapt seamlessly.
-let detectedPm293PowerScale = 0.001;
 
 function toNum(v: unknown): number | null {
   if (v === null || v === undefined || v === "") return null;
@@ -185,42 +179,6 @@ function getWibCalendar(date = new Date()) {
   return { y, m, d, hr, todayIso, yesterdayIso, thisMonthStart, lastMonthStart, lastMonthEnd, yearStart };
 }
 
-/**
- * Resolves W/VA/VAR -> kW/kVA/kVAR scale factor for PM293 using 3-phase electrical physics:
- *   S_est (kVA) = sqrt(3) * V_LL * I_avg / 1000
- * If reported apparent or active power is > 100x S_est while pump is loaded (I_avg >= 5A),
- * register is definitively in Watts/VA/VAR (scale = 0.001).
- * If reported power matches S_est within 5x while loaded, register is already in kW/kVA/kVAR (scale = 1).
- */
-export function resolvePm293PowerScale(params: {
-  rawActive: number | null;
-  rawApparent: number | null;
-  voltLl: number | null;
-  currentAvg: number | null;
-}): number {
-  const { rawActive, rawApparent, voltLl, currentAvg } = params;
-  if (voltLl !== null && voltLl >= 100 && currentAvg !== null && currentAvg >= 5) {
-    const estKva = (SQRT3 * voltLl * currentAvg) / 1000;
-    const refVal = Math.max(Math.abs(rawApparent ?? 0), Math.abs(rawActive ?? 0));
-    if (estKva > 0.5 && refVal > 0.1) {
-      if (refVal > estKva * 100) {
-        detectedPm293PowerScale = 0.001;
-        return 0.001;
-      }
-      if (refVal < estKva * 5) {
-        detectedPm293PowerScale = 1;
-        return 1;
-      }
-    }
-  }
-  // High absolute magnitude fallback (a DW-3 pump is ~25-35 kW, never > 500 kW)
-  if ((rawActive !== null && Math.abs(rawActive) > 500) || (rawApparent !== null && Math.abs(rawApparent) > 500)) {
-    detectedPm293PowerScale = 0.001;
-    return 0.001;
-  }
-  return detectedPm293PowerScale;
-}
-
 export function normalizePm293RawRecord(rec: any, tsDate: Date = new Date()): WaterPm293LivePayload {
   const nowMs = tsDate.getTime();
   const isOnline = rec && rec.status !== false && rec.status !== 0 && rec.status !== "0";
@@ -257,16 +215,10 @@ export function normalizePm293RawRecord(rec: any, tsDate: Date = new Date()): Wa
   const rawReactive = isOnline ? toNum(rec.reactive_power_total) : null;
   const rawApparent = isOnline ? toNum(rec.apparent_power_total) : null;
 
-  const scale = resolvePm293PowerScale({
-    rawActive,
-    rawApparent,
-    voltLl,
-    currentAvg
-  });
-
-  const activePowerKw = rawActive !== null ? Number((rawActive * scale).toFixed(3)) : null;
-  const reactivePowerKvar = rawReactive !== null ? Number((rawReactive * scale).toFixed(3)) : null;
-  const apparentPowerKva = rawApparent !== null ? Number((rawApparent * scale).toFixed(3)) : null;
+  // Pure raw actual pass-through directly from Ignition endpoint (no slope / no rescaling)
+  const activePowerKw = rawActive !== null ? Number(rawActive.toFixed(3)) : null;
+  const reactivePowerKvar = rawReactive !== null ? Number(rawReactive.toFixed(3)) : null;
+  const apparentPowerKva = rawApparent !== null ? Number(rawApparent.toFixed(3)) : null;
 
   const hasAnyValidReading =
     voltLl !== null ||
@@ -276,7 +228,10 @@ export function normalizePm293RawRecord(rec: any, tsDate: Date = new Date()): Wa
 
   const online = Boolean(isOnline && hasAnyValidReading);
   const pumpRunning = Boolean(
-    online && ((activePowerKw !== null && activePowerKw >= 0.5) || (currentAvg !== null && currentAvg >= 1.5))
+    online &&
+      (currentAvg !== null
+        ? currentAvg >= 1.5
+        : activePowerKw !== null && activePowerKw >= 0.5)
   );
 
   return {
@@ -286,7 +241,6 @@ export function normalizePm293RawRecord(rec: any, tsDate: Date = new Date()): Wa
     ts: nowMs,
     wibTimestamp: formatWibStamp(tsDate),
     pumpRunning,
-    powerUnitScale: scale,
     voltAb: voltAb !== null ? Number(voltAb.toFixed(2)) : null,
     voltBc: voltBc !== null ? Number(voltBc.toFixed(2)) : null,
     voltCa: voltCa !== null ? Number(voltCa.toFixed(2)) : null,
@@ -327,7 +281,6 @@ let latestWaterPm293Live: WaterPm293LivePayload = {
   ts: Date.now(),
   wibTimestamp: formatWibStamp(new Date()),
   pumpRunning: false,
-  powerUnitScale: 0.001,
   voltAb: null,
   voltBc: null,
   voltCa: null,
@@ -563,13 +516,7 @@ async function queryPm293HourlySeries(startIsoDate: string, endIsoDate: string):
     }
 
     const avgPRaw = toNum(r.avg_p_raw);
-    const scale = resolvePm293PowerScale({
-      rawActive: toNum(r.max_p_raw) ?? avgPRaw,
-      rawApparent: toNum(r.max_s_raw),
-      voltLl: toNum(r.avg_vll),
-      currentAvg: toNum(r.avg_i)
-    });
-    const avgKw = avgPRaw !== null ? Number((avgPRaw * scale).toFixed(2)) : null;
+    const avgKw = avgPRaw !== null ? Number(avgPRaw.toFixed(2)) : null;
 
     rows.push({
       dateStr,
@@ -774,10 +721,6 @@ export async function getWaterEnergyOverview(): Promise<WaterEnergyOverviewPaylo
 
   const minute24h: WaterPm293MinutePoint[] = minute24hRes.rows.map((r: any) => {
     const rawP = toNum(r.active_power_total);
-    const rawS = toNum(r.apparent_power_total);
-    const vll = toNum(r.volt_ll);
-    const iAvg = avgValid([toNum(r.current_a), toNum(r.current_b), toNum(r.current_c)]);
-    const scale = resolvePm293PowerScale({ rawActive: rawP, rawApparent: rawS, voltLl: vll, currentAvg: iAvg });
 
     return {
       date: String(r.date),
@@ -789,7 +732,7 @@ export async function getWaterEnergyOverview(): Promise<WaterEnergyOverviewPaylo
       volt_rn: toNum(r.volt_rn) !== null ? Number(toNum(r.volt_rn)!.toFixed(2)) : null,
       volt_sn: toNum(r.volt_sn) !== null ? Number(toNum(r.volt_sn)!.toFixed(2)) : null,
       volt_tn: toNum(r.volt_tn) !== null ? Number(toNum(r.volt_tn)!.toFixed(2)) : null,
-      active_power_total: rawP !== null ? Number((rawP * scale).toFixed(2)) : null
+      active_power_total: rawP !== null ? Number(rawP.toFixed(2)) : null
     };
   });
 

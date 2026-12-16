@@ -4294,6 +4294,15 @@ export const runElectricityRollupAndCleanup = async () => {
       logger.error({ err: avgErr.message }, "Failed to finalize completed hourly averages from minute tables");
     }
 
+    // 5c. Auto-heal any newly reconnected disconnect gaps directly in PostgreSQL hourly cumulative registers
+    //     (100% energy-conserving and strictly idempotent — touches 0 rows when no catch-up spike exists).
+    try {
+      const { repairDisconnectedCumulativeTelemetry } = await import("../services/disconnect-backfill.service");
+      await repairDisconnectedCumulativeTelemetry(pool);
+    } catch (repairErr: any) {
+      logger.warn({ err: repairErr.message }, "Post-disconnect cumulative energy auto-backfill skipped");
+    }
+
     // 6. Safely retain minute tables for 7 FULL WIB days (clean midnight boundary so hours are never cut in half).
     //    Only purge once initial completed-hour average finalization has succeeded.
     if (hasCompletedInitialHourlyAvgSync) {

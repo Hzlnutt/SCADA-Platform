@@ -3,7 +3,6 @@ import { getMongoDb } from "../../database/mongo";
 import { GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
 import ExcelJS from "exceljs";
 import { ElectricityTariff, getTariffForDate } from "./electricity.analytics";
-import { redistributePltsExportPoints } from "./solar.analytics";
 
 export interface ElectricityExportParams {
   from: string; // YYYY-MM-DD
@@ -154,19 +153,17 @@ export async function getElectricityExportData(params: ElectricityExportParams):
   const lwbpRate = activeTariff.lwbpRate;
   const wbpRate = activeTariff.wbpRate;
 
-  // 2. Query deduplicated hourly telemetry with ±14d boundary buffer so Standar A (Start-of-Interval)
-  //    and multi-day post-disconnect redistribution match the dashboard 100% even across month boundaries.
-  //    Exclude status=false disconnected frozen rows so cumulative reconnect spikes are distributed evenly.
+  // 2. Query deduplicated hourly cumulative telemetry directly from PostgreSQL with ±2h boundary buffer
+  //    for Standar A (Start-of-Interval) diffs matching the dashboard 100%.
   const [plnRes, wf1Res, wf2Res, pltsRes] = await Promise.all([
     pool.query(`
       SELECT DISTINCT ON (date_trunc('hour', t_stamp))
              to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') as t_stamp_str,
              t_stamp, power_factor, active_energy::float as active_energy
       FROM electric_pln_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '14 days 2 hours'
-        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '14 days 2 hours')
+      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '2 hours')
         AND active_energy IS NOT NULL AND active_energy > 0
-        AND (status_pm8000 IS TRUE OR status_pm8000 IS NULL)
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromStr, toStr]),
     pool.query(`
@@ -174,10 +171,9 @@ export async function getElectricityExportData(params: ElectricityExportParams):
              to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') as t_stamp_str,
              t_stamp, power_factor, active_energy::float as active_energy
       FROM electric_wf1_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '14 days 2 hours'
-        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '14 days 2 hours')
+      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '2 hours')
         AND active_energy IS NOT NULL AND active_energy > 0
-        AND (status_pm5500 IS TRUE OR status_pm5500 IS NULL)
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromStr, toStr]),
     pool.query(`
@@ -185,10 +181,9 @@ export async function getElectricityExportData(params: ElectricityExportParams):
              to_char(t_stamp, 'YYYY-MM-DD HH24:MI:SS') as t_stamp_str,
              t_stamp, power_factor, active_energy::float as active_energy
       FROM electric_wf2_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '14 days 2 hours'
-        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '14 days 2 hours')
+      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '2 hours')
         AND active_energy IS NOT NULL AND active_energy > 0
-        AND (status_pm5500 IS TRUE OR status_pm5500 IS NULL)
       ORDER BY date_trunc('hour', t_stamp) ASC, t_stamp ASC
     `, [fromStr, toStr]),
     pool.query(`
@@ -197,8 +192,8 @@ export async function getElectricityExportData(params: ElectricityExportParams):
              date_trunc('hour', t_stamp) as t_stamp,
              poi_id, power_factor, total_kwh::float as active_energy
       FROM electric_plts_telemetry
-      WHERE t_stamp >= $1::timestamp - INTERVAL '10 days 2 hours'
-        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '10 days 2 hours')
+      WHERE t_stamp >= $1::timestamp - INTERVAL '2 hours'
+        AND t_stamp <= LEAST((NOW() AT TIME ZONE 'Asia/Jakarta') + INTERVAL '2 hours', $2::timestamp + INTERVAL '2 hours')
         AND total_kwh IS NOT NULL AND total_kwh > 0
       ORDER BY poi_id, date_trunc('hour', t_stamp) ASC, total_kwh DESC
     `, [fromStr, toStr])
@@ -217,11 +212,10 @@ export async function getElectricityExportData(params: ElectricityExportParams):
 
   // Standar A (Start-of-Interval) across ALL 5 meters:
   // Meter(curr) - Meter(prev) belongs to prev's hourly slot (e.g. Meter(01:00) - Meter(00:00) = consumption of 00:00).
-  // Never falls back to active_power (which is stored in Watts on electric_pln_telemetry).
+  // Reads actual/repaired cumulative hourly registers directly from PostgreSQL without query-time redistribution.
   const computeHourlyPoints = (
     rows: any[],
-    isSolar: boolean = false,
-    applyDateFilter: boolean = true
+    isSolar: boolean = false
   ): HourlyPoint[] => {
     const sorted = [...rows].sort((a, b) => (a.t_stamp_str || "").localeCompare(b.t_stamp_str || ""));
     const points: HourlyPoint[] = [];
@@ -240,76 +234,42 @@ export async function getElectricityExportData(params: ElectricityExportParams):
       }
 
       const [prevDateStr, prevClock = "00:00:00"] = prevTimeStr.split(" ");
-      const [currDateStr, currClock = "00:00:00"] = currTimeStr.split(" ");
       const prevHour = parseInt(prevClock.split(":")[0], 10) || 0;
-      const currHour = parseInt(currClock.split(":")[0], 10) || 0;
-      const [py, pm, pd] = prevDateStr.split("-").map(Number);
-      const [cy, cm, cd] = currDateStr.split("-").map(Number);
-      const prevHourUtcMs = Date.UTC(py || 1970, (pm || 1) - 1, pd || 1, prevHour, 0, 0);
-      const currHourUtcMs = Date.UTC(cy || 1970, (cm || 1) - 1, cd || 1, currHour, 0, 0);
       const dtMs = parseWibTsToUtcMs(currTimeStr) - parseWibTsToUtcMs(prevTimeStr);
-      const dtHours = Math.max(1, Math.round((currHourUtcMs - prevHourUtcMs) / 3600000));
 
-      let totalStepDiff = 0;
-      let distributeSteps = 1;
-
+      let diff = 0;
       if (dtMs > 0) {
         if (isSolar) {
           if (dtMs <= 24 * 60 * 60 * 1000) {
-            totalStepDiff = Math.max(0, currE - prevE);
+            diff = Math.max(0, currE - prevE);
           }
         } else if (dtMs <= 90 * 60 * 1000) {
-          totalStepDiff = Math.max(0, currE - prevE);
-          distributeSteps = 1;
-        } else if (dtHours >= 2 && dtHours <= 14 * 24) {
-          // Disconnect / missing-hour gap (up to 14 days): conserve 100% of meter delta evenly across gap hours
-          const rawDiff = currE - prevE;
-          if (rawDiff > 0 && rawDiff / dtHours <= 4500) {
-            totalStepDiff = rawDiff;
-            distributeSteps = dtHours;
-          }
+          diff = Math.max(0, currE - prevE);
         }
       }
 
-      const slotDiff = distributeSteps > 0 ? totalStepDiff / distributeSteps : 0;
-      const prevPf = parseCleanPf(prev.power_factor);
+      if (prevDateStr < from || prevDateStr > to) continue;
 
-      for (let step = 0; step < distributeSteps; step++) {
-        const slotDt = new Date(prevHourUtcMs + step * 3600000);
-        const slotDateStr = `${slotDt.getUTCFullYear()}-${pad2(slotDt.getUTCMonth() + 1)}-${pad2(slotDt.getUTCDate())}`;
-        const slotHour = slotDt.getUTCHours();
+      const slotTimeStr = `${prevDateStr} ${pad2(prevHour)}:00:00`;
+      const isWbp = prevHour >= 17 && prevHour <= 21;
 
-        if (applyDateFilter && (slotDateStr < from || slotDateStr > to)) continue;
-
-        const slotTimeStr = `${slotDateStr} ${pad2(slotHour)}:00:00`;
-        const isWbp = slotHour >= 17 && slotHour <= 21;
-
-        points.push({
-          timeStr: slotTimeStr,
-          t_stamp: new Date(`${slotDateStr}T${pad2(slotHour)}:00:00+07:00`),
-          lwbp: isWbp ? 0 : slotDiff,
-          wbp: isWbp ? slotDiff : 0,
-          pf: step === 0 ? prevPf : null
-        });
-      }
+      points.push({
+        timeStr: slotTimeStr,
+        t_stamp: new Date(`${prevDateStr}T${pad2(prevHour)}:00:00+07:00`),
+        lwbp: isWbp ? 0 : diff,
+        wbp: isWbp ? diff : 0,
+        pf: parseCleanPf(prev.power_factor)
+      });
     }
 
     return points;
   };
 
-  let plnPoints = computeHourlyPoints(plnRes.rows, false, true);
-  let wf1Points = computeHourlyPoints(wf1Res.rows, false, true);
-  let wf2Points = computeHourlyPoints(wf2Res.rows, false, true);
-  const rawPoi1Points = computeHourlyPoints(poi1Rows, true, false);
-  const rawPoi2Points = computeHourlyPoints(poi2Rows, true, false);
-  let poi1Points = redistributePltsExportPoints(rawPoi1Points, "poi1", todayStr).filter((p) => {
-    const d = p.timeStr.substring(0, 10);
-    return d >= from && d <= to;
-  });
-  let poi2Points = redistributePltsExportPoints(rawPoi2Points, "poi2", todayStr).filter((p) => {
-    const d = p.timeStr.substring(0, 10);
-    return d >= from && d <= to;
-  });
+  let plnPoints = computeHourlyPoints(plnRes.rows, false);
+  let wf1Points = computeHourlyPoints(wf1Res.rows, false);
+  let wf2Points = computeHourlyPoints(wf2Res.rows, false);
+  let poi1Points = computeHourlyPoints(poi1Rows, true);
+  let poi2Points = computeHourlyPoints(poi2Rows, true);
 
   // 3. Progressive running-hour calculation for today (sequential minute deltas matching electricity.analytics.ts & solar.analytics.ts)
   const isTodayInRange = from <= todayStr && to >= todayStr;

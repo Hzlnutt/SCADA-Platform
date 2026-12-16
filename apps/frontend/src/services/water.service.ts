@@ -242,7 +242,6 @@ export interface WaterPm293LivePayload {
   ts: number;
   wibTimestamp: string;
   pumpRunning: boolean;
-  powerUnitScale: number;
   voltAb: number | null;
   voltBc: number | null;
   voltCa: number | null;

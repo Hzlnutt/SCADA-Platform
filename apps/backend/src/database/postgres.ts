@@ -1695,6 +1695,15 @@ export const ensurePostgresTables = async () => {
       logger.warn({ err: err.message }, "Hourly gap filler check finished with notice");
     }
     try {
+      const { repairDisconnectedCumulativeTelemetry } = await import("../services/disconnect-backfill.service");
+      const repairSummary = await repairDisconnectedCumulativeTelemetry(pool);
+      if (repairSummary.pltsRowsWritten > 0 || repairSummary.incomingRowsWritten > 0) {
+        logger.info({ repairSummary }, "Backfilled disconnected cumulative energy gaps in PostgreSQL");
+      }
+    } catch (err: any) {
+      logger.warn({ err: err.message }, "Disconnected cumulative energy backfill check finished with notice");
+    }
+    try {
       const { ensureBigDataTables } = await import("../modules/big-data/big-data.service");
       await ensureBigDataTables();
     } catch (err: any) {

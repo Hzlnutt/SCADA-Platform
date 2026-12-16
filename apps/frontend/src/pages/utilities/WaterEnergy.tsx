@@ -23,7 +23,7 @@ import Warehouse7EnergyBarChart, {
 // Water Energy & Power Quality Page — LIVE 1-Second PM293 (F2 DW-3 on EW22)
 // Exact Layout Match with WH-7 Energy + Uniform Modern SCADA Design
 // - Real-time 1s Socket.IO stream (water:pm293_live) with ZERO polling conflict
-// - Physics-verified W/VA/VAR -> kW/kVA/kVAR normalization handled server-side
+// - Pure raw actual values directly from Ignition electric_ew22 endpoint (no slope / rescaling)
 // - Standar A hourly active_energy deltas & configured WBP/LWBP tariff costing
 // =============================================================================
 
