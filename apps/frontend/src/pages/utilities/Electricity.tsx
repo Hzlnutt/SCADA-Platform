@@ -449,14 +449,26 @@ const MonthlyComparisonBarChart = memo(function MonthlyComparisonBarChart({
     }
 
     const isPvSelector = selectorType === "poi1" || selectorType === "poi2";
+    const singleBarBg =
+      selectorType === "poi1"
+        ? "rgba(5, 150, 105, 0.90)"
+        : selectorType === "poi2"
+        ? "rgba(45, 212, 191, 0.88)"
+        : "rgba(59, 130, 246, 0.85)";
+    const singleBarHover =
+      selectorType === "poi1"
+        ? "rgba(4, 120, 87, 1)"
+        : selectorType === "poi2"
+        ? "rgba(13, 148, 136, 1)"
+        : "rgba(37, 99, 235, 1)";
     return {
       labels: dayLabels,
       datasets: [
         {
           label: currMonthName ? `Bulan Ini (${currMonthName})` : "Bulan Ini",
           data: paddedCurrentData,
-          backgroundColor: "rgba(59, 130, 246, 0.85)",
-          hoverBackgroundColor: "rgba(37, 99, 235, 1)",
+          backgroundColor: singleBarBg,
+          hoverBackgroundColor: singleBarHover,
           borderWidth: 0,
           borderRadius: barRadius,
           stack: "current",
@@ -5046,8 +5058,9 @@ export default function Electricity() {
       datasets.push({
         label: `PV (PLTS) ${barUnit}`,
         data: barPvValues.map((v: number) => (v > 0 ? v : null)),
-        backgroundColor: "rgba(245,158,11,.88)",
-        borderColor: "rgba(217,119,6,1)",
+        backgroundColor: "rgba(16,185,129,.88)",
+        hoverBackgroundColor: "rgba(5,150,105,1)",
+        borderColor: "rgba(5,150,105,1)",
         borderWidth: 1,
         borderRadius: { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 },
         barPercentage: 0.65,
@@ -5648,8 +5661,9 @@ export default function Electricity() {
       datasets.push({
         label: "POI-1 (kWh)",
         data: solarPoi1Values.map((v: number) => (v > 0 ? v : null)),
-        backgroundColor: "rgba(59, 130, 246, 0.85)",
-        borderColor: "rgba(37, 99, 235, 1)",
+        backgroundColor: "rgba(5, 150, 105, 0.90)",
+        hoverBackgroundColor: "rgba(4, 120, 87, 1)",
+        borderColor: "rgba(4, 120, 87, 1)",
         borderWidth: 1,
         borderRadius: solarShowPoi2 ? { topLeft: 0, topRight: 0, bottomLeft: 4, bottomRight: 4 } : 4,
         barPercentage: 0.65,
@@ -5661,8 +5675,9 @@ export default function Electricity() {
       datasets.push({
         label: "POI-2 (kWh)",
         data: solarPoi2Values.map((v: number) => (v > 0 ? v : null)),
-        backgroundColor: "rgba(6, 182, 212, 0.85)",
-        borderColor: "rgba(8, 145, 178, 1)",
+        backgroundColor: "rgba(45, 212, 191, 0.88)",
+        hoverBackgroundColor: "rgba(20, 184, 166, 1)",
+        borderColor: "rgba(13, 148, 136, 1)",
         borderWidth: 1,
         borderRadius: solarShowPoi1 ? { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 } : 4,
         barPercentage: 0.65,
@@ -6798,7 +6813,7 @@ export default function Electricity() {
                     }
                     className={`text-xs font-extrabold font-mono px-2.5 py-0.5 rounded-lg border ${
                       plnIncludePv
-                        ? "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25"
+                        ? "text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/25"
                         : "text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border-sky-500/20"
                     }`}
                   >
@@ -6823,8 +6838,8 @@ export default function Electricity() {
                 <label
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer select-none transition ${
                     plnIncludePv
-                      ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 shadow-2xs"
-                      : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-400/60"
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 shadow-2xs"
+                      : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400/60"
                   }`}
                   title="Centang untuk menampilkan produksi Solar Panel (PV) dan melihat total beban gabungan PLN + PV"
                 >
@@ -6832,9 +6847,9 @@ export default function Electricity() {
                     type="checkbox"
                     checked={plnIncludePv}
                     onChange={(e) => setPlnIncludePv(e.target.checked)}
-                    className="rounded border-slate-300 text-amber-500 focus:ring-amber-500 h-3.5 w-3.5 cursor-pointer accent-amber-500"
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 h-3.5 w-3.5 cursor-pointer accent-emerald-600"
                   />
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
                   <span>+ PV (PLTS)</span>
                 </label>
               </div>
@@ -7231,10 +7246,10 @@ export default function Electricity() {
                       if (!e.target.checked && !solarShowPoi2) return;
                       setSolarShowPoi1(e.target.checked);
                     }}
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-3.5 w-3.5 cursor-pointer accent-blue-600"
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 h-3.5 w-3.5 cursor-pointer accent-emerald-600"
                   />
                   <span className="flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-blue-500" />
+                    <span className="h-2 w-2 rounded-full bg-emerald-600" />
                     POI-1
                   </span>
                 </label>
@@ -7246,10 +7261,10 @@ export default function Electricity() {
                       if (!e.target.checked && !solarShowPoi1) return;
                       setSolarShowPoi2(e.target.checked);
                     }}
-                    className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500 h-3.5 w-3.5 cursor-pointer accent-cyan-600"
+                    className="rounded border-slate-300 text-teal-500 focus:ring-teal-500 h-3.5 w-3.5 cursor-pointer accent-teal-500"
                   />
                   <span className="flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-cyan-500" />
+                    <span className="h-2 w-2 rounded-full bg-teal-400" />
                     POI-2
                   </span>
                 </label>
@@ -7369,10 +7384,10 @@ export default function Electricity() {
 
             const segments = [];
             if (solarShowPoi1 && (p1Pct > 0 || !solarShowPoi2)) {
-              segments.push({ label: "POI-1", value: p1Pct, color: "#3b82f6" });
+              segments.push({ label: "POI-1", value: p1Pct, color: "#059669" });
             }
             if (solarShowPoi2 && (p2Pct > 0 || !solarShowPoi1)) {
-              segments.push({ label: "POI-2", value: p2Pct, color: "#06b6d4" });
+              segments.push({ label: "POI-2", value: p2Pct, color: "#2dd4bf" });
             }
             if (segments.length === 0) {
               segments.push({ label: "Tidak Ada Data", value: 100, color: "#94a3b8" });
@@ -7405,11 +7420,11 @@ export default function Electricity() {
                   {solarShowPoi1 && (
                     <div className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-slate-800/60 pb-1.5">
                       <span className="flex items-center gap-2 text-slate-600 dark:text-slate-300 font-medium">
-                        <span className="h-2 w-2 rounded-full bg-blue-500" />POI-1
+                        <span className="h-2 w-2 rounded-full bg-emerald-600" />POI-1
                       </span>
                       <span className="font-bold text-slate-800 dark:text-white font-mono text-[11px]">
                         {isLiveLoading || isSolarInitialLoading ? (
-                          <span className="inline-block h-3.5 w-24 bg-blue-500/20 dark:bg-blue-400/20 rounded animate-pulse align-middle" />
+                          <span className="inline-block h-3.5 w-24 bg-emerald-500/20 dark:bg-emerald-400/20 rounded animate-pulse align-middle" />
                         ) : isPoi1Offline ? (
                           <span className="text-amber-500">Gagal Polling API</span>
                         ) : solarLive?.poi1?.status === false ? (
@@ -7423,11 +7438,11 @@ export default function Electricity() {
                   {solarShowPoi2 && (
                     <div className="flex items-center justify-between text-xs">
                       <span className="flex items-center gap-2 text-slate-600 dark:text-slate-300 font-medium">
-                        <span className="h-2 w-2 rounded-full bg-cyan-500" />POI-2
+                        <span className="h-2 w-2 rounded-full bg-teal-400" />POI-2
                       </span>
                       <span className="font-bold text-slate-800 dark:text-white font-mono text-[11px]">
                         {isLiveLoading || isSolarInitialLoading ? (
-                          <span className="inline-block h-3.5 w-24 bg-cyan-500/20 dark:bg-cyan-400/20 rounded animate-pulse align-middle" />
+                          <span className="inline-block h-3.5 w-24 bg-teal-500/20 dark:bg-teal-400/20 rounded animate-pulse align-middle" />
                         ) : isPoi2Offline ? (
                           <span className="text-amber-500">Gagal Polling API</span>
                         ) : solarLive?.poi2?.status === false ? (
