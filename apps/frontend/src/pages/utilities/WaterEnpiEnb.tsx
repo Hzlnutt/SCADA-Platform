@@ -146,9 +146,12 @@ export default function WaterEnpiEnb() {
   const actualSec = rawOverview?.enpi?.todaySec ?? null;
   const monthSec = rawOverview?.enpi?.thisMonthSec ?? null;
 
-  const dw3Status: "RUN" | "STOP" | "OFFLINE" =
-    rawApiOnline || pm293Online
-      ? (rawApiOnline && rawLive?.dw3Running) || (pm293Online && pm293Live?.pumpRunning)
+  const dw3Status: "RUN" | "STOP" | "OFFLINE" = pm293Online
+    ? pm293Live?.pumpRunning
+      ? "RUN"
+      : "STOP"
+    : rawApiOnline
+      ? rawLive?.dw3Running
         ? "RUN"
         : "STOP"
       : "OFFLINE";

@@ -10,20 +10,25 @@ import {
 // =============================================================================
 // Live Ignition Raw Water Poller (Stable 1-Second Cadence) & Pure-Raw Telemetry
 // Source API: http://10.3.164.3:8088/system/webdev/Utility_Dashboard/raw_water
-// Pure 5 Endpoint Tags stored in PostgreSQL (NO derived volume/samples_count columns):
+// Pure 5 Endpoint Tags stored in PostgreSQL (NO derived volume/samples_count/updated_at columns):
 //   1. LevelTank_RW         -> level_tank_rw_pct   (0..1 fraction -> % of Factory 2 Tank-1/2 = 100.000 L)
-//   2. DW3_FlowRate_RW_F2   -> dw3_flow_m3h        (m³/h instantaneous flow rate of Deep Well 3)
-//   3. RWU3_Flow_Rate       -> rwu3_flow_m3h       (m³/h instantaneous flow rate of Factory 1 / RWU3)
+//   2. DW3_FlowRate_RW_F2   -> dw3_flow_m3h        (m³/h instantaneous flow rate for Factory 2)
+//   3. RWU3_Flow_Rate       -> rwu3_flow_m3h       (m³/h instantaneous flow rate for Factory 1)
 //   4. DW3_TotalFlow_RW_F2  -> dw3_total_flow_raw  (raw endpoint register)
 //   5. RWU3_Total_Flow      -> rwu3_total_flow_raw (raw endpoint register)
 //
-// Polling Design:
+// Physical Mass Balance (verified with LevelTank_RW & PM293):
+//   - Factory 2 consumption = integrated DW3_FlowRate_RW_F2 (dw3_flow_m3h)
+//   - Factory 1 consumption = integrated RWU3_Flow_Rate (rwu3_flow_m3h)
+//   - Total Deep Well 3 consumption/production = Factory 1 + Factory 2
+//
+// Polling & Consistency Design:
 //   - Drift-compensated recursive 1-second polling loop (single-flight, zero timer overlap)
 //   - Synchronized WIB clock via scheduler's getSyncedNow()
-//   - In-memory 60-second minute accumulator computes exact 1s average per minute (zero DB write contention)
-//   - Volume (m³) is computed accurately at query time from raw flow rates:
-//       completed minutes: SUM(flow_m3h / 60.0) + exact in-memory partial current minute
-//       historical hours (>45d): SUM(flow_avg_m3h * 1.0)
+//   - In-memory 60-second minute accumulator computes exact 1s average per minute (60 samples/min)
+//   - Completed hourly rows in raw_water_telemetry store SUM(flow_m3h)/60.0 so full 60-min hours
+//     equal AVG(flow_m3h) AND partial hours match minute volume 100.000% identically forever
+//     (zero shift even after 45-day minute table retention purge)
 // =============================================================================
 
 const RAW_WATER_CANDIDATE_URLS = [
@@ -123,6 +128,10 @@ export interface RawWaterOverviewPayload {
     labels: string[];
     dw3FlowM3h: (number | null)[];
     dw3VolumeM3: (number | null)[];
+    factory1FlowM3h?: (number | null)[];
+    factory2FlowM3h?: (number | null)[];
+    factory1VolumeM3?: (number | null)[];
+    factory2VolumeM3?: (number | null)[];
     sampleMinutes: number[];
     latestMinute: (number | null)[];
     currentWibHour: number;
@@ -305,18 +314,16 @@ async function persistMinuteAccumulator(acc: InMemoryMinuteAccumulator): Promise
          dw3_flow_m3h,
          rwu3_flow_m3h,
          dw3_total_flow_raw,
-         rwu3_total_flow_raw,
-         updated_at
+         rwu3_total_flow_raw
        )
-       VALUES ($1::timestamp, $2, $3, $4, $5, $6, NOW())
+       VALUES ($1::timestamp, $2, $3, $4, $5, $6)
        ON CONFLICT (t_stamp)
        DO UPDATE SET
          level_tank_rw_pct = COALESCE(EXCLUDED.level_tank_rw_pct, raw_water_telemetry_minute.level_tank_rw_pct),
          dw3_flow_m3h = COALESCE(EXCLUDED.dw3_flow_m3h, raw_water_telemetry_minute.dw3_flow_m3h),
          rwu3_flow_m3h = COALESCE(EXCLUDED.rwu3_flow_m3h, raw_water_telemetry_minute.rwu3_flow_m3h),
          dw3_total_flow_raw = COALESCE(EXCLUDED.dw3_total_flow_raw, raw_water_telemetry_minute.dw3_total_flow_raw),
-         rwu3_total_flow_raw = COALESCE(EXCLUDED.rwu3_total_flow_raw, raw_water_telemetry_minute.rwu3_total_flow_raw),
-         updated_at = NOW()`,
+         rwu3_total_flow_raw = COALESCE(EXCLUDED.rwu3_total_flow_raw, raw_water_telemetry_minute.rwu3_total_flow_raw)`,
       [
         acc.bucket,
         avgLevel,
@@ -483,24 +490,38 @@ async function pollRawWaterOnce(): Promise<void> {
 export async function rollupRawWaterHourly(): Promise<void> {
   try {
     const pool = getPostgresPool();
-    await pool.query(`
+    const syncedNow = getSyncedNow();
+    const curHourInfo = formatWibMinuteBucket(syncedNow);
+    const currentHourStart = `${curHourInfo.dateIso} ${String(curHourInfo.hour).padStart(2, "0")}:00:00`;
+
+    // For completed hours (< currentHourStart), store SUM(flow_m3h) / 60.0 (= exact 60-min average & exact recorded m³ volume)
+    // so full 60-min hours equal AVG(flow_m3h) AND partial hours remain 100.000% consistent with minute queries forever.
+    // For the live ongoing hour (= currentHourStart), store live AVG(flow_m3h) until the hour completes.
+    await pool.query(
+      `
       INSERT INTO raw_water_telemetry (
         t_stamp,
         level_tank_rw_pct,
         dw3_flow_avg_m3h,
         rwu3_flow_avg_m3h,
         dw3_total_flow_raw,
-        rwu3_total_flow_raw,
-        updated_at
+        rwu3_total_flow_raw
       )
       SELECT
         date_trunc('hour', t_stamp) AS hr,
         ROUND(AVG(level_tank_rw_pct)::numeric, 2),
-        ROUND(AVG(dw3_flow_m3h)::numeric, 3),
-        ROUND(AVG(rwu3_flow_m3h)::numeric, 3),
+        CASE
+          WHEN date_trunc('hour', t_stamp) < $1::timestamp
+            THEN ROUND((SUM(COALESCE(dw3_flow_m3h, 0)) / 60.0)::numeric, 3)
+          ELSE ROUND(AVG(dw3_flow_m3h)::numeric, 3)
+        END,
+        CASE
+          WHEN date_trunc('hour', t_stamp) < $1::timestamp
+            THEN ROUND((SUM(COALESCE(rwu3_flow_m3h, 0)) / 60.0)::numeric, 3)
+          ELSE ROUND(AVG(rwu3_flow_m3h)::numeric, 3)
+        END,
         (ARRAY_AGG(dw3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE dw3_total_flow_raw IS NOT NULL))[1],
-        (ARRAY_AGG(rwu3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE rwu3_total_flow_raw IS NOT NULL))[1],
-        NOW()
+        (ARRAY_AGG(rwu3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE rwu3_total_flow_raw IS NOT NULL))[1]
       FROM raw_water_telemetry_minute
       GROUP BY date_trunc('hour', t_stamp)
       ON CONFLICT (t_stamp)
@@ -509,11 +530,17 @@ export async function rollupRawWaterHourly(): Promise<void> {
         dw3_flow_avg_m3h = EXCLUDED.dw3_flow_avg_m3h,
         rwu3_flow_avg_m3h = EXCLUDED.rwu3_flow_avg_m3h,
         dw3_total_flow_raw = EXCLUDED.dw3_total_flow_raw,
-        rwu3_total_flow_raw = EXCLUDED.rwu3_total_flow_raw,
-        updated_at = NOW();
-    `);
+        rwu3_total_flow_raw = EXCLUDED.rwu3_total_flow_raw
+      WHERE raw_water_telemetry.level_tank_rw_pct IS DISTINCT FROM EXCLUDED.level_tank_rw_pct
+         OR raw_water_telemetry.dw3_flow_avg_m3h IS DISTINCT FROM EXCLUDED.dw3_flow_avg_m3h
+         OR raw_water_telemetry.rwu3_flow_avg_m3h IS DISTINCT FROM EXCLUDED.rwu3_flow_avg_m3h
+         OR raw_water_telemetry.dw3_total_flow_raw IS DISTINCT FROM EXCLUDED.dw3_total_flow_raw
+         OR raw_water_telemetry.rwu3_total_flow_raw IS DISTINCT FROM EXCLUDED.rwu3_total_flow_raw;
+      `,
+      [currentHourStart]
+    );
 
-    // Retain 45 days of minute-level granularity (hourly rollup retains forever)
+    // Retain 45 days of minute-level granularity (hourly rollup retains forever with identical volume)
     await pool.query(`
       DELETE FROM raw_water_telemetry_minute
       WHERE t_stamp < (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '45 days';
@@ -567,10 +594,16 @@ export function getLatestRawWaterLive(): RawWaterLivePayload {
   return latestLivePayload;
 }
 
-function buildPeriod(dw3: number, rwu3: number, rowCount: number): RawWaterPeriodTotals {
-  const dw3M3 = Number(Math.max(0, dw3).toFixed(2));
-  const factory1M3 = Number(Math.max(0, rwu3).toFixed(2));
-  const factory2M3 = Number(Math.max(0, dw3M3 - factory1M3).toFixed(2));
+/**
+ * Physical mapping confirmed by plant sensors (LevelTank_RW & PM293):
+ *   - factory2M3 = DW3_FlowRate_RW_F2 (Factory 2 flowmeter)
+ *   - factory1M3 = RWU3_Flow_Rate     (Factory 1 flowmeter)
+ *   - dw3M3      = Total Deep Well 3 consumption/production (Factory 1 + Factory 2)
+ */
+function buildPeriod(dw3F2: number, rwu3F1: number, rowCount: number): RawWaterPeriodTotals {
+  const factory2M3 = Number(Math.max(0, dw3F2).toFixed(2));
+  const factory1M3 = Number(Math.max(0, rwu3F1).toFixed(2));
+  const dw3M3 = Number((factory1M3 + factory2M3).toFixed(2));
   return {
     dw3M3,
     factory1M3,
@@ -654,8 +687,10 @@ export async function getRawWaterOverviewAnalytics(
          EXTRACT(HOUR FROM t_stamp)::int AS hr,
          COUNT(*)::int AS mins,
          MAX(EXTRACT(MINUTE FROM t_stamp))::int AS max_min,
-         COALESCE(AVG(dw3_flow_m3h), 0)::float AS avg_flow_m3h,
-         COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS vol_m3
+         COALESCE(AVG(dw3_flow_m3h), 0)::float AS avg_f2_flow_m3h,
+         COALESCE(AVG(rwu3_flow_m3h), 0)::float AS avg_f1_flow_m3h,
+         COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS vol_f2_m3,
+         COALESCE(SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0), 0)::float AS vol_f1_m3
        FROM raw_water_telemetry_minute
        WHERE t_stamp >= $1::timestamp
          AND t_stamp < LEAST(($1::date + INTERVAL '1 day')::timestamp, $2::timestamp)
@@ -797,13 +832,13 @@ export async function getRawWaterOverviewAnalytics(
     pool.query(
       `WITH combined AS (
          SELECT date_trunc('hour', t_stamp) AS hr,
-                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v
+                SUM((COALESCE(dw3_flow_m3h, 0) + COALESCE(rwu3_flow_m3h, 0)) / 60.0) AS total_v
          FROM raw_water_telemetry_minute
          WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
          GROUP BY 1
          UNION ALL
          SELECT t_stamp AS hr,
-                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v
+                COALESCE(dw3_flow_avg_m3h, 0) + COALESCE(rwu3_flow_avg_m3h, 0) AS total_v
          FROM raw_water_telemetry
          WHERE t_stamp >= $1::timestamp AND t_stamp < date_trunc('hour', $2::timestamp)
            AND t_stamp NOT IN (
@@ -816,7 +851,7 @@ export async function getRawWaterOverviewAnalytics(
          to_char(hr, 'YYYY-MM-DD HH24') AS hr_key,
          to_char(hr, 'YYYY-MM-DD') AS dt,
          EXTRACT(MONTH FROM hr)::int AS mo,
-         COALESCE(SUM(dw3_v), 0)::float AS dw3_m3
+         COALESCE(SUM(total_v), 0)::float AS dw3_m3
        FROM combined
        GROUP BY 1, 2, 3
        ORDER BY 1 ASC`,
@@ -829,6 +864,10 @@ export async function getRawWaterOverviewAnalytics(
   const labels = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`);
   const dw3FlowM3h: (number | null)[] = Array.from({ length: 24 }, () => null);
   const dw3VolumeM3: (number | null)[] = Array.from({ length: 24 }, () => null);
+  const factory1FlowM3h: (number | null)[] = Array.from({ length: 24 }, () => null);
+  const factory2FlowM3h: (number | null)[] = Array.from({ length: 24 }, () => null);
+  const factory1VolumeM3: (number | null)[] = Array.from({ length: 24 }, () => null);
+  const factory2VolumeM3: (number | null)[] = Array.from({ length: 24 }, () => null);
   const sampleMinutes: number[] = Array.from({ length: 24 }, () => 0);
   const latestMinute: (number | null)[] = Array.from({ length: 24 }, () => null);
   let hasTrendData = false;
@@ -838,8 +877,16 @@ export async function getRawWaterOverviewAnalytics(
     const mins = Number(r.mins || 0);
     if (hr >= 0 && hr <= 23 && hr <= currentWibHour && mins > 0) {
       hasTrendData = true;
-      dw3FlowM3h[hr] = Number(Number(r.avg_flow_m3h || 0).toFixed(2));
-      dw3VolumeM3[hr] = Number(Number(r.vol_m3 || 0).toFixed(2));
+      const f2Flow = Number(r.avg_f2_flow_m3h || 0);
+      const f1Flow = Number(r.avg_f1_flow_m3h || 0);
+      const f2Vol = Number(r.vol_f2_m3 || 0);
+      const f1Vol = Number(r.vol_f1_m3 || 0);
+      factory2FlowM3h[hr] = Number(f2Flow.toFixed(2));
+      factory1FlowM3h[hr] = Number(f1Flow.toFixed(2));
+      dw3FlowM3h[hr] = Number((f2Flow + f1Flow).toFixed(2));
+      factory2VolumeM3[hr] = Number(f2Vol.toFixed(2));
+      factory1VolumeM3[hr] = Number(f1Vol.toFixed(2));
+      dw3VolumeM3[hr] = Number((f2Vol + f1Vol).toFixed(2));
       sampleMinutes[hr] = mins;
       latestMinute[hr] = r.max_min !== null && r.max_min !== undefined ? Number(r.max_min) : null;
     }
@@ -849,11 +896,23 @@ export async function getRawWaterOverviewAnalytics(
   if (liveAccMatchesCurrent && currentWibHour >= 0 && currentWibHour <= 23) {
     hasTrendData = true;
     const prevMins = sampleMinutes[currentWibHour] || 0;
-    const prevFlow = dw3FlowM3h[currentWibHour] ?? 0;
-    const prevVol = dw3VolumeM3[currentWibHour] ?? 0;
-    const curMinAvgFlow = currentMinuteAcc!.dw3FlowSum / currentMinuteAcc!.dw3FlowCnt;
-    dw3FlowM3h[currentWibHour] = Number(((prevFlow * prevMins + curMinAvgFlow) / (prevMins + 1)).toFixed(2));
-    dw3VolumeM3[currentWibHour] = Number((prevVol + livePartialDw3).toFixed(2));
+    const prevF2Flow = factory2FlowM3h[currentWibHour] ?? 0;
+    const prevF1Flow = factory1FlowM3h[currentWibHour] ?? 0;
+    const prevF2Vol = factory2VolumeM3[currentWibHour] ?? 0;
+    const prevF1Vol = factory1VolumeM3[currentWibHour] ?? 0;
+    const curMinF2Flow = currentMinuteAcc!.dw3FlowSum / currentMinuteAcc!.dw3FlowCnt;
+    const curMinF1Flow =
+      currentMinuteAcc!.rwu3FlowCnt > 0 ? currentMinuteAcc!.rwu3FlowSum / currentMinuteAcc!.rwu3FlowCnt : 0;
+    const nextF2Flow = (prevF2Flow * prevMins + curMinF2Flow) / (prevMins + 1);
+    const nextF1Flow = (prevF1Flow * prevMins + curMinF1Flow) / (prevMins + 1);
+    const nextF2Vol = prevF2Vol + livePartialDw3;
+    const nextF1Vol = prevF1Vol + livePartialRwu3;
+    factory2FlowM3h[currentWibHour] = Number(nextF2Flow.toFixed(2));
+    factory1FlowM3h[currentWibHour] = Number(nextF1Flow.toFixed(2));
+    dw3FlowM3h[currentWibHour] = Number((nextF2Flow + nextF1Flow).toFixed(2));
+    factory2VolumeM3[currentWibHour] = Number(nextF2Vol.toFixed(2));
+    factory1VolumeM3[currentWibHour] = Number(nextF1Vol.toFixed(2));
+    dw3VolumeM3[currentWibHour] = Number((nextF2Vol + nextF1Vol).toFixed(2));
     sampleMinutes[currentWibHour] = prevMins + 1;
     latestMinute[currentWibHour] = minInfo.minute;
   }
@@ -909,9 +968,9 @@ export async function getRawWaterOverviewAnalytics(
   let hasMonthlyDailyData = false;
   for (let d = 1; d <= daysInTargetMonth; d++) {
     const rec = dayMap.get(d);
-    const dw3 = rec ? Number(Math.max(0, rec.dw3).toFixed(2)) : 0;
+    const f2 = rec ? Number(Math.max(0, rec.dw3).toFixed(2)) : 0;
     const f1 = rec ? Number(Math.max(0, rec.rwu3).toFixed(2)) : 0;
-    const f2 = Number(Math.max(0, dw3 - f1).toFixed(2));
+    const dw3 = Number((f1 + f2).toFixed(2));
     const has = Boolean(rec && rec.cnt > 0);
     if (has) {
       hasMonthlyDailyData = true;
@@ -954,9 +1013,9 @@ export async function getRawWaterOverviewAnalytics(
   let hasYtdData = false;
   for (let mo = 1; mo <= 12; mo++) {
     const rec = monthMap.get(mo);
-    const dw3 = rec ? Number(Math.max(0, rec.dw3).toFixed(2)) : 0;
+    const f2 = rec ? Number(Math.max(0, rec.dw3).toFixed(2)) : 0;
     const f1 = rec ? Number(Math.max(0, rec.rwu3).toFixed(2)) : 0;
-    const f2 = Number(Math.max(0, dw3 - f1).toFixed(2));
+    const dw3 = Number((f1 + f2).toFixed(2));
     const has = Boolean(rec && rec.cnt > 0);
     if (has) {
       hasYtdData = true;
@@ -974,15 +1033,15 @@ export async function getRawWaterOverviewAnalytics(
     });
   }
 
-  // Build EnPI (SEC = kWh / m³) strictly over MATCHED overlapping hours where BOTH PM293 & DW-3 recorded data
-  // (prevents distorted SEC when PM293 started mid-day/mid-month or during single-sensor outages)
+  // Build EnPI (SEC = kWh / m³) strictly over MATCHED overlapping hours where BOTH PM293 & raw water recorded data
+  // Total water supplied by Deep Well 3 pump = Factory 2 (DW3_FlowRate_RW_F2) + Factory 1 (RWU3_Flow_Rate)
   const waterByHourKey = new Map<string, number>();
   for (const r of daily30dRes.rows) {
     waterByHourKey.set(String(r.hr_key), Number(r.dw3_m3 || 0));
   }
   const currentHrKey = `${todayIso} ${String(currentWibHour).padStart(2, "0")}`;
   if (livePartialHasRow) {
-    waterByHourKey.set(currentHrKey, (waterByHourKey.get(currentHrKey) ?? 0) + livePartialDw3);
+    waterByHourKey.set(currentHrKey, (waterByHourKey.get(currentHrKey) ?? 0) + livePartialDw3 + livePartialRwu3);
   }
 
   // If PM293 started mid-hour (e.g. 2026-12-14 07:38), align water for that boundary hour strictly to t_stamp >= firstRecordedMinuteTs
@@ -991,7 +1050,7 @@ export async function getRawWaterOverviewAnalytics(
     const firstHrEnd = `${firstHrKey}:59:59`;
     try {
       const boundaryRes = await pool.query(
-        `SELECT COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS dw3_m3
+        `SELECT COALESCE(SUM((COALESCE(dw3_flow_m3h, 0) + COALESCE(rwu3_flow_m3h, 0)) / 60.0), 0)::float AS dw3_m3
          FROM raw_water_telemetry_minute
          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp`,
         [pm293Bundle.firstRecordedMinuteTs, firstHrEnd]
@@ -1110,6 +1169,10 @@ export async function getRawWaterOverviewAnalytics(
       labels,
       dw3FlowM3h,
       dw3VolumeM3,
+      factory1FlowM3h,
+      factory2FlowM3h,
+      factory1VolumeM3,
+      factory2VolumeM3,
       sampleMinutes,
       latestMinute,
       currentWibHour,

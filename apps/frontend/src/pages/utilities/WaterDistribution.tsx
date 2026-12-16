@@ -183,12 +183,10 @@ export default function WaterDistribution() {
   const hasYtdMonthlyDb = Boolean(rawOverview?.ytdMonthly?.hasData);
 
   // Strictly real values from Ignition /raw_water + PostgreSQL (ZERO dummy fallbacks)
+  // Physical mapping: Factory 2 = DW3_FlowRate_RW_F2, Factory 1 = RWU3_Flow_Rate, Total = Fact-1 + Fact-2
   const dw3TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.dw3M3 : null;
   const factory1TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory1M3 : null;
-  const factory2TodayM3 =
-    dw3TodayM3 !== null && factory1TodayM3 !== null
-      ? Math.max(0, Number((dw3TodayM3 - factory1TodayM3).toFixed(2)))
-      : null;
+  const factory2TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory2M3 : null;
   const yearlyTotalM3 = hasYearRawDb ? rawOverview!.periods.thisYear.dw3M3 : null;
 
   // LevelTank_RW belongs to Factory 2 raw water storage (Tank-1 & Tank-2, 2 × 50.000 L = 100.000 L)

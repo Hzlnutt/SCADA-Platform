@@ -384,6 +384,10 @@ export interface RawWaterOverviewPayload {
     labels: string[];
     dw3FlowM3h: (number | null)[];
     dw3VolumeM3: (number | null)[];
+    factory1FlowM3h?: (number | null)[];
+    factory2FlowM3h?: (number | null)[];
+    factory1VolumeM3?: (number | null)[];
+    factory2VolumeM3?: (number | null)[];
     sampleMinutes?: number[];
     latestMinute?: (number | null)[];
     currentWibHour?: number;

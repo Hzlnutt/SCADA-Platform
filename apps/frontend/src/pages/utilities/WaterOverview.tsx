@@ -100,17 +100,22 @@ export default function WaterOverview() {
   const hasPmMonthDb = Boolean(rawOverview?.pm293?.periods?.thisMonth?.hasData);
 
   // Strictly real values from Ignition /raw_water + PM293 (electric_ew22) + PostgreSQL (ZERO dummy fallbacks)
+  // Physical sensor mapping:
+  //   - DW3_FlowRate_RW_F2 (dw3FlowM3h)  = Factory 2 flow rate
+  //   - RWU3_Flow_Rate     (rwu3FlowM3h) = Factory 1 flow rate
+  //   - Combined live flow               = Factory 2 + Factory 1
   const dw3FlowM3h =
-    apiOnline && rawLive?.dw3FlowM3h !== null && rawLive?.dw3FlowM3h !== undefined
-      ? rawLive.dw3FlowM3h
+    apiOnline && (rawLive?.dw3FlowM3h !== null && rawLive?.dw3FlowM3h !== undefined || rawLive?.rwu3FlowM3h !== null && rawLive?.rwu3FlowM3h !== undefined)
+      ? Number(((rawLive?.dw3FlowM3h ?? 0) + (rawLive?.rwu3FlowM3h ?? 0)).toFixed(3))
       : null;
-  const dw3FlowLpm =
-    apiOnline && rawLive?.dw3FlowLpm !== null && rawLive?.dw3FlowLpm !== undefined
-      ? rawLive.dw3FlowLpm
-      : null;
-  const dw3Status: "RUN" | "STOP" | "OFFLINE" =
-    apiOnline || pm293Online
-      ? (apiOnline && rawLive?.dw3Running) || (pm293Online && pm293Live?.pumpRunning)
+  const dw3FlowLpm = dw3FlowM3h !== null ? Number(((dw3FlowM3h * 1000) / 60).toFixed(1)) : null;
+  // Deep Well 3 Pump status: prefer PM293 motor current (>= 1.5 A) when online because F2/F1 tank outflow can continue while pump is OFF
+  const dw3Status: "RUN" | "STOP" | "OFFLINE" = pm293Online
+    ? pm293Live?.pumpRunning
+      ? "RUN"
+      : "STOP"
+    : apiOnline
+      ? rawLive?.dw3Running
         ? "RUN"
         : "STOP"
       : "OFFLINE";
@@ -150,10 +155,7 @@ export default function WaterOverview() {
 
   const dw3TodayM3 = hasTodayDb ? rawOverview!.periods.today.dw3M3 : null;
   const factory1TodayM3 = hasTodayDb ? rawOverview!.periods.today.factory1M3 : null;
-  const factory2TodayM3 =
-    dw3TodayM3 !== null && factory1TodayM3 !== null
-      ? Math.max(0, Number((dw3TodayM3 - factory1TodayM3).toFixed(2)))
-      : null;
+  const factory2TodayM3 = hasTodayDb ? rawOverview!.periods.today.factory2M3 : null;
   const factory1TodayLiters = factory1TodayM3 !== null ? Math.round(factory1TodayM3 * 1000) : null;
   const factory2TodayLiters = factory2TodayM3 !== null ? Math.round(factory2TodayM3 * 1000) : null;
   const monthlyConsumptionM3 = hasMonthDb ? rawOverview!.periods.thisMonth.dw3M3 : null;
@@ -265,12 +267,20 @@ export default function WaterOverview() {
               const idx = items[0]?.dataIndex;
               if (idx === undefined || !rawOverview?.trend24h) return [];
               const vol = rawOverview.trend24h.dw3VolumeM3?.[idx];
+              const f2Vol = rawOverview.trend24h.factory2VolumeM3?.[idx];
+              const f1Vol = rawOverview.trend24h.factory1VolumeM3?.[idx];
               const mins = rawOverview.trend24h.sampleMinutes?.[idx] ?? 0;
               const curHr = rawOverview.trend24h.currentWibHour;
               const lines: string[] = [];
               if (vol !== null && vol !== undefined) {
                 lines.push("────");
-                lines.push(`${isEn ? "Produced Volume" : "Volume Terproduksi"}: ${formatIdNum(vol, 2)} m³`);
+                lines.push(`${isEn ? "Total Volume" : "Volume Total"}: ${formatIdNum(vol, 2)} m³`);
+                if (f2Vol !== null && f2Vol !== undefined) {
+                  lines.push(`• Factory 2 (DW3): ${formatIdNum(f2Vol, 2)} m³`);
+                }
+                if (f1Vol !== null && f1Vol !== undefined) {
+                  lines.push(`• Factory 1 (RWU3): ${formatIdNum(f1Vol, 2)} m³`);
+                }
               }
               if (curHr !== undefined && idx === curHr && mins > 0) {
                 lines.push(
@@ -545,7 +555,7 @@ export default function WaterOverview() {
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-            {hasTodayDb ? "Deep Well 3 (DW-3) • LIVE" : "API Tidak Tersambung / Belum Ada Data"}
+            {hasTodayDb ? "Fact-1 (RWU3) + Fact-2 (DW3) • LIVE" : "API Tidak Tersambung / Belum Ada Data"}
           </div>
         </div>
 
@@ -588,14 +598,14 @@ export default function WaterOverview() {
           </div>
         </div>
 
-        {/* KPI 3: Konsumsi Factory 2 (DW-3 − Factory 1) */}
+        {/* KPI 3: Konsumsi Factory 2 (DW3_FlowRate_RW_F2) */}
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Factory 2 Consumption" : "Konsumsi Factory 2"}
             </span>
             <span
-              title={hasTodayDb ? "Dihitung dari API: DW-3 − Factory 1" : "Belum Ada Data"}
+              title={hasTodayDb ? "LIVE DW3_FlowRate_RW_F2 (Factory 2)" : "Belum Ada Data"}
               className={`w-2 h-2 rounded-full shrink-0 ${hasTodayDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
             />
           </div>
@@ -623,7 +633,7 @@ export default function WaterOverview() {
             </div>
           </div>
           <div className="mt-2 text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
-            Tank-1/2 • Level {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "— (No API)"}
+            DW3 Flowmeter • Level {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "— (No API)"}
           </div>
         </div>
 

@@ -217,8 +217,7 @@ export const ensurePostgresTables = async () => {
         dw3_flow_m3h NUMERIC(12,3),
         rwu3_flow_m3h NUMERIC(12,3),
         dw3_total_flow_raw NUMERIC(18,3),
-        rwu3_total_flow_raw NUMERIC(18,3),
-        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+        rwu3_total_flow_raw NUMERIC(18,3)
       );
       CREATE INDEX IF NOT EXISTS idx_raw_water_minute_ts
         ON raw_water_telemetry_minute (t_stamp DESC);
@@ -230,14 +229,13 @@ export const ensurePostgresTables = async () => {
         dw3_flow_avg_m3h NUMERIC(12,3),
         rwu3_flow_avg_m3h NUMERIC(12,3),
         dw3_total_flow_raw NUMERIC(18,3),
-        rwu3_total_flow_raw NUMERIC(18,3),
-        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+        rwu3_total_flow_raw NUMERIC(18,3)
       );
       CREATE INDEX IF NOT EXISTS idx_raw_water_hourly_ts
         ON raw_water_telemetry (t_stamp DESC);
     `);
 
-    // Idempotent migration: align existing raw_water tables to pure 5 raw endpoint parameters (drop derived volume & samples_count columns)
+    // Idempotent migration: align existing raw_water tables to pure 5 raw endpoint parameters (no derived/updated_at columns)
     await pool.query(`
       ALTER TABLE raw_water_telemetry ADD COLUMN IF NOT EXISTS dw3_total_flow_raw NUMERIC(18,3);
       ALTER TABLE raw_water_telemetry ADD COLUMN IF NOT EXISTS rwu3_total_flow_raw NUMERIC(18,3);
@@ -260,11 +258,13 @@ export const ensurePostgresTables = async () => {
       ALTER TABLE raw_water_telemetry_minute
         DROP COLUMN IF EXISTS dw3_volume_m3,
         DROP COLUMN IF EXISTS rwu3_volume_m3,
-        DROP COLUMN IF EXISTS samples_count;
+        DROP COLUMN IF EXISTS samples_count,
+        DROP COLUMN IF EXISTS updated_at;
 
       ALTER TABLE raw_water_telemetry
         DROP COLUMN IF EXISTS dw3_volume_m3,
-        DROP COLUMN IF EXISTS rwu3_volume_m3;
+        DROP COLUMN IF EXISTS rwu3_volume_m3,
+        DROP COLUMN IF EXISTS updated_at;
     `).catch((err) => {
       logger.warn({ err: (err as any)?.message }, "raw_water column cleanup migration note");
     });
