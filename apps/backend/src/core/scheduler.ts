@@ -345,13 +345,19 @@ const EW_GROUP_PMS: Record<string, string[]> = {
 };
 
 const getNullEwRecords = (ts: Date, groupId: string): ElectricPmRecord[] => {
-  const pms = EW_GROUP_PMS[groupId] || [];
+  const basePms = EW_GROUP_PMS[groupId] || [];
+  const normGroup = groupId.toLowerCase();
+  const dynamicPms = cachedDynamicCustomPms
+    .filter((c) => c.group_id?.toLowerCase() === normGroup)
+    .map((c) => c.pm_id.toUpperCase());
+  const pms = Array.from(new Set([...basePms, ...dynamicPms]));
   return pms.map(pm_id => ({
     t_stamp: ts,
     group_id: groupId,
     pm_id,
     status: false,
     volt_ab: null, volt_bc: null, volt_ca: null, volt_ll: null,
+    volt_an: null, volt_bn: null, volt_cn: null, volt_ln: null,
     current_a: null, current_b: null, current_c: null,
     frequency: null, active_power_total: null, reactive_power_total: null,
     apparent_power_total: null, power_factor: null, voltage_unbalance: null,
@@ -1065,17 +1071,14 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
 };
 
 const insertPmMinuteTelemetryBatch = async (records: ElectricPmRecord[], minuteTs: Date) => {
-  // Only persist records that have at least one valid measurement (not all null)
-  const validRecords = records.filter(
-    (r) =>
-      r.volt_ab !== null ||
-      r.volt_ll !== null ||
-      r.current_a !== null ||
-      r.active_power_total !== null ||
-      r.active_energy !== null ||
-      (r.kvarh !== null && r.kvarh !== undefined) ||
-      (r.kvah !== null && r.kvah !== undefined)
-  );
+  // Persist every registered PM record as-is (including all-null / offline rows)
+  // so minute & hourly polling stays 100% consistent with PLN/WF1/WF2/PLTS/HVAC and reflects exact endpoint payloads.
+  const dedupMap = new Map<string, ElectricPmRecord>();
+  for (const r of records) {
+    if (!r || !r.pm_id) continue;
+    dedupMap.set(String(r.pm_id).toUpperCase().trim(), r);
+  }
+  const validRecords = Array.from(dedupMap.values());
   if (!validRecords.length) return;
   const pool = getPostgresPool();
   try {
@@ -4129,7 +4132,6 @@ export const runElectricityRollupAndCleanup = async () => {
             (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1] as kvah
           FROM electric_pm_telemetry_minute
           WHERE t_stamp >= $1 AND t_stamp < $1::timestamp + INTERVAL '1 hour'
-            AND (volt_ab IS NOT NULL OR volt_ll IS NOT NULL OR current_a IS NOT NULL OR active_power_total IS NOT NULL OR active_energy IS NOT NULL OR kvarh IS NOT NULL OR kvah IS NOT NULL)
           GROUP BY group_id, pm_id
         `, [hourStartStr]);
 

@@ -102,8 +102,8 @@ export default function WaterOverview() {
   // Strictly real values from Ignition /raw_water + PM293 (electric_ew22) + PostgreSQL (ZERO dummy fallbacks)
   // Physical sensor mapping:
   //   - DW3_FlowRate_RW_F2 (dw3FlowM3h)  = Factory 2 flow rate
-  //   - RWU3_Flow_Rate     (rwu3FlowM3h) = Factory 1 flow rate
-  //   - Combined live flow               = Factory 2 + Factory 1
+  //   - RWU3_Flow_Rate     (rwu3FlowM3h) = WFIU3 branch flow rate (Factory 1 partial)
+  //   - Combined live flow               = Factory 2 + WFIU3
   const dw3FlowM3h =
     apiOnline && (rawLive?.dw3FlowM3h !== null && rawLive?.dw3FlowM3h !== undefined || rawLive?.rwu3FlowM3h !== null && rawLive?.rwu3FlowM3h !== undefined)
       ? Number(((rawLive?.dw3FlowM3h ?? 0) + (rawLive?.rwu3FlowM3h ?? 0)).toFixed(3))
@@ -279,7 +279,7 @@ export default function WaterOverview() {
                   lines.push(`• Factory 2 (DW3): ${formatIdNum(f2Vol, 2)} m³`);
                 }
                 if (f1Vol !== null && f1Vol !== undefined) {
-                  lines.push(`• Factory 1 (RWU3): ${formatIdNum(f1Vol, 2)} m³`);
+                  lines.push(`• WFIU3 / Fact-1 (RWU3): ${formatIdNum(f1Vol, 2)} m³`);
                 }
               }
               if (curHr !== undefined && idx === curHr && mins > 0) {
@@ -555,18 +555,18 @@ export default function WaterOverview() {
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-            {hasTodayDb ? "Fact-1 (RWU3) + Fact-2 (DW3) • LIVE" : "API Tidak Tersambung / Belum Ada Data"}
+            {hasTodayDb ? "Fact-2 (DW3) + WFIU3 (RWU3) • LIVE" : "API Tidak Tersambung / Belum Ada Data"}
           </div>
         </div>
 
-        {/* KPI 2: Konsumsi Factory 1 (Tank-3 / RWU3) */}
+        {/* KPI 2: Konsumsi Factory 1 (Parsial: WFIU3 via RWU3 — Main Factory 1 No API) */}
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
-              {isEn ? "Factory 1 Consumption" : "Konsumsi Factory 1"}
+              {isEn ? "Factory 1 (Partial: WFIU3)" : "Factory 1 (Parsial: WFIU3)"}
             </span>
             <span
-              title={hasTodayDb ? "LIVE RWU3 Raw Water" : "API Tidak Tersambung / Belum Ada Data"}
+              title={hasTodayDb ? "Parsial jalur WFIU3 (RWU3_Flow_Rate) • Main Flowmeter Factory 1 belum ada API" : "API Tidak Tersambung / Belum Ada Data"}
               className={`w-2 h-2 rounded-full shrink-0 ${hasTodayDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
             />
           </div>
@@ -594,7 +594,7 @@ export default function WaterOverview() {
             </div>
           </div>
           <div className="mt-2 text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
-            RWU3 Flowmeter • Tank-3: No Level API
+            RWU3 → WFIU3 • Main Fact-1: No API
           </div>
         </div>
 
@@ -979,9 +979,9 @@ export default function WaterOverview() {
                 <thead className="h-9">
                   <tr className="h-9 border-b border-slate-200/70 dark:border-slate-800 text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     <th className="py-1.5 px-1.5 text-left">{isEn ? "Period" : "Periode"}</th>
-                    <th className="py-1.5 px-1.5 text-right">Fact-1 (m³)</th>
-                    <th className="py-1.5 px-1.5 text-right">Fact-2 (m³)</th>
-                    <th className="py-1.5 px-1.5 text-right">DW-3 (m³)</th>
+                    <th className="py-1.5 px-1.5 text-right" title="Parsial jalur WFIU3 (RWU3_Flow_Rate) — Main Factory 1 belum ada API">WFIU3 (m³)</th>
+                    <th className="py-1.5 px-1.5 text-right" title="Factory 2 (DW3_FlowRate_RW_F2)">Fact-2 (m³)</th>
+                    <th className="py-1.5 px-1.5 text-right" title="Total sementara: Fact-2 (DW3) + WFIU3 (RWU3)">Total (m³)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">

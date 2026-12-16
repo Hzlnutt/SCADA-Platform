@@ -37,7 +37,8 @@ import {
   type RawWaterLivePayload,
   type RawWaterOverviewPayload,
   type WaterDailyLineEntry,
-  type WaterDailyReportPayload
+  type WaterDailyReportPayload,
+  type WaterPm293LivePayload
 } from "../../services/water.service";
 
 const MONTH_LABELS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
@@ -125,9 +126,10 @@ export default function WaterDistribution() {
   // Manual user inputs from PostgreSQL for "Distribution Consumption (Today)"
   const [todayReport, setTodayReport] = useState<WaterDailyReportPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Real Ignition /raw_water telemetry + PostgreSQL integrated periods/daily/ytd
+  // Real Ignition /raw_water telemetry + PM293 (electric_ew22) + PostgreSQL integrated periods/daily/ytd
   const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
   const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
+  const [pm293Live, setPm293Live] = useState<WaterPm293LivePayload | null>(null);
 
   const loadTodayManualReport = useCallback(async () => {
     setLoadError(null);
@@ -151,6 +153,7 @@ export default function WaterDistribution() {
       .then((d) => {
         setRawOverview(d);
         if (d?.live) setRawLive(d.live);
+        if (d?.pm293?.live) setPm293Live(d.pm293.live);
       })
       .catch(() => {});
   }, [selectedMonth, selectedYear]);
@@ -166,24 +169,30 @@ export default function WaterDistribution() {
     const handleRawLive = (payload: RawWaterLivePayload) => {
       if (payload) setRawLive(payload);
     };
+    const handlePm293Live = (payload: WaterPm293LivePayload) => {
+      if (payload) setPm293Live(payload);
+    };
     const handleConnect = () => socket.emit("water:subscribe");
     socket.on("water:raw_live", handleRawLive);
+    socket.on("water:pm293_live", handlePm293Live);
     socket.on("connect", handleConnect);
     socket.emit("water:subscribe");
     return () => {
       socket.off("water:raw_live", handleRawLive);
+      socket.off("water:pm293_live", handlePm293Live);
       socket.off("connect", handleConnect);
     };
   }, []);
 
   const rawApiOnline = Boolean(rawLive?.online);
+  const pm293Online = Boolean(pm293Live?.online);
   const hasTodayRawDb = Boolean(rawOverview?.periods?.today?.hasData);
   const hasYearRawDb = Boolean(rawOverview?.periods?.thisYear?.hasData);
   const hasMonthlyDailyDb = Boolean(rawOverview?.monthlyDaily?.hasData);
   const hasYtdMonthlyDb = Boolean(rawOverview?.ytdMonthly?.hasData);
 
-  // Strictly real values from Ignition /raw_water + PostgreSQL (ZERO dummy fallbacks)
-  // Physical mapping: Factory 2 = DW3_FlowRate_RW_F2, Factory 1 = RWU3_Flow_Rate, Total = Fact-1 + Fact-2
+  // Strictly real values from Ignition /raw_water + PM293 + PostgreSQL (ZERO dummy fallbacks)
+  // Physical mapping: Factory 2 = DW3_FlowRate_RW_F2, WFIU3 (Factory 1 partial) = RWU3_Flow_Rate, Total = Fact-2 + WFIU3
   const dw3TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.dw3M3 : null;
   const factory1TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory1M3 : null;
   const factory2TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory2M3 : null;
@@ -202,15 +211,23 @@ export default function WaterDistribution() {
     factory2TankLevelPct !== null
       ? (rawLive?.tank2VolumeL ?? Math.round((factory2TankLevelPct / 100) * WATER_TANKS_STATIC.tank2.capacityL))
       : null;
-  const dw3FlowLpm =
-    rawApiOnline && rawLive?.dw3FlowLpm !== null && rawLive?.dw3FlowLpm !== undefined
-      ? rawLive.dw3FlowLpm
+  const dw3FlowM3h =
+    rawApiOnline &&
+    ((rawLive?.dw3FlowM3h !== null && rawLive?.dw3FlowM3h !== undefined) ||
+      (rawLive?.rwu3FlowM3h !== null && rawLive?.rwu3FlowM3h !== undefined))
+      ? Number(((rawLive?.dw3FlowM3h ?? 0) + (rawLive?.rwu3FlowM3h ?? 0)).toFixed(3))
       : null;
-  const dw3PumpStatus: "RUN" | "STOP" | "OFFLINE" = rawApiOnline
-    ? rawLive?.dw3Running
+  const dw3FlowLpm = dw3FlowM3h !== null ? Number(((dw3FlowM3h * 1000) / 60).toFixed(1)) : null;
+  // Prefer PM293 motor current (>= 1.5 A) when online — matches Ikhtisar & EnPI/EnB
+  const dw3PumpStatus: "RUN" | "STOP" | "OFFLINE" = pm293Online
+    ? pm293Live?.pumpRunning
       ? "RUN"
       : "STOP"
-    : "OFFLINE";
+    : rawApiOnline
+      ? rawLive?.dw3Running
+        ? "RUN"
+        : "STOP"
+      : "OFFLINE";
   const f1FlowLpm =
     rawApiOnline && rawLive?.rwu3FlowLpm !== null && rawLive?.rwu3FlowLpm !== undefined
       ? rawLive.rwu3FlowLpm
@@ -231,7 +248,41 @@ export default function WaterDistribution() {
     return map;
   }, [todayReport]);
 
-  const todayUserTotalM3 = todayReport?.totalConsumptionM3 ?? null;
+  // Combined table totals across all 15 lines (WFIU3 uses LIVE RWU3 telemetry; others use manual report input)
+  const distTableTotals = useMemo(() => {
+    let flowLpmSum = 0;
+    let hasFlowLpm = false;
+    let flowM3hSum = 0;
+    let hasFlowM3h = false;
+    let usageM3Sum = 0;
+    let hasUsage = false;
+
+    for (const def of WATER_DIST_LINE_DEFS) {
+      const isLiveWfiu3 = def.lineKey === "f1_wfiu3";
+      const row = todayEntryMap.get(def.lineKey);
+      const fl = isLiveWfiu3 ? (f1FlowLpm ?? row?.flowLpm ?? null) : (row?.flowLpm ?? null);
+      const fm = isLiveWfiu3 ? (f1FlowM3h ?? row?.flowM3h ?? null) : (row?.flowM3h ?? null);
+      const us = isLiveWfiu3 ? (factory1TodayM3 ?? row?.consumptionM3 ?? null) : (row?.consumptionM3 ?? null);
+      if (fl !== null) {
+        flowLpmSum += fl;
+        hasFlowLpm = true;
+      }
+      if (fm !== null) {
+        flowM3hSum += fm;
+        hasFlowM3h = true;
+      }
+      if (us !== null) {
+        usageM3Sum += us;
+        hasUsage = true;
+      }
+    }
+
+    return {
+      flowLpm: hasFlowLpm ? Number(flowLpmSum.toFixed(2)) : null,
+      flowM3h: hasFlowM3h ? Number(flowM3hSum.toFixed(3)) : null,
+      usageM3: hasUsage ? Number(usageM3Sum.toFixed(2)) : null
+    };
+  }, [todayEntryMap, f1FlowLpm, f1FlowM3h, factory1TodayM3]);
 
   // ── Chart 1: Real Daily Distribution Trend across Selected Month (PostgreSQL raw_water ONLY) ──
   const dailyTrendData = useMemo(() => {
@@ -256,7 +307,7 @@ export default function WaterDistribution() {
           fill: true
         },
         {
-          label: "Factory 1 (m³)",
+          label: "WFIU3 / Fact-1 (m³)",
           data: days.map((d) => (d.hasData ? d.factory1M3 : null)),
           borderColor: "#10b981",
           backgroundColor: "#10b981",
@@ -376,7 +427,7 @@ export default function WaterDistribution() {
           borderRadius: 5
         },
         {
-          label: "Factory 1 (m³)",
+          label: "WFIU3 / Fact-1 (m³)",
           data: rawOverview.ytdMonthly.months.map((b) => (b.hasData ? b.factory1M3 : null)),
           backgroundColor: "#10b981",
           borderRadius: 5
@@ -689,10 +740,10 @@ export default function WaterDistribution() {
                 </svg>
               </div>
 
-              {/* COL 7: FLOWMETER CARD (LIVE RWU3_Flow_Rate) */}
+              {/* COL 7: FLOWMETER CARD (Factory-1 Main — No Flowmeter API yet; RWU3 belongs to WFIU3 branch) */}
               <div className="flex flex-col items-center justify-center">
-                <div className="w-full rounded-2xl border-2 border-sky-500/55 dark:border-sky-500/60 bg-white dark:bg-slate-900 p-3.5 shadow-sm text-center">
-                  <div className="mx-auto w-10 h-10 rounded-full bg-sky-500/12 dark:bg-sky-500/20 border border-sky-500/35 text-sky-600 dark:text-sky-300 flex items-center justify-center">
+                <div className="w-full rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 shadow-sm text-center">
+                  <div className="mx-auto w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-300/80 dark:border-slate-700 text-slate-400 dark:text-slate-500 flex items-center justify-center">
                     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                       <circle cx="12" cy="12" r="8" />
                       <path strokeLinecap="round" d="M12 12l3.5-3.5M8.5 16h7" />
@@ -705,22 +756,11 @@ export default function WaterDistribution() {
                     Factory-1 Main
                   </div>
                   <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-0.5">
-                    {f1FlowLpm !== null && f1FlowM3h !== null ? (
-                      <>
-                        <div className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
-                          {formatIdNum(f1FlowLpm, 1)} L/min
-                        </div>
-                        <div className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-                          ({formatIdNum(f1FlowM3h, 2)} m³/h)
-                        </div>
-                      </>
-                    ) : (
-                      <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                        — (No API)
-                      </div>
-                    )}
-                    <div className="font-mono text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
-                      {factory1TodayM3 !== null ? `${formatIdNum(factory1TodayM3, 2)} m³` : "—"}
+                    <div className="font-mono text-base font-extrabold text-slate-400 dark:text-slate-500">
+                      —
+                    </div>
+                    <div className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400 leading-tight">
+                      {isEn ? "No Flowmeter API" : "API Flowmeter Belum Ada"}
                     </div>
                   </div>
                 </div>
@@ -740,21 +780,30 @@ export default function WaterDistribution() {
                 </svg>
               </div>
 
-              {/* COL 9: List 2 — 7 Factory-1 Sub-Lines (Real Report input if filled, else — / No API) */}
+              {/* COL 9: List 2 — 7 Factory-1 Sub-Lines (WFIU3 is LIVE from RWU3_Flow_Rate; others from manual report or No API) */}
               <div className="space-y-2">
                 {DIST_DIAGRAM_LIST2_KEYS.map((lineKey) => {
                   const def = WATER_DIST_LINE_MAP.get(lineKey)!;
+                  const isLiveWfiu3 = lineKey === "f1_wfiu3";
                   const realRow = todayEntryMap.get(lineKey);
-                  const hasFlow = realRow && (realRow.flowLpm !== null || realRow.flowM3h !== null);
-                  const hasUsage = realRow && realRow.consumptionM3 !== null;
+                  const liveFlowLpm = isLiveWfiu3 ? f1FlowLpm : null;
+                  const liveFlowM3h = isLiveWfiu3 ? f1FlowM3h : null;
+                  const liveUsageM3 = isLiveWfiu3 ? factory1TodayM3 : null;
+                  const effectiveFlowLpm = isLiveWfiu3 ? liveFlowLpm : (realRow?.flowLpm ?? null);
+                  const effectiveFlowM3h = isLiveWfiu3 ? liveFlowM3h : (realRow?.flowM3h ?? null);
+                  const effectiveUsageM3 = isLiveWfiu3 ? liveUsageM3 : (realRow?.consumptionM3 ?? null);
+                  const hasFlow = effectiveFlowLpm !== null || effectiveFlowM3h !== null;
+                  const hasUsage = effectiveUsageM3 !== null;
                   const isDanger = def.accent === "danger";
                   const isAmber = def.accent === "amber";
 
-                  const borderCls = isDanger
-                    ? "border-rose-300/80 dark:border-rose-700/60"
-                    : isAmber
-                      ? "border-amber-300/85 dark:border-amber-600/70"
-                      : "border-slate-200 dark:border-slate-700";
+                  const borderCls = isLiveWfiu3 && (hasFlow || hasUsage)
+                    ? "border-emerald-400/80 dark:border-emerald-600/70"
+                    : isDanger
+                      ? "border-rose-300/80 dark:border-rose-700/60"
+                      : isAmber
+                        ? "border-amber-300/85 dark:border-amber-600/70"
+                        : "border-slate-200 dark:border-slate-700";
 
                   const pillCls = hasUsage
                     ? isDanger
@@ -772,13 +821,24 @@ export default function WaterDistribution() {
                       <div className="px-3 py-1.5 flex items-center gap-2.5 min-w-0 flex-1">
                         <DistNodeIcon id={def.lineKey} />
                         <div className="min-w-0">
-                          <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
-                            {def.shortLabel}
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
+                              {def.shortLabel}
+                            </span>
+                            {isLiveWfiu3 && (
+                              <span
+                                title="LIVE dari endpoint RWU3_Flow_Rate"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-extrabold uppercase tracking-wide shrink-0"
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${rawApiOnline ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
+                                LIVE RWU3
+                              </span>
+                            )}
                           </div>
                           {hasFlow ? (
                             <div className="text-[11px] font-mono font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
-                              {realRow.flowLpm !== null ? `${formatIdNum(realRow.flowLpm, 1)} L/min` : "—"} |{" "}
-                              {realRow.flowM3h !== null ? `${formatIdNum(realRow.flowM3h, 2)} m³/h` : "—"}
+                              {effectiveFlowLpm !== null ? `${formatIdNum(effectiveFlowLpm, 1)} L/min` : "—"} |{" "}
+                              {effectiveFlowM3h !== null ? `${formatIdNum(effectiveFlowM3h, 2)} m³/h` : "—"}
                             </div>
                           ) : (
                             <div className="text-[11px] font-bold text-rose-600/85 dark:text-rose-400 whitespace-nowrap">
@@ -793,7 +853,7 @@ export default function WaterDistribution() {
                           {isEn ? "Today Usage" : "Hari Ini"}
                         </div>
                         <div className="mt-1 text-xs font-extrabold font-mono leading-tight whitespace-nowrap">
-                          {hasUsage ? `${formatIdNum(realRow.consumptionM3!, 1)} m³` : "—"}
+                          {hasUsage ? `${formatIdNum(effectiveUsageM3!, isLiveWfiu3 ? 2 : 1)} m³` : "—"}
                         </div>
                       </div>
                     </div>
@@ -905,14 +965,16 @@ export default function WaterDistribution() {
             </div>
           </div>
           <div className="mt-2 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-            {hasTodayRawDb ? "Deep Well 3 (DW-3)" : "Belum ada data"}
+            {hasTodayRawDb ? "Fact-2 (DW3) + WFIU3 (RWU3)" : "Belum ada data"}
           </div>
         </div>
 
-        {/* KPI 2: Factory 1 */}
+        {/* KPI 2: Factory 1 (Parsial: WFIU3 via RWU3 — Main Factory 1 No API) */}
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">Factory 1</span>
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">
+              Factory 1 <span className="text-[10px] font-extrabold text-amber-600 dark:text-amber-400">(Parsial: WFIU3)</span>
+            </span>
             <span className={`w-2 h-2 rounded-full shrink-0 ${hasTodayRawDb ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
@@ -939,7 +1001,7 @@ export default function WaterDistribution() {
             </div>
           </div>
           <div className="mt-2 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-            Tank-3 (Level: No API)
+            RWU3 → WFIU3 • Main F1: No API
           </div>
         </div>
 
@@ -973,7 +1035,7 @@ export default function WaterDistribution() {
             </div>
           </div>
           <div className="mt-2 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-            Tank-1 & Tank-2 • Level {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "— (No API)"}
+            DW3 (RW_F2) • Level {factory2TankLevelPct !== null ? `${formatIdNum(factory2TankLevelPct, 1)}%` : "— (No API)"}
           </div>
         </div>
 
@@ -1007,7 +1069,7 @@ export default function WaterDistribution() {
             </div>
           </div>
           <div className="mt-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            {isEn ? "Factory 1 + Factory 2 (Today)" : "Total Factory 1 + Factory 2"}
+            {isEn ? "Fact-2 (DW3) + WFIU3 (partial)" : "Fact-2 (DW3) + WFIU3 (parsial)"}
           </div>
         </div>
 
@@ -1121,6 +1183,11 @@ export default function WaterDistribution() {
                   </tr>
                   {factory2TableEntries.map((def) => {
                     const row = todayEntryMap.get(def.lineKey);
+                    const dispUsageM3 = row?.consumptionM3 ?? null;
+                    const dispPct =
+                      dispUsageM3 !== null && distTableTotals.usageM3 !== null && distTableTotals.usageM3 > 0
+                        ? (dispUsageM3 / distTableTotals.usageM3) * 100
+                        : null;
                     return (
                       <tr key={def.lineKey} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                         <td className="py-1.5 px-1.5 text-center font-mono text-slate-500 dark:text-slate-400">
@@ -1139,10 +1206,10 @@ export default function WaterDistribution() {
                           {row && row.flowM3h !== null ? formatIdNum(row.flowM3h, 2) : "-"}
                         </td>
                         <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-slate-900 dark:text-white">
-                          {row && row.consumptionM3 !== null ? formatIdNum(row.consumptionM3, 1) : "-"}
+                          {dispUsageM3 !== null ? formatIdNum(dispUsageM3, 1) : "-"}
                         </td>
                         <td className="py-1.5 px-1.5 text-right font-mono font-bold text-sky-600 dark:text-sky-400">
-                          {row && row.pctTotal !== null ? `${formatIdNum(row.pctTotal, 1)}%` : "-"}
+                          {dispPct !== null ? `${formatIdNum(dispPct, 1)}%` : "-"}
                         </td>
                       </tr>
                     );
@@ -1154,7 +1221,17 @@ export default function WaterDistribution() {
                     </td>
                   </tr>
                   {factory1TableEntries.map((def) => {
+                    const isLiveWfiu3 = def.lineKey === "f1_wfiu3";
                     const row = todayEntryMap.get(def.lineKey);
+                    const dispFlowLpm = isLiveWfiu3 ? (f1FlowLpm ?? row?.flowLpm ?? null) : (row?.flowLpm ?? null);
+                    const dispFlowM3h = isLiveWfiu3 ? (f1FlowM3h ?? row?.flowM3h ?? null) : (row?.flowM3h ?? null);
+                    const dispUsageM3 = isLiveWfiu3
+                      ? (factory1TodayM3 ?? row?.consumptionM3 ?? null)
+                      : (row?.consumptionM3 ?? null);
+                    const dispPct =
+                      dispUsageM3 !== null && distTableTotals.usageM3 !== null && distTableTotals.usageM3 > 0
+                        ? (dispUsageM3 / distTableTotals.usageM3) * 100
+                        : null;
                     return (
                       <tr key={def.lineKey} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                         <td className="py-1.5 px-1.5 text-center font-mono text-slate-500 dark:text-slate-400">
@@ -1164,19 +1241,27 @@ export default function WaterDistribution() {
                           <span className="inline-flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: def.color }} />
                             <span>{def.label}</span>
+                            {isLiveWfiu3 && (
+                              <span
+                                title="LIVE dari endpoint RWU3_Flow_Rate"
+                                className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[9px] font-extrabold uppercase"
+                              >
+                                LIVE RWU3
+                              </span>
+                            )}
                           </span>
                         </td>
                         <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
-                          {row && row.flowLpm !== null ? formatIdNum(row.flowLpm, 1) : "-"}
+                          {dispFlowLpm !== null ? formatIdNum(dispFlowLpm, 1) : "-"}
                         </td>
                         <td className="py-1.5 px-1.5 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
-                          {row && row.flowM3h !== null ? formatIdNum(row.flowM3h, 2) : "-"}
+                          {dispFlowM3h !== null ? formatIdNum(dispFlowM3h, 2) : "-"}
                         </td>
                         <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-slate-900 dark:text-white">
-                          {row && row.consumptionM3 !== null ? formatIdNum(row.consumptionM3, 1) : "-"}
+                          {dispUsageM3 !== null ? formatIdNum(dispUsageM3, isLiveWfiu3 ? 2 : 1) : "-"}
                         </td>
                         <td className="py-1.5 px-1.5 text-right font-mono font-bold text-sky-600 dark:text-sky-400">
-                          {row && row.pctTotal !== null ? `${formatIdNum(row.pctTotal, 1)}%` : "-"}
+                          {dispPct !== null ? `${formatIdNum(dispPct, 1)}%` : "-"}
                         </td>
                       </tr>
                     );
@@ -1188,20 +1273,16 @@ export default function WaterDistribution() {
                       {isEn ? "Total Distribution" : "Total Distribusi"}
                     </td>
                     <td className="py-2 px-1.5 text-right font-mono">
-                      {todayReport?.totalFlowLpm !== null && todayReport?.totalFlowLpm !== undefined
-                        ? formatIdNum(todayReport.totalFlowLpm, 1)
-                        : "-"}
+                      {distTableTotals.flowLpm !== null ? formatIdNum(distTableTotals.flowLpm, 1) : "-"}
                     </td>
                     <td className="py-2 px-1.5 text-right font-mono">
-                      {todayReport?.totalFlowM3h !== null && todayReport?.totalFlowM3h !== undefined
-                        ? formatIdNum(todayReport.totalFlowM3h, 2)
-                        : "-"}
+                      {distTableTotals.flowM3h !== null ? formatIdNum(distTableTotals.flowM3h, 2) : "-"}
                     </td>
                     <td className="py-2 px-1.5 text-right font-mono">
-                      {todayUserTotalM3 !== null ? formatIdNum(todayUserTotalM3, 1) : "-"}
+                      {distTableTotals.usageM3 !== null ? formatIdNum(distTableTotals.usageM3, 2) : "-"}
                     </td>
                     <td className="py-2 px-1.5 text-right font-mono rounded-br-lg">
-                      {todayUserTotalM3 !== null && todayUserTotalM3 > 0 ? "100,0%" : "-"}
+                      {distTableTotals.usageM3 !== null && distTableTotals.usageM3 > 0 ? "100,0%" : "-"}
                     </td>
                   </tr>
                 </tfoot>
@@ -1412,7 +1493,7 @@ export default function WaterDistribution() {
             </div>
             <div className="rounded-xl border border-sky-200/80 dark:border-sky-800/60 bg-sky-50/60 dark:bg-sky-950/30 px-3.5 py-2.5">
               <div className="text-[11px] font-bold text-sky-700 dark:text-sky-400">
-                Factory 2 YTD (DW-3 − Fact-1)
+                Factory 2 YTD (DW3_RW_F2)
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-sky-200">
                 {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory2YtdM3, 2)} m³` : "—"}
@@ -1420,7 +1501,7 @@ export default function WaterDistribution() {
             </div>
             <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 px-3.5 py-2.5">
               <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                Factory 1 YTD (RWU3)
+                WFIU3 / Fact-1 YTD (RWU3)
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-emerald-800 dark:text-emerald-200">
                 {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory1YtdM3, 2)} m³` : "—"}
@@ -1482,18 +1563,43 @@ export default function WaterDistribution() {
                   <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                     Factory 1 (7 {isEn ? "Lines" : "Jalur"})
                   </span>
-                  <StaticApiBadge compact label="No API" />
+                  {hasYtdMonthlyDb ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-extrabold uppercase">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      1/7 LIVE
+                    </span>
+                  ) : (
+                    <StaticApiBadge compact label="No API" />
+                  )}
                 </div>
                 <div className="space-y-1.5 text-[11px]">
-                  {factory1TableEntries.map((item) => (
-                    <div key={item.lineKey} className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                        <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
+                  {factory1TableEntries.map((item) => {
+                    const isLiveWfiu3 = item.lineKey === "f1_wfiu3";
+                    return (
+                      <div key={item.lineKey} className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
+                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
+                          {isLiveWfiu3 && (
+                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[8.5px] font-extrabold uppercase shrink-0">
+                              LIVE
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`font-mono font-bold whitespace-nowrap ${
+                            isLiveWfiu3 && hasYtdMonthlyDb
+                              ? "text-emerald-700 dark:text-emerald-300"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          {isLiveWfiu3 && hasYtdMonthlyDb
+                            ? `${formatIdNum(rawOverview!.ytdMonthly.factory1YtdM3, 2)} m³`
+                            : "—"}
+                        </span>
                       </div>
-                      <span className="font-mono font-bold text-slate-400 whitespace-nowrap">—</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>
