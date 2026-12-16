@@ -15,10 +15,10 @@ export function fmtNumber(val: number | null | undefined, digits = 2): string {
   });
 }
 
-export function fmtDelta(val: number | null | undefined): string {
+export function fmtDelta(val: number | null | undefined, unit = "kWh"): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
   const sign = val > 0 ? "+" : "";
-  return `${sign}${fmtNumber(val, 2)} kWh`;
+  return `${sign}${fmtNumber(val, 2)} ${unit}`;
 }
 
 export function getLocalTodayIso(): string {

@@ -16,6 +16,7 @@ import {
 } from "../modules/analytics/electricity.analytics";
 import { getLatestBoiler5Live } from "./scheduler";
 import { getLatestRawWaterLive } from "../services/raw-water.service";
+import { getLatestWaterPm293Live } from "../services/water-pm293.service";
 
 const telemetrySubscribeSchema = z.object({
   tagIds: z.array(z.string().min(1)).max(250).optional(),
@@ -54,10 +55,12 @@ export const createSocketServer = (httpServer: HttpServer) => {
       socket.emit("boiler5:live", getLatestBoiler5Live());
     });
 
-    // Send initial Raw Water (DW-3 / RWU3 / Tank-3) live snapshot on connect & subscribe
+    // Send initial Raw Water (DW-3 / RWU3 / Tank-1&2) + PM293 Power Meter live snapshots on connect & subscribe
     socket.emit("water:raw_live", getLatestRawWaterLive());
+    socket.emit("water:pm293_live", getLatestWaterPm293Live());
     socket.on("water:subscribe", () => {
       socket.emit("water:raw_live", getLatestRawWaterLive());
+      socket.emit("water:pm293_live", getLatestWaterPm293Live());
     });
 
     socket.on("telemetry:subscribe", async (payload, ack) => {

@@ -64,9 +64,13 @@ function mapRawRow(row: any, table: SourceTable): RawPmReading {
     current_b: toNum(row.current_b),
     current_c: toNum(row.current_c),
     active_power_total: toNum(row.active_power_total),
+    reactive_power_total: toNum(row.reactive_power_total),
+    apparent_power_total: toNum(row.apparent_power_total),
     power_factor: toNum(row.power_factor),
     frequency: toNum(row.frequency),
     active_energy: toNum(row.active_energy),
+    kvah: toNum(row.kvah),
+    kvarh: toNum(row.kvarh),
     source_table: table
   };
 }
@@ -182,9 +186,13 @@ export async function fetchRawPmReadings(params: {
       current_b,
       current_c,
       active_power_total,
+      reactive_power_total,
+      apparent_power_total,
       power_factor,
       frequency,
-      active_energy
+      active_energy,
+      kvah,
+      kvarh
     FROM ${params.table}
     WHERE t_stamp >= $1::timestamp
       AND t_stamp <= $2::timestamp

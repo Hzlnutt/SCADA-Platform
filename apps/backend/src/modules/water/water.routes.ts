@@ -5,6 +5,10 @@ import {
   getRawWaterOverviewAnalytics
 } from "../../services/raw-water.service";
 import {
+  getLatestWaterPm293Live,
+  getWaterEnergyOverview
+} from "../../services/water-pm293.service";
+import {
   deleteWaterDistributionDaily,
   getWaterDistributionDaily,
   getWaterDistributionSummary,
@@ -166,6 +170,29 @@ waterRouter.get("/water/raw/overview", authenticate, async (req, res, next) => {
     const monthIso = isValidYearMonth(req.query.month) ? req.query.month.trim() : undefined;
     const yearStr = isValidYear(req.query.year) ? req.query.year.trim() : undefined;
     const data = await getRawWaterOverviewAnalytics(monthIso, yearStr);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/v1/water/energy/live
+ * Returns latest 1-second normalized live snapshot of Deep Well DW-3 Power Meter (PM293 on EW22).
+ */
+waterRouter.get("/water/energy/live", authenticate, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, data: getLatestWaterPm293Live() });
+});
+
+/**
+ * GET /api/v1/water/energy/overview
+ * Returns full live + 24h minute/hourly analytics & WBP/LWBP costs for DW-3 Power Meter (PM293).
+ */
+waterRouter.get("/water/energy/overview", authenticate, async (_req, res, next) => {
+  try {
+    const data = await getWaterEnergyOverview();
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, data });
   } catch (err) {

@@ -29,6 +29,7 @@ import {
   type FullPmTelemetryRow
 } from "./pm-health.db";
 import {
+  analyzeSinglePmAllCumulativeSeries,
   analyzeSinglePmSeries,
   buildPmHealthOverview,
   formatWibNow,
@@ -36,9 +37,11 @@ import {
 } from "./pm-health.analyzer";
 import { pmHealthStore } from "./pm-health.store";
 import {
+  PM_CATALOG,
   ensureDynamicPmCatalogLoaded,
   getAllCatalogPms,
   normalizePmId,
+  refreshDynamicPmCatalog,
   registerDynamicPmInMemory,
   resolvePmMeta
 } from "./pm-health.catalog";
@@ -572,19 +575,30 @@ pmHealthRouter.get("/pm-health/pm/:pmId/series", ...adminOnly, async (req: Reque
     ]);
 
     const detectedAtIso = new Date().toISOString();
-    const minuteAnalysis = analyzeSinglePmSeries(pmId, "electric_pm_telemetry_minute", minuteRows, detectedAtIso, {
+    const minuteAnalysis = analyzeSinglePmAllCumulativeSeries(pmId, "electric_pm_telemetry_minute", minuteRows, detectedAtIso, {
       markInitialRead: true,
       minAnomalyTimestamp: sinceReset ? resetAt : null
     });
-    const hourlyAnalysis = analyzeSinglePmSeries(pmId, "electric_pm_telemetry", hourlyRows, detectedAtIso, {
+    const hourlyAnalysis = analyzeSinglePmAllCumulativeSeries(pmId, "electric_pm_telemetry", hourlyRows, detectedAtIso, {
       markInitialRead: true,
       minAnomalyTimestamp: sinceReset ? resetAt : null
     });
 
-    const combinedAnomalies = [...minuteAnalysis.anomalies, ...hourlyAnalysis.anomalies].sort((a, b) =>
-      b.timestamp.localeCompare(a.timestamp)
-    );
-    pmHealthStore.upsertAnomalies(combinedAnomalies, { respectResetAt: true });
+    const sortByTsDesc = (a: AnomalyEvent, b: AnomalyEvent) => b.timestamp.localeCompare(a.timestamp);
+    const kwhAnomalies = [
+      ...minuteAnalysis.anomaliesByMetric.active_energy,
+      ...hourlyAnalysis.anomaliesByMetric.active_energy
+    ].sort(sortByTsDesc);
+    const kvahAnomalies = [
+      ...minuteAnalysis.anomaliesByMetric.kvah,
+      ...hourlyAnalysis.anomaliesByMetric.kvah
+    ].sort(sortByTsDesc);
+    const kvarhAnomalies = [
+      ...minuteAnalysis.anomaliesByMetric.kvarh,
+      ...hourlyAnalysis.anomaliesByMetric.kvarh
+    ].sort(sortByTsDesc);
+
+    pmHealthStore.upsertAnomalies(kwhAnomalies, { respectResetAt: true });
 
     const meta = resolvePmMeta(
       pmId,
@@ -603,7 +617,12 @@ pmHealthRouter.get("/pm-health/pm/:pmId/series", ...adminOnly, async (req: Reque
       },
       minuteSeries: minuteAnalysis.annotated,
       hourlySeries: hourlyAnalysis.annotated,
-      anomalies: combinedAnomalies
+      anomalies: kwhAnomalies,
+      anomaliesByMetric: {
+        active_energy: kwhAnomalies,
+        kvah: kvahAnomalies,
+        kvarh: kvarhAnomalies
+      }
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Gagal mengambil riwayat power meter" });
@@ -2010,6 +2029,162 @@ pmHealthRouter.post("/pm-health/register-pm", ...adminOnly, async (req: Request,
     });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Gagal mendaftarkan Power Meter baru." });
+  }
+});
+
+/**
+ * PATCH /pm-health/registry/:pmId
+ * Edit Power Meter identity (Nama, Factory, Area, Model) from Power Meter Monitoring.
+ * - Stored in PostgreSQL Master Registry (`electricity_config`, config_type = 'pm_registry').
+ *   Baseline catalog PMs get an override row (is_new_pm = false) so they are NOT treated as new PMs.
+ * - Display labels on Per-Equipment / Sub-Distribution / Konsumsi Realtime / Biggest Consumption
+ *   that still use the OLD name are synced to the new name; labels customized per dashboard stay untouched.
+ * - Telemetry history is never touched.
+ */
+pmHealthRouter.patch("/pm-health/registry/:pmId", ...adminOnly, async (req: Request, res: Response) => {
+  try {
+    const pmId = normalizePmId(String(req.params.pmId || ""));
+    if (!pmId) {
+      res.status(400).json({ ok: false, error: "PM ID tidak valid." });
+      return;
+    }
+
+    await ensureDynamicPmCatalogLoaded(true);
+    const current = getAllCatalogPms().find((p) => normalizePmId(p.pmId) === pmId);
+    if (!current) {
+      res.status(404).json({ ok: false, error: `Power Meter ${pmId} belum terdaftar di sistem.` });
+      return;
+    }
+
+    const name = String(req.body?.name ?? current.name).trim();
+    if (!name) {
+      res.status(400).json({ ok: false, error: "Nama Power Meter wajib diisi." });
+      return;
+    }
+    if (name.length > 120) {
+      res.status(400).json({ ok: false, error: "Nama Power Meter maksimal 120 karakter." });
+      return;
+    }
+
+    const rawFactory = String(req.body?.factory ?? current.factory).trim();
+    const factory: "Factory 1" | "Factory 2" | "Incoming PLN" | "Lainnya" =
+      rawFactory === "Factory 1" || rawFactory === "Factory 2" || rawFactory === "Incoming PLN" || rawFactory === "Lainnya"
+        ? rawFactory
+        : current.factory;
+    const area = String(req.body?.area ?? current.area).trim() || current.area || "Lainnya";
+    const model = String(req.body?.model ?? current.model ?? "Power Meter").trim() || "Power Meter";
+    const isBaseline = PM_CATALOG.some((p) => normalizePmId(p.pmId) === pmId);
+    const { category, categoryLabel, department: inferredDept } = mapAreaToCategory(area, undefined);
+    const department = String(current.department || inferredDept || "Utility").trim();
+    const groupId = current.groupId;
+    const endpointUrl = current.endpointUrl || `electric_${groupId}`;
+    const oldName = current.name;
+    const actor = req.user?.name || req.user?.id || "Admin";
+
+    const pool = getPostgresPool();
+    const existingRow = await pool.query(
+      `SELECT value FROM electricity_config WHERE config_type = 'pm_registry' AND config_key = $1 LIMIT 1`,
+      [pmId.toLowerCase()]
+    );
+    const prevVal =
+      existingRow.rows[0]?.value && typeof existingRow.rows[0].value === "object" ? existingRow.rows[0].value : {};
+
+    const registryValue = {
+      ...prevVal,
+      pm_id: pmId,
+      pmId,
+      json_key: pmId,
+      name,
+      model,
+      factory,
+      group_id: groupId,
+      groupId,
+      area,
+      category,
+      categoryLabel,
+      department,
+      endpoint_url: endpointUrl,
+      is_new_pm: !isBaseline,
+      is_override: isBaseline,
+      registered_at: prevVal.registered_at || current.registeredAt || new Date().toISOString(),
+      updated_by: actor,
+      updated_at: new Date().toISOString()
+    };
+
+    await pool.query(
+      `INSERT INTO electricity_config (config_type, config_key, label, value, sort_order, enabled, updated_at)
+       VALUES ('pm_registry', $1, $2, $3, 999, true, NOW())
+       ON CONFLICT (config_type, config_key)
+       DO UPDATE SET label = EXCLUDED.label, value = EXCLUDED.value, enabled = true, updated_at = NOW()`,
+      [pmId.toLowerCase(), name, JSON.stringify(registryValue)]
+    );
+
+    // Sync dashboard display labels that still follow the old name (customized labels stay as-is)
+    let syncedLabels = 0;
+    if (oldName && oldName !== name) {
+      const syncRes = await pool.query(
+        `UPDATE electricity_config
+         SET label = CASE
+               WHEN label = $2 THEN $3
+               ELSE $3 || ' (' || $1 || ')'
+             END,
+             value = CASE
+               WHEN config_type = 'equipment_display' AND value ? 'seriesKey' AND value->>'seriesKey' = $2
+                 THEN jsonb_set(value::jsonb, '{seriesKey}', to_jsonb($3::text))
+               ELSE value::jsonb
+             END,
+             updated_at = NOW()
+         WHERE config_type IN ('equipment_display', 'sub_distribution_display', 'realtime_fact_1', 'realtime_fact_2', 'consumption_fact_1', 'consumption_fact_2')
+           AND (UPPER(config_key) = $1 OR UPPER(COALESCE(value->>'pm_id', '')) = $1)
+           AND (label = $2 OR label = $2 || ' (' || $1 || ')')`,
+        [pmId, oldName, name]
+      );
+      syncedLabels = syncRes.rowCount || 0;
+    }
+
+    registerDynamicPmInMemory({
+      ...current,
+      pmId,
+      name,
+      factory,
+      area,
+      model,
+      category,
+      department,
+      endpointUrl
+    });
+    await refreshDynamicPmCatalog();
+    await refreshDynamicCustomPmSources();
+    clearOverviewCache();
+    liveDbFallbackCache = null;
+    try {
+      clearElectricityAnalyticsCache();
+    } catch {}
+
+    const updated = resolvePmMeta(pmId);
+    const updatedCatalog = getAllCatalogPms();
+    broadcastSse("pm_registry_updated", {
+      action: "edit_pm",
+      updated,
+      totalPms: updatedCatalog.length,
+      updatedAt: formatWibNow()
+    });
+    const io = getSocketServer();
+    if (io) {
+      io.emit("electricity:pm_registry_updated", { action: "edit_pm", updated, totalPms: updatedCatalog.length });
+      io.emit("electricity:equipment_config_updated", { action: "edit_pm", pmId });
+      io.emit("electricity:sub_distribution_updated", { action: "edit_pm", pmId });
+    }
+
+    res.json({
+      ok: true,
+      message: `Power Meter ${pmId} berhasil diperbarui menjadi "${name}".`,
+      updated,
+      syncedLabels,
+      catalog: updatedCatalog
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Gagal memperbarui Power Meter." });
   }
 });
 

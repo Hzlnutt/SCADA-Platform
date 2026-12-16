@@ -203,6 +203,64 @@ function fmtId1(v: number | null | undefined): string {
   return v.toLocaleString("id-ID", { maximumFractionDigits: 1 });
 }
 
+export function isPltsRainWeatherKey(key: PltsWeatherKey): boolean {
+  return (
+    key === "drizzle" ||
+    key === "rain_light" ||
+    key === "rain_moderate" ||
+    key === "rain_heavy" ||
+    key === "thunderstorm"
+  );
+}
+
+const RAIN_RANK: Record<string, number> = {
+  drizzle: 1,
+  rain_light: 2,
+  rain_moderate: 3,
+  rain_heavy: 4,
+  thunderstorm: 5,
+};
+
+function collapseRainFocusedHourlySegments(segs: PltsWeatherSegment[]): PltsWeatherSegment[] {
+  const collapsed: PltsWeatherSegment[] = [];
+  for (const seg of segs) {
+    const segIsRain = isPltsRainWeatherKey(seg.weatherKey);
+    const prev = collapsed[collapsed.length - 1];
+    const prevIsRain = prev ? isPltsRainWeatherKey(prev.weatherKey) : false;
+    if (prev && ((segIsRain && prevIsRain) || (!segIsRain && !prevIsRain))) {
+      const startPart = prev.range.split("–")[0] || prev.range;
+      const endPart = seg.range.split("–")[1] || seg.range.split("–")[0] || seg.range;
+      const totalMin = (prev.minutesCount || 1) + (seg.minutesCount || 1);
+      const wAvg = (a: number | null, b: number | null) => {
+        if (a === null) return b;
+        if (b === null) return a;
+        return Number(((a * (prev.minutesCount || 1) + b * (seg.minutesCount || 1)) / totalMin).toFixed(1));
+      };
+      if (segIsRain) {
+        if ((RAIN_RANK[seg.weatherKey] ?? 0) > (RAIN_RANK[prev.weatherKey] ?? 0)) {
+          prev.weatherKey = seg.weatherKey;
+          prev.weatherCode = seg.weatherCode;
+          prev.label = seg.label;
+        }
+      } else if ((seg.minutesCount || 0) > (prev.minutesCount || 0)) {
+        prev.weatherKey = seg.weatherKey;
+        prev.weatherCode = seg.weatherCode;
+        prev.label = seg.label;
+      }
+      prev.endMinute = Math.max(prev.endMinute, seg.endMinute);
+      prev.range = startPart === endPart ? startPart : `${startPart}–${endPart}`;
+      prev.avgTempC = wAvg(prev.avgTempC, seg.avgTempC);
+      prev.avgCloudPct = wAvg(prev.avgCloudPct, seg.avgCloudPct);
+      prev.avgRadiationWm2 = wAvg(prev.avgRadiationWm2, seg.avgRadiationWm2);
+      prev.precipMm = segIsRain ? Math.max(prev.precipMm ?? 0, seg.precipMm ?? 0) : 0;
+      prev.minutesCount = totalMin;
+    } else {
+      collapsed.push({ ...seg });
+    }
+  }
+  return collapsed;
+}
+
 export function buildPltsWeatherTooltipLines(slot: PltsBarWeatherSlot | null | undefined): string[] {
   if (!slot) return [];
   const meta = getPltsWeatherMeta(slot.weatherKey);
@@ -211,47 +269,51 @@ export function buildPltsWeatherTooltipLines(slot: PltsBarWeatherSlot | null | u
     `${meta.emoji} Cuaca Sidomukti, Pandaan: ${slot.label}`,
   ];
 
+  const hourlySegs = slot.mode === "hourly" && slot.hourlyPoint ? slot.hourlyPoint.segments || [] : [];
+  const dailySegs = slot.mode === "daily" && slot.dailyPoint ? slot.dailyPoint.segments || [] : [];
+  const hasHourlyRain = isPltsRainWeatherKey(slot.weatherKey) || hourlySegs.some((s) => isPltsRainWeatherKey(s.weatherKey));
+  const hasDailyRain = isPltsRainWeatherKey(slot.weatherKey) || dailySegs.some((s) => isPltsRainWeatherKey(s.weatherKey));
+
   const metrics: string[] = [];
   if (slot.tempC !== null) metrics.push(`Suhu ${fmtId1(slot.tempC)}°C`);
   if (slot.cloudPct !== null) metrics.push(`Awan ${Math.round(slot.cloudPct)}%`);
   if (slot.radiationWm2 !== null && slot.radiationWm2 > 0) metrics.push(`Radiasi ${Math.round(slot.radiationWm2)} W/m²`);
-  if (slot.precipMm !== null && slot.precipMm >= 0.4) metrics.push(`Hujan ${fmtId1(slot.precipMm)} mm`);
+  if (
+    slot.precipMm !== null &&
+    slot.precipMm >= 0.8 &&
+    (slot.mode === "monthly" || hasHourlyRain || hasDailyRain)
+  ) {
+    metrics.push(`Hujan ${fmtId1(slot.precipMm)} mm`);
+  }
   if (metrics.length > 0) {
-    lines.push(metrics.join(" • "));
+    const prefix = slot.mode === "hourly" ? "Rata-rata Jam: " : slot.mode === "daily" ? "Rata-rata Harian: " : "";
+    lines.push(`${prefix}${metrics.join(" • ")}`);
   }
 
-  if (slot.mode === "hourly" && slot.hourlyPoint) {
-    const segs = slot.hourlyPoint.segments || [];
-    if (segs.length > 1) {
-      lines.push(`Perubahan Cuaca (${segs.length} kondisi):`);
-      segs.slice(0, 12).forEach((seg) => {
+  // Only show weather transitions when RAIN occurred in the hour/day — dry hours show concise hourly average only
+  if (slot.mode === "hourly" && slot.hourlyPoint && hasHourlyRain) {
+    const compact = collapseRainFocusedHourlySegments(hourlySegs);
+    if (compact.length > 0) {
+      const hasDryAndRain = compact.some((s) => !isPltsRainWeatherKey(s.weatherKey));
+      lines.push(hasDryAndRain ? "Perubahan Cuaca (Hujan):" : "Periode Hujan:");
+      compact.slice(0, 4).forEach((seg) => {
         const sMeta = getPltsWeatherMeta(seg.weatherKey);
         const detailParts: string[] = [];
         if (seg.avgTempC !== null) detailParts.push(`${fmtId1(seg.avgTempC)}°C`);
-        if (seg.precipMm !== null && seg.precipMm >= 0.4) detailParts.push(`Hujan ${fmtId1(seg.precipMm)} mm`);
-        else if (seg.avgCloudPct !== null) detailParts.push(`Awan ${Math.round(seg.avgCloudPct)}%`);
+        if (isPltsRainWeatherKey(seg.weatherKey) && seg.precipMm !== null && seg.precipMm >= 0.8) {
+          detailParts.push(`Hujan ${fmtId1(seg.precipMm)} mm`);
+        } else if (seg.avgCloudPct !== null) {
+          detailParts.push(`Awan ${Math.round(seg.avgCloudPct)}%`);
+        }
         const suffix = detailParts.length > 0 ? ` (${detailParts.join(", ")})` : "";
         lines.push(`• ${seg.range} | ${sMeta.emoji} ${seg.label}${suffix}`);
       });
-      if (segs.length > 12) {
-        lines.push(`• Lainnya | +${segs.length - 12} transisi menit lainnya`);
-      }
-    } else if (segs.length === 1) {
-      const only = segs[0];
-      const sMeta = getPltsWeatherMeta(only.weatherKey);
-      const detailParts: string[] = [];
-      if (only.avgTempC !== null) detailParts.push(`${fmtId1(only.avgTempC)}°C`);
-      if (only.precipMm !== null && only.precipMm >= 0.4) detailParts.push(`Hujan ${fmtId1(only.precipMm)} mm`);
-      else if (only.avgCloudPct !== null) detailParts.push(`Awan ${Math.round(only.avgCloudPct)}%`);
-      const suffix = detailParts.length > 0 ? ` (${detailParts.join(", ")})` : "";
-      lines.push("Rentang Cuaca:");
-      lines.push(`• ${only.range} | ${sMeta.emoji} ${only.label}${suffix}`);
     }
-  } else if (slot.mode === "daily" && slot.dailyPoint) {
-    const segs = slot.dailyPoint.segments || [];
-    if (segs.length > 0) {
-      lines.push("Kondisi Siang (06:00–17:59):");
-      segs.slice(0, 5).forEach((seg) => {
+  } else if (slot.mode === "daily" && slot.dailyPoint && hasDailyRain) {
+    const rainSegs = dailySegs.filter((s) => isPltsRainWeatherKey(s.weatherKey));
+    if (rainSegs.length > 0) {
+      lines.push("Periode Hujan:");
+      rainSegs.slice(0, 4).forEach((seg) => {
         const sMeta = getPltsWeatherMeta(seg.weatherKey);
         lines.push(`• ${seg.range} | ${sMeta.emoji} ${seg.label}`);
       });
@@ -795,6 +857,7 @@ export function createPltsExternalTooltipHandler(isDarkRef: MutableRefObject<boo
         );
       } else if (
         rawLine.startsWith("Perubahan Cuaca") ||
+        rawLine.startsWith("Periode Hujan") ||
         rawLine.startsWith("Rentang Cuaca") ||
         rawLine.startsWith("Kondisi Siang")
       ) {
@@ -802,6 +865,7 @@ export function createPltsExternalTooltipHandler(isDarkRef: MutableRefObject<boo
           `<div style="font-size:12px;font-weight:600;margin-top:6px;margin-bottom:2px;color:${textMuted};">${escapeHtml(rawLine)}</div>`
         );
       } else if (
+        rawLine.startsWith("Rata-rata ") ||
         rawLine.startsWith("Suhu ") ||
         rawLine.startsWith("Awan ") ||
         rawLine.startsWith("Radiasi ") ||

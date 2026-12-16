@@ -10,7 +10,8 @@ import { getSocket } from "../../services/socket.service";
 import {
   fetchRawWaterOverview,
   type RawWaterLivePayload,
-  type RawWaterOverviewPayload
+  type RawWaterOverviewPayload,
+  type WaterPm293LivePayload
 } from "../../services/water.service";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -47,6 +48,7 @@ export default function WaterOverview() {
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
   const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
   const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
+  const [pm293Live, setPm293Live] = useState<WaterPm293LivePayload | null>(null);
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
 
@@ -58,13 +60,14 @@ export default function WaterOverview() {
       .then((data) => {
         setRawOverview(data);
         if (data?.live) setRawLive(data.live);
+        if (data?.pm293?.live) setPm293Live(data.pm293.live);
       })
       .catch(() => {});
   }, []);
 
   useEffect(() => {
     loadRawWater();
-    const iv = setInterval(loadRawWater, 30_000);
+    const iv = setInterval(loadRawWater, 15_000);
     return () => clearInterval(iv);
   }, [loadRawWater]);
 
@@ -73,22 +76,30 @@ export default function WaterOverview() {
     const handleRawLive = (payload: RawWaterLivePayload) => {
       if (payload) setRawLive(payload);
     };
+    const handlePm293Live = (payload: WaterPm293LivePayload) => {
+      if (payload) setPm293Live(payload);
+    };
     const handleConnect = () => socket.emit("water:subscribe");
     socket.on("water:raw_live", handleRawLive);
+    socket.on("water:pm293_live", handlePm293Live);
     socket.on("connect", handleConnect);
     socket.emit("water:subscribe");
     return () => {
       socket.off("water:raw_live", handleRawLive);
+      socket.off("water:pm293_live", handlePm293Live);
       socket.off("connect", handleConnect);
     };
   }, []);
 
   const apiOnline = Boolean(rawLive?.online);
+  const pm293Online = Boolean(pm293Live?.online);
   const hasTodayDb = Boolean(rawOverview?.periods?.today?.hasData);
   const hasMonthDb = Boolean(rawOverview?.periods?.thisMonth?.hasData);
   const hasTrend24h = Boolean(rawOverview?.trend24h?.hasData);
+  const hasPmTodayDb = Boolean(rawOverview?.pm293?.periods?.today?.hasData);
+  const hasPmMonthDb = Boolean(rawOverview?.pm293?.periods?.thisMonth?.hasData);
 
-  // Strictly real values from Ignition /raw_water + PostgreSQL (null when API offline or no DB data — ZERO dummy fallbacks)
+  // Strictly real values from Ignition /raw_water + PM293 (electric_ew22) + PostgreSQL (ZERO dummy fallbacks)
   const dw3FlowM3h =
     apiOnline && rawLive?.dw3FlowM3h !== null && rawLive?.dw3FlowM3h !== undefined
       ? rawLive.dw3FlowM3h
@@ -97,11 +108,31 @@ export default function WaterOverview() {
     apiOnline && rawLive?.dw3FlowLpm !== null && rawLive?.dw3FlowLpm !== undefined
       ? rawLive.dw3FlowLpm
       : null;
-  const dw3Status: "RUN" | "STOP" | "OFFLINE" = apiOnline
-    ? rawLive?.dw3Running
-      ? "RUN"
-      : "STOP"
-    : "OFFLINE";
+  const dw3Status: "RUN" | "STOP" | "OFFLINE" =
+    apiOnline || pm293Online
+      ? (apiOnline && rawLive?.dw3Running) || (pm293Online && pm293Live?.pumpRunning)
+        ? "RUN"
+        : "STOP"
+      : "OFFLINE";
+
+  const pmActivePowerKw =
+    pm293Online && pm293Live?.activePowerKw !== null && pm293Live?.activePowerKw !== undefined
+      ? pm293Live.activePowerKw
+      : null;
+  const pmCurrentAvg =
+    pm293Online && pm293Live?.currentAvg !== null && pm293Live?.currentAvg !== undefined
+      ? pm293Live.currentAvg
+      : null;
+  const pmPowerFactor =
+    pm293Online && pm293Live?.powerFactor !== null && pm293Live?.powerFactor !== undefined
+      ? pm293Live.powerFactor
+      : null;
+  const pmTodayKwh = hasPmTodayDb ? rawOverview!.pm293!.periods.today.kwh : null;
+  const pmTodayCostRp = hasPmTodayDb ? rawOverview!.pm293!.periods.today.costRp : null;
+  const pmMonthKwh = hasPmMonthDb ? rawOverview!.pm293!.periods.thisMonth.kwh : null;
+  const pmMonthCostRp = hasPmMonthDb ? rawOverview!.pm293!.periods.thisMonth.costRp : null;
+  const pmTariffWbp = rawOverview?.pm293?.tariffs?.wbpRate ?? 1553.67;
+  const pmTariffLwbp = rawOverview?.pm293?.tariffs?.lwbpRate ?? 1035.78;
 
   // LevelTank_RW belongs to Factory 2 raw water storage (Tank-1 & Tank-2, 2 × 50.000 L = 100.000 L)
   const factory2TankLevelPct =
@@ -635,29 +666,78 @@ export default function WaterOverview() {
           </div>
         </div>
 
-        {/* KPI 5: Daya Aktif Realtime (Power Meter DW-3 API Not Connected) */}
-        <div className="rounded-2xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
+        {/* KPI 5: Daya Aktif Realtime (LIVE PM293 — DW-3 on EW22) */}
+        <div
+          className={`rounded-2xl border bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between ${
+            pm293Online
+              ? "border-slate-200/80 dark:border-slate-800"
+              : "border-rose-300/60 dark:border-rose-900/50"
+          }`}
+        >
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Realtime Power (kW)" : "Daya Aktif Realtime"}
             </span>
             <span
-              title={isEn ? "Power Meter API not connected" : "API Power Meter belum tersambung"}
-              className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+              title={
+                pm293Online
+                  ? "LIVE 1s PM293 (EW22)"
+                  : isEn
+                    ? "Power Meter PM293 API disconnected"
+                    : "API Power Meter PM293 tidak tersambung"
+              }
+              className={`w-2 h-2 rounded-full shrink-0 ${pm293Online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`}
             />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+            <span
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                pm293Online
+                  ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                  : "bg-rose-500/10 text-rose-500"
+              }`}
+            >
               <svg className="w-4.5 h-4.5" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
               </svg>
             </span>
-            <div className="text-xl font-extrabold font-mono text-slate-400 leading-tight">
-              — <span className="text-xs font-bold">kW</span>
+            <div className="min-w-0">
+              <div
+                className={`text-xl font-extrabold font-mono leading-tight ${
+                  pmActivePowerKw !== null
+                    ? "text-slate-900 dark:text-slate-100"
+                    : "text-slate-400"
+                }`}
+              >
+                {pmActivePowerKw !== null ? (
+                  <>
+                    {formatIdNum(pmActivePowerKw, 2)} <span className="text-xs font-bold">kW</span>
+                  </>
+                ) : (
+                  <>
+                    — <span className="text-xs font-bold">kW</span>
+                  </>
+                )}
+              </div>
+              {pm293Online && pm293Live?.apparentPowerKva !== null && (
+                <div className="mt-0.5 text-[11px] font-mono font-semibold text-amber-600 dark:text-amber-400 leading-tight">
+                  {formatIdNum(pm293Live.apparentPowerKva, 2)} kVA
+                </div>
+              )}
             </div>
           </div>
-          <div className="mt-2 text-[10px] font-extrabold text-rose-600 dark:text-rose-400">
-            {isEn ? "Power Meter API Disconnected" : "API Power Meter Tidak Tersambung"}
+          <div
+            className={`mt-2 text-[10.5px] font-mono font-semibold ${
+              pm293Online
+                ? "text-slate-500 dark:text-slate-400"
+                : "font-extrabold text-rose-600 dark:text-rose-400"
+            }`}
+          >
+            {pm293Online
+              ? `PM293 (DW-3 · EW22) • ${pm293Live?.pumpRunning ? "RUN" : "STANDBY"}`
+              : isEn
+                ? "Power Meter API Disconnected"
+                : "API Power Meter Tidak Tersambung"}
           </div>
         </div>
       </section>
@@ -744,10 +824,20 @@ export default function WaterOverview() {
                         </span>
                       </td>
                       <td
-                        className="py-2.5 px-2 text-center font-mono font-bold text-slate-400"
-                        title={isEn ? "Current sensor API not connected" : "API sensor arus belum tersambung"}
+                        className={`py-2.5 px-2 text-center font-mono font-bold whitespace-nowrap ${
+                          pmCurrentAvg !== null
+                            ? "text-slate-900 dark:text-slate-100"
+                            : "text-slate-400"
+                        }`}
+                        title={
+                          pmCurrentAvg !== null && pm293Live
+                            ? `PM293 (EW22) · R: ${pm293Live.currentA !== null ? formatIdNum(pm293Live.currentA, 1) : "—"} A · S: ${pm293Live.currentB !== null ? formatIdNum(pm293Live.currentB, 1) : "—"} A · T: ${pm293Live.currentC !== null ? formatIdNum(pm293Live.currentC, 1) : "—"} A`
+                            : isEn
+                              ? "PM293 current disconnected"
+                              : "Arus PM293 tidak tersambung"
+                        }
                       >
-                        —
+                        {pmCurrentAvg !== null ? `${formatIdNum(pmCurrentAvg, 1)} A` : "—"}
                       </td>
                       <td
                         className="py-2.5 px-2 text-right font-mono font-bold text-slate-400 whitespace-nowrap"
@@ -759,10 +849,14 @@ export default function WaterOverview() {
                   </tbody>
                 </table>
               </div>
-              <p className="mt-2 text-[10px] font-semibold text-rose-600/90 dark:text-rose-400">
-                {isEn
-                  ? "* Current (A) & Run Hour API not connected yet."
-                  : "* API sensor Arus (A) & Run Hour pompa belum tersambung."}
+              <p className="mt-2 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                {pm293Online
+                  ? isEn
+                    ? "* Current (A) live from PM293 (EW22) • Pump Run Hour sensor API not connected yet."
+                    : "* Arus (A) live 1 detik dari PM293 (EW22) • API sensor Run Hour belum tersambung."
+                  : isEn
+                    ? "* Waiting for PM293 (EW22) current stream • Run Hour API not connected yet."
+                    : "* Menunggu koneksi arus PM293 (EW22) • API sensor Run Hour belum tersambung."}
               </p>
             </div>
           </div>
@@ -903,7 +997,7 @@ export default function WaterOverview() {
           </div>
         </div>
 
-        {/* Card 3 (4 cols): Konsumsi Energi Pompa — Power Meter API Not Connected */}
+        {/* Card 3 (4 cols): Konsumsi Energi Pompa — LIVE PM293 (EW22) */}
         <div className="lg:col-span-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -916,45 +1010,111 @@ export default function WaterOverview() {
                 {isEn ? "Pump Energy Consumption" : "Konsumsi Energi Pompa"}
               </h3>
             </div>
-            <StaticApiBadge compact />
+            {pm293Online || hasPmTodayDb ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 whitespace-nowrap shrink-0">
+                <span className={`w-1.5 h-1.5 rounded-full bg-emerald-500 ${pm293Online ? "animate-pulse" : ""}`} />
+                LIVE · PM293
+              </span>
+            ) : (
+              <StaticApiBadge compact />
+            )}
           </div>
 
           <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
-            {[
-              { label: isEn ? "Active Power" : "Daya Aktif", unit: "kW" },
-              { label: isEn ? "Today's Energy" : "Energi Hari Ini", unit: "kWh" },
-              { label: isEn ? "Monthly Energy" : "Energi Bulan Ini", unit: "kWh" },
-              { label: "Power Factor (PF)", unit: "" }
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2"
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-300">
+                {isEn ? "Active Power" : "Daya Aktif"}
+              </span>
+              <span
+                className={`font-mono text-sm sm:text-base font-extrabold whitespace-nowrap ${
+                  pmActivePowerKw !== null ? "text-amber-600 dark:text-amber-400" : "text-slate-400"
+                }`}
               >
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-300">{item.label}</span>
-                <span className="font-mono text-sm sm:text-base font-extrabold text-slate-400 whitespace-nowrap">
-                  — {item.unit}
-                </span>
-              </div>
-            ))}
+                {pmActivePowerKw !== null ? `${formatIdNum(pmActivePowerKw, 2)} kW` : "— kW"}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-300">
+                {isEn ? "Today's Energy" : "Energi Hari Ini"}
+              </span>
+              <span
+                className={`font-mono text-sm sm:text-base font-extrabold whitespace-nowrap ${
+                  pmTodayKwh !== null ? "text-slate-900 dark:text-white" : "text-slate-400"
+                }`}
+              >
+                {pmTodayKwh !== null ? `${formatIdNum(pmTodayKwh, 2)} kWh` : "— kWh"}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-300">
+                {isEn ? "Monthly Energy" : "Energi Bulan Ini"}
+              </span>
+              <span
+                className={`font-mono text-sm sm:text-base font-extrabold whitespace-nowrap ${
+                  pmMonthKwh !== null ? "text-slate-900 dark:text-white" : "text-slate-400"
+                }`}
+              >
+                {pmMonthKwh !== null ? `${formatIdNum(pmMonthKwh, 2)} kWh` : "— kWh"}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-300">Power Factor (PF)</span>
+              <span
+                className={`font-mono text-sm sm:text-base font-extrabold whitespace-nowrap ${
+                  pmPowerFactor === null
+                    ? "text-slate-400"
+                    : !pm293Live?.pumpRunning && pmPowerFactor === 0
+                      ? "text-slate-500 dark:text-slate-400"
+                      : pmPowerFactor >= 0.9
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : pmPowerFactor >= 0.85
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-rose-600 dark:text-rose-400"
+                }`}
+              >
+                {pmPowerFactor !== null
+                  ? !pm293Live?.pumpRunning && pmPowerFactor === 0
+                    ? "0,00 (Standby)"
+                    : formatIdNum(pmPowerFactor, 2)
+                  : "—"}
+              </span>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/40 px-3 py-2">
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 px-3 py-2">
                 <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Today's Cost" : "Biaya Hari Ini"}
                 </div>
-                <div className="mt-0.5 font-mono text-xs sm:text-sm font-extrabold text-slate-400 truncate">—</div>
+                <div
+                  className={`mt-0.5 font-mono text-xs sm:text-sm font-extrabold truncate ${
+                    pmTodayCostRp !== null ? "text-emerald-700 dark:text-emerald-400" : "text-slate-400"
+                  }`}
+                >
+                  {pmTodayCostRp !== null ? `Rp ${formatIdInt(pmTodayCostRp)}` : "—"}
+                </div>
               </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/40 px-3 py-2">
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 px-3 py-2">
                 <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                   {isEn ? "Monthly Cost" : "Biaya Bulan Ini"}
                 </div>
-                <div className="mt-0.5 font-mono text-xs sm:text-sm font-extrabold text-slate-400 truncate">—</div>
+                <div
+                  className={`mt-0.5 font-mono text-xs sm:text-sm font-extrabold truncate ${
+                    pmMonthCostRp !== null ? "text-emerald-700 dark:text-emerald-400" : "text-slate-400"
+                  }`}
+                >
+                  {pmMonthCostRp !== null ? `Rp ${formatIdInt(pmMonthCostRp)}` : "—"}
+                </div>
               </div>
             </div>
-            <p className="text-[10px] font-semibold text-rose-600/90 dark:text-rose-400 text-center">
-              {isEn
-                ? "Water Power Meter (PM-DW3) API is not connected — no energy telemetry."
-                : "API Power Meter Air (PM-DW3) belum tersambung — tidak ada data energi."}
+            <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 text-center">
+              {pm293Online || hasPmTodayDb
+                ? `PM293 (DW-3 · EW22) • WBP Rp ${formatIdNum(pmTariffWbp, 2)} / LWBP Rp ${formatIdNum(pmTariffLwbp, 2)}`
+                : isEn
+                  ? "Waiting for Power Meter PM293 (EW22) telemetry."
+                  : "Menunggu telemetri Power Meter PM293 (EW22)."}
             </p>
           </div>
         </div>
@@ -973,8 +1133,8 @@ export default function WaterOverview() {
               </div>
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {isEn
-                  ? "Waiting for water quality & power meter sensor APIs"
-                  : "Menunggu API sensor kualitas air & power meter"}
+                  ? "Waiting for water quality sensor API (Raw Water & PM293 connected)"
+                  : "Menunggu API sensor kualitas air (Raw Water & PM293 sudah tersambung)"}
               </div>
             </div>
           </div>

@@ -1,18 +1,29 @@
 import { getPostgresPool } from "../database/postgres";
 import { logger } from "../config/logger.config";
 import { getSocketServer } from "./socket.manager";
+import { getSyncedNow } from "../core/scheduler";
+import {
+  getWaterPm293AnalyticsBundle,
+  type WaterPm293Summary
+} from "./water-pm293.service";
 
 // =============================================================================
-// Live Ignition Raw Water Poller & PostgreSQL Flow-Integration Service
+// Live Ignition Raw Water Poller (Stable 1-Second Cadence) & Pure-Raw Telemetry
 // Source API: http://10.3.164.3:8088/system/webdev/Utility_Dashboard/raw_water
-// Tags:
-//   - LevelTank_RW         : 0..1 fraction -> % of Factory 2 Raw Water Storage (Tank-1 & Tank-2, 2×50.000 L = 100.000 L)
-//   - DW3_FlowRate_RW_F2   : m³/h instantaneous flow rate of Deep Well 3 (DW-3)
-//   - RWU3_Flow_Rate       : m³/h instantaneous flow rate of Factory 1 (RWU3 / Tank-3)
-//   - DW3_TotalFlow_RW_F2  : raw register (stored for diagnostics; currently has Modbus word overlap)
-//   - RWU3_Total_Flow      : raw register (stored for diagnostics; currently has Modbus word overlap)
-// Total daily/monthly/yearly m³ volumes are integrated cleanly from FlowRate (m³/h × Δt)
-// and stored in PostgreSQL (raw_water_telemetry_minute + hourly rollup raw_water_telemetry).
+// Pure 5 Endpoint Tags stored in PostgreSQL (NO derived volume/samples_count columns):
+//   1. LevelTank_RW         -> level_tank_rw_pct   (0..1 fraction -> % of Factory 2 Tank-1/2 = 100.000 L)
+//   2. DW3_FlowRate_RW_F2   -> dw3_flow_m3h        (m³/h instantaneous flow rate of Deep Well 3)
+//   3. RWU3_Flow_Rate       -> rwu3_flow_m3h       (m³/h instantaneous flow rate of Factory 1 / RWU3)
+//   4. DW3_TotalFlow_RW_F2  -> dw3_total_flow_raw  (raw endpoint register)
+//   5. RWU3_Total_Flow      -> rwu3_total_flow_raw (raw endpoint register)
+//
+// Polling Design:
+//   - Drift-compensated recursive 1-second polling loop (single-flight, zero timer overlap)
+//   - Synchronized WIB clock via scheduler's getSyncedNow()
+//   - In-memory 60-second minute accumulator computes exact 1s average per minute (zero DB write contention)
+//   - Volume (m³) is computed accurately at query time from raw flow rates:
+//       completed minutes: SUM(flow_m3h / 60.0) + exact in-memory partial current minute
+//       historical hours (>45d): SUM(flow_avg_m3h * 1.0)
 // =============================================================================
 
 const RAW_WATER_CANDIDATE_URLS = [
@@ -22,7 +33,8 @@ const RAW_WATER_CANDIDATE_URLS = [
 
 const FACTORY2_COMBINED_TANK_CAPACITY_L = 100000; // Tank-1 (50.000 L) + Tank-2 (50.000 L)
 const FACTORY2_SINGLE_TANK_CAPACITY_L = 50000;
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 1000;
+const MINUTE_LIVE_CHECKPOINT_MS = 15_000;
 const ROLLUP_INTERVAL_MS = 5 * 60 * 1000;
 
 export interface RawWaterLivePayload {
@@ -38,7 +50,7 @@ export interface RawWaterLivePayload {
   /** Factory 2 Tank-2 estimated volume (50.000 L) from LevelTank_RW */
   tank2VolumeL: number | null;
   /** Factory 1 Tank-3 has no level sensor API (always null) */
-  tank3VolumeL: number | null;
+  tank3VolumeL: null;
   dw3FlowM3h: number | null;
   dw3FlowLpm: number | null;
   dw3Running: boolean;
@@ -73,8 +85,33 @@ export interface RawWaterMonthlyBucket {
   hasData: boolean;
 }
 
+export interface RawWaterEnpiDailyPoint {
+  date: string; // YYYY-MM-DD
+  label: string; // DD/MM
+  waterM3: number | null;
+  energyKwh: number | null;
+  sec: number | null; // kWh/m³
+  hasData: boolean;
+}
+
+export interface RawWaterEnpiMonthlyPoint {
+  month: string; // YYYY-MM
+  monthIndex: number; // 0..11
+  waterM3: number | null;
+  energyKwh: number | null;
+  sec: number | null; // kWh/m³
+  hasData: boolean;
+}
+
 export interface RawWaterOverviewPayload {
   live: RawWaterLivePayload;
+  pm293: WaterPm293Summary;
+  enpi: {
+    todaySec: number | null;
+    thisMonthSec: number | null;
+    daily30d: RawWaterEnpiDailyPoint[];
+    monthly12m: RawWaterEnpiMonthlyPoint[];
+  };
   periods: {
     today: RawWaterPeriodTotals;
     yesterday: RawWaterPeriodTotals;
@@ -108,11 +145,33 @@ export interface RawWaterOverviewPayload {
   };
 }
 
+interface InMemoryMinuteAccumulator {
+  bucket: string; // "YYYY-MM-DD HH:MM:00"
+  dateIso: string; // "YYYY-MM-DD"
+  hour: number;
+  minute: number;
+  levelSum: number;
+  levelCnt: number;
+  dw3FlowSum: number;
+  dw3FlowCnt: number;
+  rwu3FlowSum: number;
+  rwu3FlowCnt: number;
+  dw3TotalRaw: number | null;
+  rwu3TotalRaw: number | null;
+  dw3PartialM3: number;
+  rwu3PartialM3: number;
+  lastSampleMs: number;
+  lastFlushedMs: number;
+}
+
 let cachedWorkingUrl = RAW_WATER_CANDIDATE_URLS[0];
-let lastPollSuccessMs: number | null = null;
-let pollerTimer: NodeJS.Timeout | null = null;
-let rollupTimer: NodeJS.Timeout | null = null;
+let pollerStarted = false;
+let pollerTimeout: NodeJS.Timeout | null = null;
+let rollupInterval: NodeJS.Timeout | null = null;
 let isPolling = false;
+let lastPollSuccessMs = 0;
+let lastKnownWibHour = -1;
+let currentMinuteAcc: InMemoryMinuteAccumulator | null = null;
 
 let latestLivePayload: RawWaterLivePayload = {
   online: false,
@@ -154,14 +213,19 @@ function formatWibNaiveTimestamp(date: Date): string {
   return `${y}-${m}-${d} ${hh}:${mi}:${ss}`;
 }
 
-function formatWibMinuteBucket(date: Date): string {
+function formatWibMinuteBucket(date: Date): { bucket: string; dateIso: string; hour: number; minute: number } {
   const wib = getWibDateObj(date);
   const y = wib.getUTCFullYear();
   const m = String(wib.getUTCMonth() + 1).padStart(2, "0");
   const d = String(wib.getUTCDate()).padStart(2, "0");
   const hh = String(wib.getUTCHours()).padStart(2, "0");
   const mi = String(wib.getUTCMinutes()).padStart(2, "0");
-  return `${y}-${m}-${d} ${hh}:${mi}:00`;
+  return {
+    bucket: `${y}-${m}-${d} ${hh}:${mi}:00`,
+    dateIso: `${y}-${m}-${d}`,
+    hour: wib.getUTCHours(),
+    minute: wib.getUTCMinutes()
+  };
 }
 
 function getWibDateParts(date = new Date()) {
@@ -175,6 +239,9 @@ function getWibDateParts(date = new Date()) {
   const yestWib = new Date(wib.getTime() - 86400 * 1000);
   const yesterdayIso = `${yestWib.getUTCFullYear()}-${pad(yestWib.getUTCMonth() + 1)}-${pad(yestWib.getUTCDate())}`;
 
+  const d29Wib = new Date(wib.getTime() - 29 * 86400 * 1000);
+  const last30StartIso = `${d29Wib.getUTCFullYear()}-${pad(d29Wib.getUTCMonth() + 1)}-${pad(d29Wib.getUTCDate())}`;
+
   const thisMonthStart = `${y}-${pad(m)}-01`;
   const prevMonthYear = m === 1 ? y - 1 : y;
   const prevMonthNum = m === 1 ? 12 : m - 1;
@@ -186,6 +253,7 @@ function getWibDateParts(date = new Date()) {
   return {
     todayIso,
     yesterdayIso,
+    last30StartIso,
     thisMonthStart,
     lastMonthStart,
     lastMonthEnd,
@@ -201,7 +269,7 @@ async function fetchRawWaterEndpoint(): Promise<{ data: any; url: string } | nul
 
   for (const url of candidates) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
+    const timeout = setTimeout(() => controller.abort(), 1200);
     try {
       const res = await fetch(url, {
         signal: controller.signal,
@@ -221,22 +289,86 @@ async function fetchRawWaterEndpoint(): Promise<{ data: any; url: string } | nul
   return null;
 }
 
+async function persistMinuteAccumulator(acc: InMemoryMinuteAccumulator): Promise<void> {
+  if (acc.levelCnt === 0 && acc.dw3FlowCnt === 0 && acc.rwu3FlowCnt === 0) return;
+
+  const avgLevel = acc.levelCnt > 0 ? Number((acc.levelSum / acc.levelCnt).toFixed(2)) : null;
+  const avgDw3Flow = acc.dw3FlowCnt > 0 ? Number((acc.dw3FlowSum / acc.dw3FlowCnt).toFixed(3)) : null;
+  const avgRwu3Flow = acc.rwu3FlowCnt > 0 ? Number((acc.rwu3FlowSum / acc.rwu3FlowCnt).toFixed(3)) : null;
+
+  try {
+    const pool = getPostgresPool();
+    await pool.query(
+      `INSERT INTO raw_water_telemetry_minute (
+         t_stamp,
+         level_tank_rw_pct,
+         dw3_flow_m3h,
+         rwu3_flow_m3h,
+         dw3_total_flow_raw,
+         rwu3_total_flow_raw,
+         updated_at
+       )
+       VALUES ($1::timestamp, $2, $3, $4, $5, $6, NOW())
+       ON CONFLICT (t_stamp)
+       DO UPDATE SET
+         level_tank_rw_pct = COALESCE(EXCLUDED.level_tank_rw_pct, raw_water_telemetry_minute.level_tank_rw_pct),
+         dw3_flow_m3h = COALESCE(EXCLUDED.dw3_flow_m3h, raw_water_telemetry_minute.dw3_flow_m3h),
+         rwu3_flow_m3h = COALESCE(EXCLUDED.rwu3_flow_m3h, raw_water_telemetry_minute.rwu3_flow_m3h),
+         dw3_total_flow_raw = COALESCE(EXCLUDED.dw3_total_flow_raw, raw_water_telemetry_minute.dw3_total_flow_raw),
+         rwu3_total_flow_raw = COALESCE(EXCLUDED.rwu3_total_flow_raw, raw_water_telemetry_minute.rwu3_total_flow_raw),
+         updated_at = NOW()`,
+      [
+        acc.bucket,
+        avgLevel,
+        avgDw3Flow,
+        avgRwu3Flow,
+        acc.dw3TotalRaw,
+        acc.rwu3TotalRaw
+      ]
+    );
+  } catch (dbErr: any) {
+    logger.warn({ err: dbErr?.message }, "raw_water minute upsert skipped");
+  }
+}
+
 async function pollRawWaterOnce(): Promise<void> {
   if (isPolling) return;
   isPolling = true;
 
   try {
     const fetched = await fetchRawWaterEndpoint();
-    const now = new Date();
+    const now = getSyncedNow();
     const nowMs = now.getTime();
+    const wallMs = Date.now();
+    const minInfo = formatWibMinuteBucket(now);
+
+    // Trigger clean hourly rollup 10s after hour rollover so :59:00 minute row is already committed
+    if (lastKnownWibHour !== -1 && lastKnownWibHour !== minInfo.hour) {
+      lastKnownWibHour = minInfo.hour;
+      setTimeout(() => {
+        void rollupRawWaterHourly();
+      }, 10_000);
+    } else if (lastKnownWibHour === -1) {
+      lastKnownWibHour = minInfo.hour;
+    }
 
     if (!fetched) {
-      latestLivePayload = {
-        ...latestLivePayload,
-        online: false,
-        ts: nowMs,
-        wibTimestamp: formatWibNaiveTimestamp(now)
-      };
+      // Anti-jitter: tolerate transient <3.5s single-packet drop before flipping offline
+      if (wallMs - lastPollSuccessMs > 3500) {
+        latestLivePayload = {
+          ...latestLivePayload,
+          online: false,
+          dw3Running: false,
+          ts: nowMs,
+          wibTimestamp: formatWibNaiveTimestamp(now)
+        };
+      } else {
+        latestLivePayload = {
+          ...latestLivePayload,
+          ts: nowMs,
+          wibTimestamp: formatWibNaiveTimestamp(now)
+        };
+      }
       getSocketServer()?.emit("water:raw_live", latestLivePayload);
       return;
     }
@@ -265,13 +397,7 @@ async function pollRawWaterOnce(): Promise<void> {
     const dw3TotalFlowRaw = toNum(raw.DW3_TotalFlow_RW_F2);
     const rwu3TotalFlowRaw = toNum(raw.RWU3_Total_Flow);
 
-    // Compute accurate volume increment from FlowRate (m³/h × Δt_hours), clamped to max 30s to prevent restart spikes
-    const dtSec =
-      lastPollSuccessMs !== null ? Math.min(30, Math.max(0.5, (nowMs - lastPollSuccessMs) / 1000)) : POLL_INTERVAL_MS / 1000;
-    lastPollSuccessMs = nowMs;
-
-    const dw3DeltaM3 = dw3FlowM3h !== null && dw3FlowM3h > 0 ? Number(((dw3FlowM3h * dtSec) / 3600).toFixed(5)) : 0;
-    const rwu3DeltaM3 = rwu3FlowM3h !== null && rwu3FlowM3h > 0 ? Number(((rwu3FlowM3h * dtSec) / 3600).toFixed(5)) : 0;
+    lastPollSuccessMs = wallMs;
 
     latestLivePayload = {
       online: true,
@@ -292,66 +418,62 @@ async function pollRawWaterOnce(): Promise<void> {
       rwu3TotalFlowRaw
     };
 
+    // Emit crisp 1-second live telemetry to all subscribed clients immediately
     getSocketServer()?.emit("water:raw_live", latestLivePayload);
 
-    // Persist into PostgreSQL minute bucket (upsert & accumulate integrated volume)
-    try {
-      const pool = getPostgresPool();
-      const minuteBucket = formatWibMinuteBucket(now);
-      await pool.query(
-        `INSERT INTO raw_water_telemetry_minute (
-           t_stamp,
-           level_tank_rw_pct,
-           dw3_flow_m3h,
-           rwu3_flow_m3h,
-           dw3_volume_m3,
-           rwu3_volume_m3,
-           dw3_total_flow_raw,
-           rwu3_total_flow_raw,
-           samples_count,
-           updated_at
-         )
-         VALUES ($1::timestamp, $2, $3, $4, $5, $6, $7, $8, 1, NOW())
-         ON CONFLICT (t_stamp)
-         DO UPDATE SET
-           level_tank_rw_pct = COALESCE(EXCLUDED.level_tank_rw_pct, raw_water_telemetry_minute.level_tank_rw_pct),
-           dw3_flow_m3h = CASE
-             WHEN EXCLUDED.dw3_flow_m3h IS NOT NULL THEN
-               ROUND(
-                 ((COALESCE(raw_water_telemetry_minute.dw3_flow_m3h, 0) * raw_water_telemetry_minute.samples_count) + EXCLUDED.dw3_flow_m3h)
-                 / (raw_water_telemetry_minute.samples_count + 1),
-                 3
-               )
-             ELSE raw_water_telemetry_minute.dw3_flow_m3h
-           END,
-           rwu3_flow_m3h = CASE
-             WHEN EXCLUDED.rwu3_flow_m3h IS NOT NULL THEN
-               ROUND(
-                 ((COALESCE(raw_water_telemetry_minute.rwu3_flow_m3h, 0) * raw_water_telemetry_minute.samples_count) + EXCLUDED.rwu3_flow_m3h)
-                 / (raw_water_telemetry_minute.samples_count + 1),
-                 3
-               )
-             ELSE raw_water_telemetry_minute.rwu3_flow_m3h
-           END,
-           dw3_volume_m3 = raw_water_telemetry_minute.dw3_volume_m3 + EXCLUDED.dw3_volume_m3,
-           rwu3_volume_m3 = raw_water_telemetry_minute.rwu3_volume_m3 + EXCLUDED.rwu3_volume_m3,
-           dw3_total_flow_raw = COALESCE(EXCLUDED.dw3_total_flow_raw, raw_water_telemetry_minute.dw3_total_flow_raw),
-           rwu3_total_flow_raw = COALESCE(EXCLUDED.rwu3_total_flow_raw, raw_water_telemetry_minute.rwu3_total_flow_raw),
-           samples_count = raw_water_telemetry_minute.samples_count + 1,
-           updated_at = NOW()`,
-        [
-          minuteBucket,
-          levelPct,
-          dw3FlowM3h,
-          rwu3FlowM3h,
-          dw3DeltaM3,
-          rwu3DeltaM3,
-          dw3TotalFlowRaw,
-          rwu3TotalFlowRaw
-        ]
-      );
-    } catch (dbErr: any) {
-      logger.warn({ err: dbErr?.message }, "raw_water minute insert skipped");
+    // Update in-memory 1-minute accumulator; flush finalized previous minute on rollover
+    let finishedMinuteToFlush: InMemoryMinuteAccumulator | null = null;
+    if (!currentMinuteAcc || currentMinuteAcc.bucket !== minInfo.bucket) {
+      if (currentMinuteAcc) {
+        finishedMinuteToFlush = currentMinuteAcc;
+      }
+      currentMinuteAcc = {
+        bucket: minInfo.bucket,
+        dateIso: minInfo.dateIso,
+        hour: minInfo.hour,
+        minute: minInfo.minute,
+        levelSum: 0,
+        levelCnt: 0,
+        dw3FlowSum: 0,
+        dw3FlowCnt: 0,
+        rwu3FlowSum: 0,
+        rwu3FlowCnt: 0,
+        dw3TotalRaw: dw3TotalFlowRaw,
+        rwu3TotalRaw: rwu3TotalFlowRaw,
+        dw3PartialM3: 0,
+        rwu3PartialM3: 0,
+        lastSampleMs: wallMs,
+        lastFlushedMs: 0
+      };
+    }
+
+    const dtSec = Math.min(5, Math.max(0.2, (wallMs - currentMinuteAcc.lastSampleMs) / 1000));
+    currentMinuteAcc.lastSampleMs = wallMs;
+
+    if (levelPct !== null) {
+      currentMinuteAcc.levelSum += levelPct;
+      currentMinuteAcc.levelCnt += 1;
+    }
+    if (dw3FlowM3h !== null) {
+      currentMinuteAcc.dw3FlowSum += dw3FlowM3h;
+      currentMinuteAcc.dw3FlowCnt += 1;
+      currentMinuteAcc.dw3PartialM3 += (dw3FlowM3h * dtSec) / 3600;
+    }
+    if (rwu3FlowM3h !== null) {
+      currentMinuteAcc.rwu3FlowSum += rwu3FlowM3h;
+      currentMinuteAcc.rwu3FlowCnt += 1;
+      currentMinuteAcc.rwu3PartialM3 += (rwu3FlowM3h * dtSec) / 3600;
+    }
+    if (dw3TotalFlowRaw !== null) currentMinuteAcc.dw3TotalRaw = dw3TotalFlowRaw;
+    if (rwu3TotalFlowRaw !== null) currentMinuteAcc.rwu3TotalRaw = rwu3TotalFlowRaw;
+
+    // Non-blocking DB persistence: finalize finished minute immediately, checkpoint live minute every 15s
+    if (finishedMinuteToFlush) {
+      void persistMinuteAccumulator(finishedMinuteToFlush);
+    }
+    if (currentMinuteAcc.lastFlushedMs === 0 || wallMs - currentMinuteAcc.lastFlushedMs >= MINUTE_LIVE_CHECKPOINT_MS) {
+      currentMinuteAcc.lastFlushedMs = wallMs;
+      void persistMinuteAccumulator({ ...currentMinuteAcc });
     }
   } finally {
     isPolling = false;
@@ -367,8 +489,8 @@ export async function rollupRawWaterHourly(): Promise<void> {
         level_tank_rw_pct,
         dw3_flow_avg_m3h,
         rwu3_flow_avg_m3h,
-        dw3_volume_m3,
-        rwu3_volume_m3,
+        dw3_total_flow_raw,
+        rwu3_total_flow_raw,
         updated_at
       )
       SELECT
@@ -376,8 +498,8 @@ export async function rollupRawWaterHourly(): Promise<void> {
         ROUND(AVG(level_tank_rw_pct)::numeric, 2),
         ROUND(AVG(dw3_flow_m3h)::numeric, 3),
         ROUND(AVG(rwu3_flow_m3h)::numeric, 3),
-        ROUND(SUM(dw3_volume_m3)::numeric, 4),
-        ROUND(SUM(rwu3_volume_m3)::numeric, 4),
+        (ARRAY_AGG(dw3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE dw3_total_flow_raw IS NOT NULL))[1],
+        (ARRAY_AGG(rwu3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE rwu3_total_flow_raw IS NOT NULL))[1],
         NOW()
       FROM raw_water_telemetry_minute
       GROUP BY date_trunc('hour', t_stamp)
@@ -386,8 +508,8 @@ export async function rollupRawWaterHourly(): Promise<void> {
         level_tank_rw_pct = EXCLUDED.level_tank_rw_pct,
         dw3_flow_avg_m3h = EXCLUDED.dw3_flow_avg_m3h,
         rwu3_flow_avg_m3h = EXCLUDED.rwu3_flow_avg_m3h,
-        dw3_volume_m3 = EXCLUDED.dw3_volume_m3,
-        rwu3_volume_m3 = EXCLUDED.rwu3_volume_m3,
+        dw3_total_flow_raw = EXCLUDED.dw3_total_flow_raw,
+        rwu3_total_flow_raw = EXCLUDED.rwu3_total_flow_raw,
         updated_at = NOW();
     `);
 
@@ -402,17 +524,43 @@ export async function rollupRawWaterHourly(): Promise<void> {
 }
 
 export function startRawWaterPoller(): void {
-  if (pollerTimer) return;
-  logger.info({ url: cachedWorkingUrl, intervalMs: POLL_INTERVAL_MS }, "Starting Ignition raw_water poller");
-  void pollRawWaterOnce();
-  pollerTimer = setInterval(() => {
-    void pollRawWaterOnce();
-  }, POLL_INTERVAL_MS);
+  if (pollerStarted) return;
+  pollerStarted = true;
+  logger.info({ url: cachedWorkingUrl, intervalMs: POLL_INTERVAL_MS }, "Starting Ignition raw_water 1s poller");
+
+  const runTick = async () => {
+    const tickStart = Date.now();
+    try {
+      await pollRawWaterOnce();
+    } catch (err: any) {
+      logger.warn({ err: err?.message }, "raw_water 1s poll tick error");
+    } finally {
+      if (pollerStarted) {
+        const elapsed = Date.now() - tickStart;
+        const nextDelay = Math.max(100, POLL_INTERVAL_MS - elapsed);
+        pollerTimeout = setTimeout(runTick, nextDelay);
+      }
+    }
+  };
+
+  pollerTimeout = setTimeout(runTick, 150);
 
   void rollupRawWaterHourly();
-  rollupTimer = setInterval(() => {
+  rollupInterval = setInterval(() => {
     void rollupRawWaterHourly();
   }, ROLLUP_INTERVAL_MS);
+}
+
+export function stopRawWaterPoller(): void {
+  pollerStarted = false;
+  if (pollerTimeout) {
+    clearTimeout(pollerTimeout);
+    pollerTimeout = null;
+  }
+  if (rollupInterval) {
+    clearInterval(rollupInterval);
+    rollupInterval = null;
+  }
 }
 
 export function getLatestRawWaterLive(): RawWaterLivePayload {
@@ -436,7 +584,17 @@ export async function getRawWaterOverviewAnalytics(
   yearParam?: string
 ): Promise<RawWaterOverviewPayload> {
   const pool = getPostgresPool();
-  const { todayIso, yesterdayIso, thisMonthStart, lastMonthStart, lastMonthEnd, yearStart } = getWibDateParts();
+  const syncedNow = getSyncedNow();
+  const minInfo = formatWibMinuteBucket(syncedNow);
+  const {
+    todayIso,
+    yesterdayIso,
+    last30StartIso,
+    thisMonthStart,
+    lastMonthStart,
+    lastMonthEnd,
+    yearStart
+  } = getWibDateParts(syncedNow);
 
   const targetMonth =
     monthParam && /^\d{4}-\d{2}$/.test(monthParam) ? monthParam : thisMonthStart.slice(0, 7);
@@ -450,22 +608,43 @@ export async function getRawWaterOverviewAnalytics(
   const targetYearStart = `${targetYear}-01-01 00:00:00`;
   const targetYearEnd = `${targetYear}-12-31 23:59:59`;
 
-  // Query minute table for today/yesterday/24h hourly trend, and combined hourly+minute (deduped by hour) for month/year/daily/ytd
-  const [todayRes, yestRes, hourly24Res, monthRes, lastMonthRes, yearRes, dailyByMonthRes, monthlyByYearRes] = await Promise.all([
+  // Exact in-memory partial volume for the current in-progress minute (prevents 1-minute overshoot while ticking live)
+  const liveAccMatchesCurrent =
+    currentMinuteAcc && currentMinuteAcc.bucket === minInfo.bucket && currentMinuteAcc.dw3FlowCnt > 0;
+  const livePartialDw3 = liveAccMatchesCurrent ? Math.max(0, currentMinuteAcc!.dw3PartialM3) : 0;
+  const livePartialRwu3 = liveAccMatchesCurrent ? Math.max(0, currentMinuteAcc!.rwu3PartialM3) : 0;
+  const livePartialHasRow = Boolean(liveAccMatchesCurrent);
+
+  // Exclude in-progress minute from SQL SUM(flow/60) and add exact in-memory partial volume instead.
+  // Completed minutes: volume_m3 = flow_m3h / 60.0 (mathematically exact integral of 1s-averaged flow over 1 min).
+  // Historical hours (>45d, only in raw_water_telemetry): volume_m3 = flow_avg_m3h * 1.0.
+  const [
+    todayRes,
+    yestRes,
+    hourly24Res,
+    monthRes,
+    lastMonthRes,
+    yearRes,
+    dailyByMonthRes,
+    monthlyByYearRes,
+    daily30dRes,
+    pm293Bundle
+  ] = await Promise.all([
     pool.query(
       `SELECT
          COUNT(*)::int AS cnt,
-         COALESCE(SUM(dw3_volume_m3), 0)::float AS dw3_m3,
-         COALESCE(SUM(rwu3_volume_m3), 0)::float AS rwu3_m3
+         COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS dw3_m3,
+         COALESCE(SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0), 0)::float AS rwu3_m3
        FROM raw_water_telemetry_minute
-       WHERE t_stamp >= $1::timestamp AND t_stamp < ($1::date + INTERVAL '1 day')::timestamp`,
-      [`${todayIso} 00:00:00`]
+       WHERE t_stamp >= $1::timestamp
+         AND t_stamp < LEAST(($1::date + INTERVAL '1 day')::timestamp, $2::timestamp)`,
+      [`${todayIso} 00:00:00`, minInfo.bucket]
     ),
     pool.query(
       `SELECT
          COUNT(*)::int AS cnt,
-         COALESCE(SUM(dw3_volume_m3), 0)::float AS dw3_m3,
-         COALESCE(SUM(rwu3_volume_m3), 0)::float AS rwu3_m3
+         COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS dw3_m3,
+         COALESCE(SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0), 0)::float AS rwu3_m3
        FROM raw_water_telemetry_minute
        WHERE t_stamp >= $1::timestamp AND t_stamp < ($1::date + INTERVAL '1 day')::timestamp`,
       [`${yesterdayIso} 00:00:00`]
@@ -476,37 +655,51 @@ export async function getRawWaterOverviewAnalytics(
          COUNT(*)::int AS mins,
          MAX(EXTRACT(MINUTE FROM t_stamp))::int AS max_min,
          COALESCE(AVG(dw3_flow_m3h), 0)::float AS avg_flow_m3h,
-         COALESCE(SUM(dw3_volume_m3), 0)::float AS vol_m3
+         COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS vol_m3
        FROM raw_water_telemetry_minute
-       WHERE t_stamp >= $1::timestamp AND t_stamp < ($1::date + INTERVAL '1 day')::timestamp
+       WHERE t_stamp >= $1::timestamp
+         AND t_stamp < LEAST(($1::date + INTERVAL '1 day')::timestamp, $2::timestamp)
        GROUP BY EXTRACT(HOUR FROM t_stamp)::int
        ORDER BY hr ASC`,
-      [`${todayIso} 00:00:00`]
+      [`${todayIso} 00:00:00`, minInfo.bucket]
     ),
     pool.query(
       `WITH combined AS (
-         SELECT date_trunc('hour', t_stamp) AS hr, SUM(dw3_volume_m3) AS dw3_v, SUM(rwu3_volume_m3) AS rwu3_v
+         SELECT date_trunc('hour', t_stamp) AS hr,
+                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v,
+                SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0) AS rwu3_v
          FROM raw_water_telemetry_minute
-         WHERE t_stamp >= $1::timestamp
+         WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
          GROUP BY 1
          UNION ALL
-         SELECT t_stamp AS hr, dw3_volume_m3 AS dw3_v, rwu3_volume_m3 AS rwu3_v
+         SELECT t_stamp AS hr,
+                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v,
+                COALESCE(rwu3_flow_avg_m3h, 0) AS rwu3_v
          FROM raw_water_telemetry
          WHERE t_stamp >= $1::timestamp
-           AND t_stamp NOT IN (SELECT DISTINCT date_trunc('hour', t_stamp) FROM raw_water_telemetry_minute WHERE t_stamp >= $1::timestamp)
+           AND t_stamp < date_trunc('hour', $2::timestamp)
+           AND t_stamp NOT IN (
+             SELECT DISTINCT date_trunc('hour', t_stamp)
+             FROM raw_water_telemetry_minute
+             WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
+           )
        )
        SELECT COUNT(*)::int AS cnt, COALESCE(SUM(dw3_v), 0)::float AS dw3_m3, COALESCE(SUM(rwu3_v), 0)::float AS rwu3_m3
        FROM combined`,
-      [`${thisMonthStart} 00:00:00`]
+      [`${thisMonthStart} 00:00:00`, minInfo.bucket]
     ),
     pool.query(
       `WITH combined AS (
-         SELECT date_trunc('hour', t_stamp) AS hr, SUM(dw3_volume_m3) AS dw3_v, SUM(rwu3_volume_m3) AS rwu3_v
+         SELECT date_trunc('hour', t_stamp) AS hr,
+                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v,
+                SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0) AS rwu3_v
          FROM raw_water_telemetry_minute
          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
          GROUP BY 1
          UNION ALL
-         SELECT t_stamp AS hr, dw3_volume_m3 AS dw3_v, rwu3_volume_m3 AS rwu3_v
+         SELECT t_stamp AS hr,
+                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v,
+                COALESCE(rwu3_flow_avg_m3h, 0) AS rwu3_v
          FROM raw_water_telemetry
          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
            AND t_stamp NOT IN (
@@ -520,33 +713,46 @@ export async function getRawWaterOverviewAnalytics(
     ),
     pool.query(
       `WITH combined AS (
-         SELECT date_trunc('hour', t_stamp) AS hr, SUM(dw3_volume_m3) AS dw3_v, SUM(rwu3_volume_m3) AS rwu3_v
+         SELECT date_trunc('hour', t_stamp) AS hr,
+                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v,
+                SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0) AS rwu3_v
          FROM raw_water_telemetry_minute
-         WHERE t_stamp >= $1::timestamp
+         WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
          GROUP BY 1
          UNION ALL
-         SELECT t_stamp AS hr, dw3_volume_m3 AS dw3_v, rwu3_volume_m3 AS rwu3_v
+         SELECT t_stamp AS hr,
+                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v,
+                COALESCE(rwu3_flow_avg_m3h, 0) AS rwu3_v
          FROM raw_water_telemetry
          WHERE t_stamp >= $1::timestamp
-           AND t_stamp NOT IN (SELECT DISTINCT date_trunc('hour', t_stamp) FROM raw_water_telemetry_minute WHERE t_stamp >= $1::timestamp)
+           AND t_stamp < date_trunc('hour', $2::timestamp)
+           AND t_stamp NOT IN (
+             SELECT DISTINCT date_trunc('hour', t_stamp)
+             FROM raw_water_telemetry_minute
+             WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
+           )
        )
        SELECT COUNT(*)::int AS cnt, COALESCE(SUM(dw3_v), 0)::float AS dw3_m3, COALESCE(SUM(rwu3_v), 0)::float AS rwu3_m3
        FROM combined`,
-      [`${yearStart} 00:00:00`]
+      [`${yearStart} 00:00:00`, minInfo.bucket]
     ),
     pool.query(
       `WITH combined AS (
-         SELECT date_trunc('hour', t_stamp) AS hr, SUM(dw3_volume_m3) AS dw3_v, SUM(rwu3_volume_m3) AS rwu3_v
+         SELECT date_trunc('hour', t_stamp) AS hr,
+                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v,
+                SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0) AS rwu3_v
          FROM raw_water_telemetry_minute
-         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp AND t_stamp < $3::timestamp
          GROUP BY 1
          UNION ALL
-         SELECT t_stamp AS hr, dw3_volume_m3 AS dw3_v, rwu3_volume_m3 AS rwu3_v
+         SELECT t_stamp AS hr,
+                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v,
+                COALESCE(rwu3_flow_avg_m3h, 0) AS rwu3_v
          FROM raw_water_telemetry
-         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp AND t_stamp < date_trunc('hour', $3::timestamp)
            AND t_stamp NOT IN (
              SELECT DISTINCT date_trunc('hour', t_stamp) FROM raw_water_telemetry_minute
-             WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+             WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp AND t_stamp < $3::timestamp
            )
        )
        SELECT
@@ -557,21 +763,25 @@ export async function getRawWaterOverviewAnalytics(
        FROM combined
        GROUP BY EXTRACT(DAY FROM hr)::int
        ORDER BY dy ASC`,
-      [targetMonthStart, targetMonthEnd]
+      [targetMonthStart, targetMonthEnd, minInfo.bucket]
     ),
     pool.query(
       `WITH combined AS (
-         SELECT date_trunc('hour', t_stamp) AS hr, SUM(dw3_volume_m3) AS dw3_v, SUM(rwu3_volume_m3) AS rwu3_v
+         SELECT date_trunc('hour', t_stamp) AS hr,
+                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v,
+                SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0) AS rwu3_v
          FROM raw_water_telemetry_minute
-         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp AND t_stamp < $3::timestamp
          GROUP BY 1
          UNION ALL
-         SELECT t_stamp AS hr, dw3_volume_m3 AS dw3_v, rwu3_volume_m3 AS rwu3_v
+         SELECT t_stamp AS hr,
+                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v,
+                COALESCE(rwu3_flow_avg_m3h, 0) AS rwu3_v
          FROM raw_water_telemetry
-         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp AND t_stamp < date_trunc('hour', $3::timestamp)
            AND t_stamp NOT IN (
              SELECT DISTINCT date_trunc('hour', t_stamp) FROM raw_water_telemetry_minute
-             WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+             WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp AND t_stamp < $3::timestamp
            )
        )
        SELECT
@@ -582,11 +792,40 @@ export async function getRawWaterOverviewAnalytics(
        FROM combined
        GROUP BY EXTRACT(MONTH FROM hr)::int
        ORDER BY mo ASC`,
-      [targetYearStart, targetYearEnd]
-    )
+      [targetYearStart, targetYearEnd, minInfo.bucket]
+    ),
+    pool.query(
+      `WITH combined AS (
+         SELECT date_trunc('hour', t_stamp) AS hr,
+                SUM(COALESCE(dw3_flow_m3h, 0) / 60.0) AS dw3_v
+         FROM raw_water_telemetry_minute
+         WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
+         GROUP BY 1
+         UNION ALL
+         SELECT t_stamp AS hr,
+                COALESCE(dw3_flow_avg_m3h, 0) AS dw3_v
+         FROM raw_water_telemetry
+         WHERE t_stamp >= $1::timestamp AND t_stamp < date_trunc('hour', $2::timestamp)
+           AND t_stamp NOT IN (
+             SELECT DISTINCT date_trunc('hour', t_stamp)
+             FROM raw_water_telemetry_minute
+             WHERE t_stamp >= $1::timestamp AND t_stamp < $2::timestamp
+           )
+       )
+       SELECT
+         to_char(hr, 'YYYY-MM-DD HH24') AS hr_key,
+         to_char(hr, 'YYYY-MM-DD') AS dt,
+         EXTRACT(MONTH FROM hr)::int AS mo,
+         COALESCE(SUM(dw3_v), 0)::float AS dw3_m3
+       FROM combined
+       GROUP BY 1, 2, 3
+       ORDER BY 1 ASC`,
+      [`${(last30StartIso < `${targetYear}-01-01` ? last30StartIso : `${targetYear}-01-01`)} 00:00:00`, minInfo.bucket]
+    ),
+    getWaterPm293AnalyticsBundle(targetYear)
   ]);
 
-  const currentWibHour = getWibDateObj(new Date()).getUTCHours();
+  const currentWibHour = minInfo.hour;
   const labels = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`);
   const dw3FlowM3h: (number | null)[] = Array.from({ length: 24 }, () => null);
   const dw3VolumeM3: (number | null)[] = Array.from({ length: 24 }, () => null);
@@ -606,6 +845,46 @@ export async function getRawWaterOverviewAnalytics(
     }
   }
 
+  // Fold live in-progress minute into current hour slot
+  if (liveAccMatchesCurrent && currentWibHour >= 0 && currentWibHour <= 23) {
+    hasTrendData = true;
+    const prevMins = sampleMinutes[currentWibHour] || 0;
+    const prevFlow = dw3FlowM3h[currentWibHour] ?? 0;
+    const prevVol = dw3VolumeM3[currentWibHour] ?? 0;
+    const curMinAvgFlow = currentMinuteAcc!.dw3FlowSum / currentMinuteAcc!.dw3FlowCnt;
+    dw3FlowM3h[currentWibHour] = Number(((prevFlow * prevMins + curMinAvgFlow) / (prevMins + 1)).toFixed(2));
+    dw3VolumeM3[currentWibHour] = Number((prevVol + livePartialDw3).toFixed(2));
+    sampleMinutes[currentWibHour] = prevMins + 1;
+    latestMinute[currentWibHour] = minInfo.minute;
+  }
+
+  // Build period totals incorporating live in-progress partial minute
+  const todayPeriod = buildPeriod(
+    Number(todayRes.rows[0]?.dw3_m3 ?? 0) + livePartialDw3,
+    Number(todayRes.rows[0]?.rwu3_m3 ?? 0) + livePartialRwu3,
+    Number(todayRes.rows[0]?.cnt ?? 0) + (livePartialHasRow ? 1 : 0)
+  );
+  const yesterdayPeriod = buildPeriod(
+    Number(yestRes.rows[0]?.dw3_m3 ?? 0),
+    Number(yestRes.rows[0]?.rwu3_m3 ?? 0),
+    Number(yestRes.rows[0]?.cnt ?? 0)
+  );
+  const thisMonthPeriod = buildPeriod(
+    Number(monthRes.rows[0]?.dw3_m3 ?? 0) + livePartialDw3,
+    Number(monthRes.rows[0]?.rwu3_m3 ?? 0) + livePartialRwu3,
+    Number(monthRes.rows[0]?.cnt ?? 0) + (livePartialHasRow ? 1 : 0)
+  );
+  const lastMonthPeriod = buildPeriod(
+    Number(lastMonthRes.rows[0]?.dw3_m3 ?? 0),
+    Number(lastMonthRes.rows[0]?.rwu3_m3 ?? 0),
+    Number(lastMonthRes.rows[0]?.cnt ?? 0)
+  );
+  const thisYearPeriod = buildPeriod(
+    Number(yearRes.rows[0]?.dw3_m3 ?? 0) + livePartialDw3,
+    Number(yearRes.rows[0]?.rwu3_m3 ?? 0) + livePartialRwu3,
+    Number(yearRes.rows[0]?.cnt ?? 0) + (livePartialHasRow ? 1 : 0)
+  );
+
   // Build calendar days for targetMonth
   const dayMap = new Map<number, { dw3: number; rwu3: number; cnt: number }>();
   for (const r of dailyByMonthRes.rows) {
@@ -615,6 +894,16 @@ export async function getRawWaterOverviewAnalytics(
       cnt: Number(r.cnt || 0)
     });
   }
+  if (livePartialHasRow && targetMonth === todayIso.slice(0, 7)) {
+    const todayDay = Number(todayIso.slice(8, 10));
+    const existing = dayMap.get(todayDay) || { dw3: 0, rwu3: 0, cnt: 0 };
+    dayMap.set(todayDay, {
+      dw3: existing.dw3 + livePartialDw3,
+      rwu3: existing.rwu3 + livePartialRwu3,
+      cnt: existing.cnt + 1
+    });
+  }
+
   const days: RawWaterDailyBucket[] = [];
   let totalTargetMonthM3 = 0;
   let hasMonthlyDailyData = false;
@@ -648,6 +937,16 @@ export async function getRawWaterOverviewAnalytics(
       cnt: Number(r.cnt || 0)
     });
   }
+  if (livePartialHasRow && targetYear === todayIso.slice(0, 4)) {
+    const todayMo = Number(todayIso.slice(5, 7));
+    const existing = monthMap.get(todayMo) || { dw3: 0, rwu3: 0, cnt: 0 };
+    monthMap.set(todayMo, {
+      dw3: existing.dw3 + livePartialDw3,
+      rwu3: existing.rwu3 + livePartialRwu3,
+      cnt: existing.cnt + 1
+    });
+  }
+
   const months: RawWaterMonthlyBucket[] = [];
   let totalTargetYtdM3 = 0;
   let f1TargetYtdM3 = 0;
@@ -675,14 +974,137 @@ export async function getRawWaterOverviewAnalytics(
     });
   }
 
+  // Build EnPI (SEC = kWh / m³) strictly over MATCHED overlapping hours where BOTH PM293 & DW-3 recorded data
+  // (prevents distorted SEC when PM293 started mid-day/mid-month or during single-sensor outages)
+  const waterByHourKey = new Map<string, number>();
+  for (const r of daily30dRes.rows) {
+    waterByHourKey.set(String(r.hr_key), Number(r.dw3_m3 || 0));
+  }
+  const currentHrKey = `${todayIso} ${String(currentWibHour).padStart(2, "0")}`;
+  if (livePartialHasRow) {
+    waterByHourKey.set(currentHrKey, (waterByHourKey.get(currentHrKey) ?? 0) + livePartialDw3);
+  }
+
+  // If PM293 started mid-hour (e.g. 2026-12-14 07:38), align water for that boundary hour strictly to t_stamp >= firstRecordedMinuteTs
+  if (pm293Bundle.firstRecordedMinuteTs) {
+    const firstHrKey = pm293Bundle.firstRecordedMinuteTs.slice(0, 13);
+    const firstHrEnd = `${firstHrKey}:59:59`;
+    try {
+      const boundaryRes = await pool.query(
+        `SELECT COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS dw3_m3
+         FROM raw_water_telemetry_minute
+         WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp`,
+        [pm293Bundle.firstRecordedMinuteTs, firstHrEnd]
+      );
+      if (waterByHourKey.has(firstHrKey)) {
+        waterByHourKey.set(firstHrKey, Number(boundaryRes.rows[0]?.dw3_m3 || 0));
+      }
+    } catch {
+      // keep full-hour water if boundary query fails
+    }
+  }
+
+  const matchedDailyTotals = new Map<string, { waterM3: number; energyKwh: number }>();
+  const matchedMonthlyTotals = new Map<number, { waterM3: number; energyKwh: number }>();
+  const matchedThisMonth = { waterM3: 0, energyKwh: 0 };
+  const matchedToday = { waterM3: 0, energyKwh: 0 };
+  const thisMonthPrefix = thisMonthStart.slice(0, 7);
+
+  for (const [hrKey, kwhVal] of pm293Bundle.hourlyKwhMap.entries()) {
+    const wVal = waterByHourKey.get(hrKey);
+    if (wVal === undefined) continue;
+    const dt = hrKey.slice(0, 10);
+    const moPrefix = hrKey.slice(0, 7);
+
+    const dCur = matchedDailyTotals.get(dt) || { waterM3: 0, energyKwh: 0 };
+    dCur.waterM3 += wVal;
+    dCur.energyKwh += kwhVal;
+    matchedDailyTotals.set(dt, dCur);
+
+    if (dt.startsWith(`${targetYear}-`)) {
+      const mo = Number(dt.slice(5, 7));
+      const mCur = matchedMonthlyTotals.get(mo) || { waterM3: 0, energyKwh: 0 };
+      mCur.waterM3 += wVal;
+      mCur.energyKwh += kwhVal;
+      matchedMonthlyTotals.set(mo, mCur);
+    }
+    if (moPrefix === thisMonthPrefix) {
+      matchedThisMonth.waterM3 += wVal;
+      matchedThisMonth.energyKwh += kwhVal;
+    }
+    if (dt === todayIso) {
+      matchedToday.waterM3 += wVal;
+      matchedToday.energyKwh += kwhVal;
+    }
+  }
+
+  const wibTodayMidnight = new Date(`${todayIso}T00:00:00Z`).getTime();
+  const daily30d: RawWaterEnpiDailyPoint[] = [];
+  for (let offset = 29; offset >= 0; offset--) {
+    const dt = new Date(wibTodayMidnight - offset * 86400 * 1000);
+    const iso = dt.toISOString().slice(0, 10);
+    const lbl = `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+    const matched = matchedDailyTotals.get(iso);
+    const waterM3 = matched && matched.waterM3 > 0 ? Number(matched.waterM3.toFixed(2)) : null;
+    const energyKwh = matched && matched.energyKwh > 0 ? Number(matched.energyKwh.toFixed(2)) : null;
+    const sec =
+      waterM3 !== null && waterM3 > 0.1 && energyKwh !== null && energyKwh > 0
+        ? Number((energyKwh / waterM3).toFixed(3))
+        : null;
+    daily30d.push({
+      date: iso,
+      label: lbl,
+      waterM3,
+      energyKwh,
+      sec,
+      hasData: sec !== null
+    });
+  }
+
+  const monthly12m: RawWaterEnpiMonthlyPoint[] = [];
+  for (let mo = 1; mo <= 12; mo++) {
+    const matched = matchedMonthlyTotals.get(mo);
+    const waterM3 = matched && matched.waterM3 > 0 ? Number(matched.waterM3.toFixed(2)) : null;
+    const energyKwh = matched && matched.energyKwh > 0 ? Number(matched.energyKwh.toFixed(2)) : null;
+    const sec =
+      waterM3 !== null && waterM3 > 0.1 && energyKwh !== null && energyKwh > 0
+        ? Number((energyKwh / waterM3).toFixed(3))
+        : null;
+    monthly12m.push({
+      month: `${targetYear}-${String(mo).padStart(2, "0")}`,
+      monthIndex: mo - 1,
+      waterM3,
+      energyKwh,
+      sec,
+      hasData: sec !== null
+    });
+  }
+
+  const todaySec =
+    matchedToday.waterM3 > 0.1 && matchedToday.energyKwh > 0
+      ? Number((matchedToday.energyKwh / matchedToday.waterM3).toFixed(3))
+      : null;
+
+  const thisMonthSec =
+    matchedThisMonth.waterM3 > 0.1 && matchedThisMonth.energyKwh > 0
+      ? Number((matchedThisMonth.energyKwh / matchedThisMonth.waterM3).toFixed(3))
+      : null;
+
   return {
     live: latestLivePayload,
+    pm293: pm293Bundle.summary,
+    enpi: {
+      todaySec,
+      thisMonthSec,
+      daily30d,
+      monthly12m
+    },
     periods: {
-      today: buildPeriod(todayRes.rows[0]?.dw3_m3 ?? 0, todayRes.rows[0]?.rwu3_m3 ?? 0, todayRes.rows[0]?.cnt ?? 0),
-      yesterday: buildPeriod(yestRes.rows[0]?.dw3_m3 ?? 0, yestRes.rows[0]?.rwu3_m3 ?? 0, yestRes.rows[0]?.cnt ?? 0),
-      thisMonth: buildPeriod(monthRes.rows[0]?.dw3_m3 ?? 0, monthRes.rows[0]?.rwu3_m3 ?? 0, monthRes.rows[0]?.cnt ?? 0),
-      lastMonth: buildPeriod(lastMonthRes.rows[0]?.dw3_m3 ?? 0, lastMonthRes.rows[0]?.rwu3_m3 ?? 0, lastMonthRes.rows[0]?.cnt ?? 0),
-      thisYear: buildPeriod(yearRes.rows[0]?.dw3_m3 ?? 0, yearRes.rows[0]?.rwu3_m3 ?? 0, yearRes.rows[0]?.cnt ?? 0)
+      today: todayPeriod,
+      yesterday: yesterdayPeriod,
+      thisMonth: thisMonthPeriod,
+      lastMonth: lastMonthPeriod,
+      thisYear: thisYearPeriod
     },
     trend24h: {
       labels,

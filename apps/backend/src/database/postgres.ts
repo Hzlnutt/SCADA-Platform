@@ -209,18 +209,15 @@ export const ensurePostgresTables = async () => {
         updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
       );
 
-      -- RAW WATER LIVE TELEMETRY (Ignition /raw_water -> Minute Integrated Buffer + Hourly Rollup)
+      -- RAW WATER LIVE TELEMETRY (Ignition /raw_water -> Pure 5 raw endpoint parameters: Minute + Hourly Rollup)
       CREATE TABLE IF NOT EXISTS raw_water_telemetry_minute (
         id SERIAL PRIMARY KEY,
         t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL UNIQUE,
         level_tank_rw_pct NUMERIC(6,2),
         dw3_flow_m3h NUMERIC(12,3),
         rwu3_flow_m3h NUMERIC(12,3),
-        dw3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
-        rwu3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
         dw3_total_flow_raw NUMERIC(18,3),
         rwu3_total_flow_raw NUMERIC(18,3),
-        samples_count INT NOT NULL DEFAULT 1,
         updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_raw_water_minute_ts
@@ -232,13 +229,45 @@ export const ensurePostgresTables = async () => {
         level_tank_rw_pct NUMERIC(6,2),
         dw3_flow_avg_m3h NUMERIC(12,3),
         rwu3_flow_avg_m3h NUMERIC(12,3),
-        dw3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
-        rwu3_volume_m3 NUMERIC(14,4) NOT NULL DEFAULT 0,
+        dw3_total_flow_raw NUMERIC(18,3),
+        rwu3_total_flow_raw NUMERIC(18,3),
         updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_raw_water_hourly_ts
         ON raw_water_telemetry (t_stamp DESC);
     `);
+
+    // Idempotent migration: align existing raw_water tables to pure 5 raw endpoint parameters (drop derived volume & samples_count columns)
+    await pool.query(`
+      ALTER TABLE raw_water_telemetry ADD COLUMN IF NOT EXISTS dw3_total_flow_raw NUMERIC(18,3);
+      ALTER TABLE raw_water_telemetry ADD COLUMN IF NOT EXISTS rwu3_total_flow_raw NUMERIC(18,3);
+
+      UPDATE raw_water_telemetry h
+      SET
+        dw3_total_flow_raw = COALESCE(h.dw3_total_flow_raw, m.dw3_raw),
+        rwu3_total_flow_raw = COALESCE(h.rwu3_total_flow_raw, m.rwu3_raw)
+      FROM (
+        SELECT
+          date_trunc('hour', t_stamp) AS hr,
+          (ARRAY_AGG(dw3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE dw3_total_flow_raw IS NOT NULL))[1] AS dw3_raw,
+          (ARRAY_AGG(rwu3_total_flow_raw ORDER BY t_stamp DESC) FILTER (WHERE rwu3_total_flow_raw IS NOT NULL))[1] AS rwu3_raw
+        FROM raw_water_telemetry_minute
+        GROUP BY date_trunc('hour', t_stamp)
+      ) m
+      WHERE h.t_stamp = m.hr
+        AND (h.dw3_total_flow_raw IS NULL OR h.rwu3_total_flow_raw IS NULL);
+
+      ALTER TABLE raw_water_telemetry_minute
+        DROP COLUMN IF EXISTS dw3_volume_m3,
+        DROP COLUMN IF EXISTS rwu3_volume_m3,
+        DROP COLUMN IF EXISTS samples_count;
+
+      ALTER TABLE raw_water_telemetry
+        DROP COLUMN IF EXISTS dw3_volume_m3,
+        DROP COLUMN IF EXISTS rwu3_volume_m3;
+    `).catch((err) => {
+      logger.warn({ err: (err as any)?.message }, "raw_water column cleanup migration note");
+    });
 
     await pool.query(`
       ALTER TABLE water_telemetry ADD COLUMN IF NOT EXISTS water_kwh NUMERIC(15,3);

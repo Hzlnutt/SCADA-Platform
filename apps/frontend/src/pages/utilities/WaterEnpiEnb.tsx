@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bar, Line } from "react-chartjs-2";
+import type { ChartData, ChartOptions } from "chart.js";
+import "../../components/charts/chartjs";
+import {
+  createPltsExternalTooltipHandler,
+  destroyPltsExternalTooltip
+} from "../../components/electricity/pltsWeatherChart";
 import { getSocket } from "../../services/socket.service";
+import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
   ManualDataBadge,
@@ -7,7 +15,9 @@ import {
   StaticApiBadge,
   WaterLiveBadge,
   WaterNoApiEmptyState,
-  WaterSubNav
+  WaterSubNav,
+  WaterZoomModal,
+  ZoomExpandButton
 } from "../../components/water/WaterShared";
 import { formatIdNum } from "../../data/waterMockupData";
 import {
@@ -15,7 +25,8 @@ import {
   fetchWaterEnpiSettings,
   type RawWaterLivePayload,
   type RawWaterOverviewPayload,
-  type WaterEnpiSettings
+  type WaterEnpiSettings,
+  type WaterPm293LivePayload
 } from "../../services/water.service";
 
 const MONTH_LABELS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agt", "Sep", "Okt", "Nov", "Des"];
@@ -29,12 +40,23 @@ function formatCalibrationDate(iso: string | null, isEn: boolean): string {
 }
 
 export default function WaterEnpiEnb() {
+  const theme = useSystemStore((s) => s.theme);
+  const isDark = theme === "dark";
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+
   const { language } = useTranslation();
   const isEn = language === "en";
+
+  const externalTooltipHandler = useMemo(() => createPltsExternalTooltipHandler(isDarkRef), []);
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
 
   const [settings, setSettings] = useState<WaterEnpiSettings | null>(null);
   const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
   const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
+  const [pm293Live, setPm293Live] = useState<WaterPm293LivePayload | null>(null);
+  const [zoomChart, setZoomChart] = useState<"daily30" | "monthly12" | null>(null);
+
   const [wibClock, setWibClock] = useState<string>(() =>
     new Date().toLocaleString(isEn ? "en-GB" : "id-ID", {
       timeZone: "Asia/Jakarta",
@@ -67,11 +89,12 @@ export default function WaterEnpiEnb() {
         .then((d) => {
           setRawOverview(d);
           if (d?.live) setRawLive(d.live);
+          if (d?.pm293?.live) setPm293Live(d.pm293.live);
         })
         .catch(() => {});
     };
     loadRaw();
-    const iv = setInterval(loadRaw, 30_000);
+    const iv = setInterval(loadRaw, 20_000);
     return () => clearInterval(iv);
   }, []);
 
@@ -80,12 +103,17 @@ export default function WaterEnpiEnb() {
     const handleRawLive = (payload: RawWaterLivePayload) => {
       if (payload) setRawLive(payload);
     };
+    const handlePm293Live = (payload: WaterPm293LivePayload) => {
+      if (payload) setPm293Live(payload);
+    };
     const handleConnect = () => socket.emit("water:subscribe");
     socket.on("water:raw_live", handleRawLive);
+    socket.on("water:pm293_live", handlePm293Live);
     socket.on("connect", handleConnect);
     socket.emit("water:subscribe");
     return () => {
       socket.off("water:raw_live", handleRawLive);
+      socket.off("water:pm293_live", handlePm293Live);
       socket.off("connect", handleConnect);
     };
   }, []);
@@ -109,35 +137,301 @@ export default function WaterEnpiEnb() {
   }, [isEn]);
 
   const rawApiOnline = Boolean(rawLive?.online);
+  const pm293Online = Boolean(pm293Live?.online);
   const hasTodayProd = Boolean(rawOverview?.periods?.today?.hasData);
-  const liveDw3ProdM3 = hasTodayProd ? rawOverview!.periods.today.dw3M3 : null;
-  const dw3Status: "RUN" | "STOP" | "OFFLINE" = rawApiOnline
-    ? rawLive?.dw3Running
-      ? "RUN"
-      : "STOP"
-    : "OFFLINE";
+  const hasTodayEnergy = Boolean(rawOverview?.pm293?.periods?.today?.hasData);
 
-  // Power Meter DW-3 API is not connected yet — NO dummy kWh or SEC
-  const dw3EnergyKwh: number | null = null;
-  const actualSec: number | null = null;
+  const liveDw3ProdM3 = hasTodayProd ? rawOverview!.periods.today.dw3M3 : null;
+  const dw3EnergyKwh = hasTodayEnergy ? rawOverview!.pm293!.periods.today.kwh : null;
+  const actualSec = rawOverview?.enpi?.todaySec ?? null;
+  const monthSec = rawOverview?.enpi?.thisMonthSec ?? null;
+
+  const dw3Status: "RUN" | "STOP" | "OFFLINE" =
+    rawApiOnline || pm293Online
+      ? (rawApiOnline && rawLive?.dw3Running) || (pm293Online && pm293Live?.pumpRunning)
+        ? "RUN"
+        : "STOP"
+      : "OFFLINE";
 
   const enbSec = settings?.enbSec ?? null;
   const targetSec = settings?.targetSec ?? null;
 
-  // Instrument status — strictly real connectivity (DW-4 & Pressure Transmitter removed)
+  const relativeSavingPct = useMemo(() => {
+    if (actualSec === null || enbSec === null || enbSec <= 0) return null;
+    return Number((((enbSec - actualSec) / enbSec) * 100).toFixed(1));
+  }, [actualSec, enbSec]);
+
+  const secToneClass = useMemo(() => {
+    if (actualSec === null) return "text-slate-400";
+    if (targetSec !== null && actualSec <= targetSec) return "text-emerald-600 dark:text-emerald-400";
+    if (enbSec !== null && actualSec <= enbSec) return "text-sky-600 dark:text-sky-400";
+    if (enbSec !== null && actualSec > enbSec) return "text-rose-600 dark:text-rose-400";
+    return "text-emerald-600 dark:text-emerald-400";
+  }, [actualSec, enbSec, targetSec]);
+
+  // Daily 30d SEC Chart Data & Options
+  const daily30dRows = rawOverview?.enpi?.daily30d ?? [];
+  const hasDaily30dSec = useMemo(() => daily30dRows.some((r) => r.sec !== null), [daily30dRows]);
+
+  const daily30ChartData = useMemo<ChartData<"line"> | null>(() => {
+    if (!hasDaily30dSec) return null;
+    const labels = daily30dRows.map((r) => r.label);
+    const datasets: ChartData<"line">["datasets"] = [
+      {
+        label: isEn ? "Actual SEC (kWh/m³)" : "SEC Aktual (kWh/m³)",
+        data: daily30dRows.map((r) => r.sec),
+        borderColor: "#0284c7",
+        backgroundColor: isDark ? "rgba(14, 165, 233, 0.16)" : "rgba(2, 132, 199, 0.12)",
+        borderWidth: 2.5,
+        pointRadius: 3.5,
+        pointHoverRadius: 6,
+        pointBackgroundColor: "#0284c7",
+        pointBorderColor: isDark ? "#0f172a" : "#ffffff",
+        pointBorderWidth: 1.5,
+        tension: 0.28,
+        spanGaps: false,
+        fill: true
+      }
+    ];
+    if (enbSec !== null) {
+      datasets.push({
+        label: "Baseline (EnB)",
+        data: labels.map(() => enbSec),
+        borderColor: "#d97706",
+        borderWidth: 1.8,
+        borderDash: [6, 4],
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        fill: false
+      });
+    }
+    if (targetSec !== null) {
+      datasets.push({
+        label: "Target SEC",
+        data: labels.map(() => targetSec),
+        borderColor: "#0891b2",
+        borderWidth: 1.8,
+        borderDash: [4, 4],
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        fill: false
+      });
+    }
+    return { labels, datasets };
+  }, [hasDaily30dSec, daily30dRows, isDark, isEn, enbSec, targetSec]);
+
+  const daily30ChartOptions = useMemo<ChartOptions<"line">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { top: 8 } },
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: {
+          position: "top",
+          align: "end",
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            usePointStyle: true,
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 11, weight: "bold" }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: (items) => {
+              const idx = items[0]?.dataIndex;
+              if (idx === undefined) return "";
+              return daily30dRows[idx]?.date ?? items[0]?.label ?? "";
+            },
+            label: (ctx) => {
+              if (ctx.raw === null || ctx.raw === undefined) return "";
+              return `${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 3)} kWh/m³`;
+            },
+            afterBody: (items) => {
+              const idx = items[0]?.dataIndex;
+              if (idx === undefined) return [];
+              const row = daily30dRows[idx];
+              if (!row) return [];
+              const lines: string[] = [];
+              if (row.energyKwh !== null || row.waterM3 !== null) {
+                lines.push("────");
+              }
+              if (row.energyKwh !== null) {
+                lines.push(`${isEn ? "PM293 Energy" : "Energi PM293"}: ${formatIdNum(row.energyKwh, 2)} kWh`);
+              }
+              if (row.waterM3 !== null) {
+                lines.push(`${isEn ? "DW-3 Water" : "Produksi DW-3"}: ${formatIdNum(row.waterM3, 2)} m³`);
+              }
+              if (row.sec !== null && enbSec !== null && enbSec > 0) {
+                const sav = ((enbSec - row.sec) / enbSec) * 100;
+                lines.push(
+                  `${isEn ? "vs EnB" : "vs EnB"}: ${sav >= 0 ? "+" : ""}${formatIdNum(sav, 1)}%`
+                );
+              }
+              return lines;
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10, weight: "bold" },
+            maxRotation: 45,
+            minRotation: 0
+          }
+        },
+        y: {
+          beginAtZero: true,
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 11, weight: "bold" }
+          },
+          title: {
+            display: true,
+            text: "kWh/m³",
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 11, weight: "bold" }
+          }
+        }
+      }
+    }),
+    [isDark, isEn, externalTooltipHandler, daily30dRows, enbSec]
+  );
+
+  // Monthly 12m SEC Bar Chart Data & Options
+  const monthly12mRows = rawOverview?.enpi?.monthly12m ?? [];
+  const hasMonthly12mSec = useMemo(() => monthly12mRows.some((r) => r.sec !== null), [monthly12mRows]);
+
+  const monthly12ChartData = useMemo<ChartData<"bar"> | null>(() => {
+    if (!hasMonthly12mSec) return null;
+    const mLabels = isEn ? MONTH_LABELS_EN : MONTH_LABELS_ID;
+    return {
+      labels: mLabels,
+      datasets: [
+        {
+          label: isEn ? "Monthly SEC (kWh/m³)" : "SEC Bulanan (kWh/m³)",
+          data: monthly12mRows.map((r) => r.sec),
+          backgroundColor: monthly12mRows.map((r) => {
+            if (r.sec === null) return "rgba(148, 163, 184, 0.25)";
+            if (targetSec !== null && r.sec <= targetSec) return "#10b981";
+            if (enbSec !== null && r.sec > enbSec) return "#f43f5e";
+            return "#0284c7";
+          }),
+          borderRadius: 6,
+          maxBarThickness: 32
+        }
+      ]
+    };
+  }, [hasMonthly12mSec, monthly12mRows, isEn, targetSec, enbSec]);
+
+  const monthly12ChartOptions = useMemo<ChartOptions<"bar">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { top: 8 } },
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: {
+          position: "top",
+          align: "end",
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 11, weight: "bold" }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: (items) => {
+              const idx = items[0]?.dataIndex;
+              if (idx === undefined) return "";
+              const m = monthly12mRows[idx]?.month;
+              return m ? `${items[0]?.label} (${m})` : items[0]?.label ?? "";
+            },
+            label: (ctx) => {
+              if (ctx.raw === null || ctx.raw === undefined) return "";
+              return `SEC: ${formatIdNum(Number(ctx.parsed.y ?? 0), 3)} kWh/m³`;
+            },
+            afterBody: (items) => {
+              const idx = items[0]?.dataIndex;
+              if (idx === undefined) return [];
+              const row = monthly12mRows[idx];
+              if (!row) return [];
+              const lines: string[] = [];
+              if (row.energyKwh !== null || row.waterM3 !== null) {
+                lines.push("────");
+              }
+              if (row.energyKwh !== null) {
+                lines.push(`${isEn ? "PM293 Energy" : "Energi PM293"}: ${formatIdNum(row.energyKwh, 2)} kWh`);
+              }
+              if (row.waterM3 !== null) {
+                lines.push(`${isEn ? "DW-3 Water" : "Produksi DW-3"}: ${formatIdNum(row.waterM3, 2)} m³`);
+              }
+              if (enbSec !== null) {
+                lines.push(`Baseline (EnB): ${formatIdNum(enbSec, 3)} kWh/m³`);
+              }
+              if (targetSec !== null) {
+                lines.push(`Target SEC: ${formatIdNum(targetSec, 3)} kWh/m³`);
+              }
+              return lines;
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 11, weight: "bold" }
+          }
+        },
+        y: {
+          beginAtZero: true,
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 11, weight: "bold" }
+          },
+          title: {
+            display: true,
+            text: "kWh/m³",
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 11, weight: "bold" }
+          }
+        }
+      }
+    }),
+    [isDark, isEn, externalTooltipHandler, monthly12mRows, enbSec, targetSec]
+  );
+
+  // Instrument status — strictly real connectivity
   const instrumentRows = useMemo(
     () => [
       {
         name: "Flow Meter DW-3",
         online: rawApiOnline && rawLive?.dw3FlowM3h !== null,
         status: rawApiOnline && rawLive?.dw3FlowM3h !== null ? "Online" : isEn ? "Disconnected" : "Tidak Tersambung",
-        note: rawApiOnline && rawLive?.dw3FlowM3h !== null ? "Normal" : "No API"
+        note: rawApiOnline && rawLive?.dw3FlowM3h !== null ? "Raw Water · 1s" : "No API"
       },
       {
-        name: "Power Meter (DW-3)",
-        online: false,
-        status: isEn ? "Disconnected" : "Tidak Tersambung",
-        note: "No API"
+        name: "Power Meter PM293 (DW-3)",
+        online: pm293Online,
+        status: pm293Online ? "Online" : isEn ? "Disconnected" : "Tidak Tersambung",
+        note: pm293Online ? "EW22 · 1s" : "Offline"
       },
       {
         name: "Level Transmitter (Tank-1/2 Fact-2)",
@@ -147,7 +441,7 @@ export default function WaterEnpiEnb() {
         note: rawApiOnline && rawLive?.levelTankRwPct !== null ? "Normal" : "No API"
       }
     ],
-    [rawApiOnline, rawLive?.dw3FlowM3h, rawLive?.levelTankRwPct, isEn]
+    [rawApiOnline, pm293Online, rawLive?.dw3FlowM3h, rawLive?.levelTankRwPct, isEn]
   );
 
   const onlineInstrumentCount = instrumentRows.filter((r) => r.online).length;
@@ -178,15 +472,22 @@ export default function WaterEnpiEnb() {
               </h1>
               <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400">
                 {isEn
-                  ? "Specific Energy Consumption (SEC), ISO 50001 Baseline (EnB), Target SEC & Deep Well DW-3 Instrumentation Status"
-                  : "Specific Energy Consumption (SEC), Energy Baseline (EnB), Target SEC & Status Instrumen Deep Well DW-3"}
+                  ? "Specific Energy Consumption (SEC), ISO 50001 Baseline (EnB), Target SEC & Deep Well DW-3 (PM293) Status"
+                  : "Specific Energy Consumption (SEC), Energy Baseline (EnB), Target SEC & Status Instrumen Deep Well DW-3 (PM293)"}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <WaterLiveBadge online={rawApiOnline} compact />
-            <StaticApiBadge compact label={isEn ? "PM-DW3 No API" : "Power Meter No API"} />
+            {pm293Online ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 whitespace-nowrap shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                LIVE · PM293
+              </span>
+            ) : (
+              <StaticApiBadge compact label={isEn ? "PM293 Offline" : "PM293 Offline"} />
+            )}
             <ManualDataBadge compact />
             <ReportEditIconLink
               to="/air/laporan#enpi-config"
@@ -198,27 +499,43 @@ export default function WaterEnpiEnb() {
 
       {/* ═══════════ ROW 1: 5 TOP KPI CARDS (REAL DATA + USER INPUT ONLY) ═══════════ */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        {/* KPI 1: EnPI Aktual (SEC) — Requires Power Meter API */}
-        <div className="rounded-2xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
+        {/* KPI 1: EnPI Aktual (SEC) — LIVE PM293 kWh / DW-3 m³ */}
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Actual EnPI (SEC)" : "EnPI Aktual (SEC)"}
             </span>
-            <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                actualSec !== null ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+              }`}
+            />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 14l3-3m5 2a8 8 0 10-16 0" />
                 <circle cx="12" cy="14" r="1.5" fill="currentColor" />
               </svg>
             </span>
-            <div className="text-xl font-extrabold font-mono text-slate-400 leading-tight">
-              {actualSec !== null ? `${formatIdNum(actualSec, 3)} kWh/m³` : "—"}
+            <div className={`text-xl font-extrabold font-mono leading-tight ${secToneClass}`}>
+              {actualSec !== null ? (
+                <>
+                  {formatIdNum(actualSec, 3)} <span className="text-xs font-bold">kWh/m³</span>
+                </>
+              ) : (
+                "—"
+              )}
             </div>
           </div>
-          <div className="mt-2 text-[10px] font-extrabold text-rose-600 dark:text-rose-400">
-            {isEn ? "Power Meter API Disconnected" : "API Power Meter Tidak Tersambung"}
+          <div className="mt-2 text-[10.5px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+            {relativeSavingPct !== null
+              ? `${relativeSavingPct >= 0 ? (isEn ? "Saving" : "Hemat") : isEn ? "Above EnB" : "Di atas EnB"} ${Math.abs(relativeSavingPct).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% vs EnB`
+              : monthSec !== null
+                ? `${isEn ? "MTD" : "Bulan ini"}: ${formatIdNum(monthSec, 3)} kWh/m³`
+                : isEn
+                  ? "Waiting for daily kWh & m³"
+                  : "Menunggu data kWh & m³ hari ini"}
           </div>
         </div>
 
@@ -331,53 +648,76 @@ export default function WaterEnpiEnb() {
             </div>
           </div>
           <div className="mt-2 text-[10.5px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-            {hasTodayProd ? "Deep Well 3 (DW-3) • LIVE" : "Belum ada data"}
+            {hasTodayProd ? "Deep Well 3 (DW-3) • LIVE 1s" : "Belum ada data"}
           </div>
         </div>
 
-        {/* KPI 5: Konsumsi Listrik Hari Ini — Power Meter API Not Connected */}
-        <div className="rounded-2xl border border-rose-300/60 dark:border-rose-900/50 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
+        {/* KPI 5: Konsumsi Listrik Hari Ini — LIVE PM293 (EW22) */}
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
               {isEn ? "Electricity Usage Today" : "Konsumsi Listrik Hari Ini"}
             </span>
-            <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                pm293Online || hasTodayEnergy ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+              }`}
+            />
           </div>
           <div className="mt-2 flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <svg className="w-4.5 h-4.5" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
               </svg>
             </span>
-            <div className="text-xl font-extrabold font-mono text-slate-400 leading-tight">
-              {dw3EnergyKwh !== null ? `${formatIdNum(dw3EnergyKwh, 1)} kWh` : "—"}
+            <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+              {dw3EnergyKwh !== null ? (
+                <>
+                  {formatIdNum(dw3EnergyKwh, 2)} <span className="text-xs font-bold">kWh</span>
+                </>
+              ) : (
+                <span className="text-slate-400">—</span>
+              )}
             </div>
           </div>
-          <div className="mt-2 text-[10px] font-extrabold text-rose-600 dark:text-rose-400">
-            {isEn ? "Power Meter API Disconnected" : "API Power Meter Tidak Tersambung"}
+          <div className="mt-2 text-[10.5px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+            {pm293Online && pm293Live?.activePowerKw !== null
+              ? `PM293 (EW22) • ${formatIdNum(pm293Live.activePowerKw, 2)} kW`
+              : hasTodayEnergy
+                ? "PM293 (EW22) • DB Live"
+                : isEn
+                  ? "No PM293 data yet"
+                  : "Belum ada data PM293"}
           </div>
         </div>
       </section>
 
-      {/* ═══════════ ROW 2: DAILY 30D TREND + MONTHLY SEC COMPARISON CHARTS (NO POWER METER API YET) ═══════════ */}
+      {/* ═══════════ ROW 2: DAILY 30D TREND + MONTHLY SEC COMPARISON CHARTS (LIVE PM293 + DW-3) ═══════════ */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Daily EnPI (SEC) Trend – Last 30 Days" : "Tren EnPI (SEC) Harian – 30 Hari Terakhir"}
             </h2>
-            <StaticApiBadge compact />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <WaterLiveBadge online={hasDaily30dSec || pm293Online} compact />
+              {hasDaily30dSec && <ZoomExpandButton onClick={() => setZoomChart("daily30")} />}
+            </div>
           </div>
           <div className="p-3.5 flex-1">
             <div className="h-[265px] w-full">
-              <WaterNoApiEmptyState
-                title={isEn ? "Power Meter API Disconnected — No Data" : "API Power Meter Tidak Tersambung — Tidak Ada Data"}
-                description={
-                  isEn
-                    ? "Daily SEC (kWh/m³) requires the Water Power Meter (PM-DW3) API to calculate energy per m³."
-                    : "Perhitungan SEC harian (kWh/m³) membutuhkan API Power Meter Air (PM-DW3) yang saat ini belum tersambung."
-                }
-              />
+              {daily30ChartData ? (
+                <Line data={daily30ChartData} options={daily30ChartOptions} />
+              ) : (
+                <WaterNoApiEmptyState
+                  title={isEn ? "No Daily SEC Data Yet" : "Belum Ada Data SEC Harian"}
+                  description={
+                    isEn
+                      ? "Daily SEC (kWh/m³) appears automatically once both PM293 kWh and DW-3 m³ are recorded."
+                      : "Grafik SEC harian (kWh/m³) akan terisi otomatis saat data energi PM293 dan produksi air DW-3 tersedia."
+                  }
+                />
+              )}
             </div>
           </div>
         </div>
@@ -387,18 +727,25 @@ export default function WaterEnpiEnb() {
             <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Monthly SEC Comparison (kWh/m³)" : "Perbandingan SEC Bulanan (kWh/m³)"}
             </h2>
-            <StaticApiBadge compact />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <WaterLiveBadge online={hasMonthly12mSec || pm293Online} compact />
+              {hasMonthly12mSec && <ZoomExpandButton onClick={() => setZoomChart("monthly12")} />}
+            </div>
           </div>
           <div className="p-3.5 flex-1">
             <div className="h-[265px] w-full">
-              <WaterNoApiEmptyState
-                title={isEn ? "Power Meter API Disconnected — No Data" : "API Power Meter Tidak Tersambung — Tidak Ada Data"}
-                description={
-                  isEn
-                    ? "Monthly SEC comparison will populate automatically once the Water Power Meter API is connected."
-                    : "Perbandingan SEC bulanan akan terisi otomatis setelah API Power Meter Air (PM-DW3) dihubungkan."
-                }
-              />
+              {monthly12ChartData ? (
+                <Bar data={monthly12ChartData} options={monthly12ChartOptions} />
+              ) : (
+                <WaterNoApiEmptyState
+                  title={isEn ? "No Monthly SEC Data Yet" : "Belum Ada Data SEC Bulanan"}
+                  description={
+                    isEn
+                      ? "Monthly SEC comparison populates automatically from PM293 kWh and DW-3 m³ totals."
+                      : "Perbandingan SEC bulanan terisi otomatis dari total kWh PM293 dibagi produksi air DW-3."
+                  }
+                />
+              )}
             </div>
           </div>
         </div>
@@ -406,13 +753,13 @@ export default function WaterEnpiEnb() {
 
       {/* ═══════════ ROW 3: BOTTOM 4 CARDS ═══════════ */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-stretch">
-        {/* Card 1 (3 cols): Kinerja Deep Well – SEC (DW-3 only, enlarged to fill card) */}
+        {/* Card 1 (3 cols): Kinerja Deep Well – SEC */}
         <div className="xl:col-span-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Deep Well SEC Performance" : "Kinerja Deep Well – SEC"}
             </h3>
-            <StaticApiBadge compact label="PM No API" />
+            <WaterLiveBadge online={rawApiOnline && pm293Online} compact />
           </div>
 
           <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
@@ -454,16 +801,29 @@ export default function WaterEnpiEnb() {
               </span>
             </div>
 
-            <div className="flex-1 rounded-xl border border-dashed border-rose-300/80 dark:border-rose-800/60 bg-rose-50/40 dark:bg-rose-950/15 px-4 py-5 flex flex-col items-center justify-center text-center">
+            <div className="flex-1 rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/15 px-4 py-5 flex flex-col items-center justify-center text-center">
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 SEC (EnPI) — DW-3
               </div>
-              <div className="mt-1.5 text-3xl sm:text-4xl font-extrabold font-mono text-slate-400 leading-none">
-                —
+              <div className={`mt-1.5 text-3xl sm:text-4xl font-extrabold font-mono leading-none ${secToneClass}`}>
+                {actualSec !== null ? formatIdNum(actualSec, 3) : "—"}
               </div>
-              <div className="mt-2 text-[10.5px] font-bold text-rose-600 dark:text-rose-400">
-                {isEn ? "Power Meter API Disconnected" : "API Power Meter Tidak Tersambung"}
+              <div className="mt-1.5 text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
+                kWh / m³
               </div>
+              {relativeSavingPct !== null && (
+                <div
+                  className={`mt-2 px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold ${
+                    relativeSavingPct >= 0
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                  }`}
+                >
+                  {relativeSavingPct >= 0
+                    ? `${isEn ? "Saving" : "Hemat"} +${formatIdNum(relativeSavingPct, 1)}% vs EnB`
+                    : `${formatIdNum(relativeSavingPct, 1)}% vs EnB`}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -483,12 +843,19 @@ export default function WaterEnpiEnb() {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-rose-300/60 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/15 px-3 py-2.5">
-                <div className="text-[10.5px] font-bold text-rose-700 dark:text-rose-400">
+              <div className="rounded-xl border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/25 px-3 py-2.5">
+                <div className="text-[10.5px] font-bold text-amber-700 dark:text-amber-400">
                   {isEn ? "Energy Usage" : "Konsumsi Energi"}
                 </div>
-                <div className="mt-1 font-mono text-base sm:text-lg font-extrabold text-slate-400 leading-tight">
-                  — <span className="text-[10px] font-sans font-bold text-rose-500">No API</span>
+                <div className="mt-1 font-mono text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight">
+                  {dw3EnergyKwh !== null ? (
+                    <>
+                      {formatIdNum(dw3EnergyKwh, 2)}{" "}
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">kWh</span>
+                    </>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
                 </div>
               </div>
             </div>
@@ -612,7 +979,7 @@ export default function WaterEnpiEnb() {
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
               {isEn ? "Data & Instrument Status" : "Status Data & Instrumen"}
             </h3>
-            <WaterLiveBadge online={rawApiOnline} compact />
+            <WaterLiveBadge online={rawApiOnline || pm293Online} compact />
           </div>
 
           <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
@@ -712,6 +1079,34 @@ export default function WaterEnpiEnb() {
           </div>
         </div>
       </section>
+
+      {/* Full-Screen Zoom Modal for Daily / Monthly SEC Charts */}
+      <WaterZoomModal
+        open={zoomChart !== null}
+        onClose={() => setZoomChart(null)}
+        badge="live"
+        title={
+          zoomChart === "daily30"
+            ? isEn
+              ? "Daily EnPI (SEC) Trend – Last 30 Days"
+              : "Tren EnPI (SEC) Harian – 30 Hari Terakhir"
+            : isEn
+              ? "Monthly SEC Comparison (kWh/m³)"
+              : "Perbandingan SEC Bulanan (kWh/m³)"
+        }
+        subtitle="SEC = Energi PM293 (kWh) ÷ Produksi Air DW-3 (m³)"
+      >
+        {zoomChart === "daily30" && daily30ChartData && (
+          <div className="h-[62vh] min-h-[360px] w-full">
+            <Line data={daily30ChartData} options={daily30ChartOptions} />
+          </div>
+        )}
+        {zoomChart === "monthly12" && monthly12ChartData && (
+          <div className="h-[62vh] min-h-[360px] w-full">
+            <Bar data={monthly12ChartData} options={monthly12ChartOptions} />
+          </div>
+        )}
+      </WaterZoomModal>
     </div>
   );
 }

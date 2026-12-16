@@ -9,6 +9,7 @@ import {
   PltsWeatherSvgIcon,
   buildPltsWeatherTooltipLines,
   getPltsWeatherMeta,
+  isPltsRainWeatherKey,
   type PltsBarWeatherSlot,
   type PltsWeatherKey,
   type PltsWeatherPayload
@@ -392,7 +393,10 @@ function Warehouse7SimpleTrendChart({
               • {language === "en" ? "Cloud" : "Awan"} {Math.round(ambientWeather.cloudPct)}%
             </span>
           )}
-          {!compact && ambientWeather.precipMm !== null && ambientWeather.precipMm > 0.5 && (
+          {!compact &&
+            isPltsRainWeatherKey(ambientWeather.weatherKey) &&
+            ambientWeather.precipMm !== null &&
+            ambientWeather.precipMm >= 0.8 && (
             <span className="font-mono opacity-90">
               • {language === "en" ? "Rain" : "Hujan"} {formatNum1(ambientWeather.precipMm)} mm
             </span>

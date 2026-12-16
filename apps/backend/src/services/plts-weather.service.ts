@@ -263,12 +263,11 @@ export function classifyWeatherCondition(params: {
   const dirRad = params.directRadiationWm2 ?? null;
   const pvRatio = params.pvClearSkyRatio ?? null;
   const pvBothOnline = Boolean(params.pvBothOnline);
-  // Only genuine storm-core solar blackout (<= 8% clear-sky while both inverters are online)
-  // corroborates active rainfall; post-rain thick anvil overcast (10-48% clear-sky) is overcast, NOT rain.
+  // Only genuine storm-core solar blackout (<= 10% clear-sky while both inverters are online)
+  // corroborates active rainfall; thick daytime overcast (12-48% clear-sky) is overcast, NOT rain.
   const pvConfirmsDarkRainSky =
     Boolean(params.pvConfirmsDarkRainSky) ||
     (params.isDay && pvBothOnline && pvRatio !== null && pvRatio <= 0.08);
-  const bmkgConfirmedRain = Boolean(params.bmkgConfirmedRain);
 
   // Compute solar-weighted effective cloud opacity (low=1.0, mid=0.8, high cirrus=0.25)
   let effectiveCloudPct: number | null = totalCloud;
@@ -295,15 +294,16 @@ export function classifyWeatherCondition(params: {
       ? Math.min(1, Math.max(0, dirRad / swRad))
       : null;
 
-  // WMO hourly-equivalent precipitation thresholds (mm/h):
-  // - >= 0.4 mm/h: Gerimis (drizzle)
-  // - >= 1.0 mm/h (or >= 0.6 mm/h when confirmed by factory dark PV / BMKG): Hujan Ringan
-  // - >= 3.0 mm/h: Hujan Sedang
-  // - >= 7.5 mm/h: Hujan Lebat
-  const DRIZZLE_THRESHOLD_MM_H = 0.4;
-  const LIGHT_RAIN_THRESHOLD_MM_H = 1.0;
+  // Strict WMO hourly-equivalent precipitation thresholds (mm/h) calibrated for Sidomukti, Pandaan:
+  // - < 1.0 mm/h: sub-threshold NWP mountain-grid drizzle noise -> treat as dry cloud
+  // - >= 1.0 mm/h: Gerimis (drizzle)
+  // - >= 1.8 mm/h (or >= 1.2 mm/h during genuine storm-core rooftop blackout <=8%): Hujan Ringan
+  // - >= 3.5 mm/h: Hujan Sedang
+  // - >= 8.0 mm/h: Hujan Lebat
+  const DRIZZLE_THRESHOLD_MM_H = 1.0;
+  const LIGHT_RAIN_THRESHOLD_MM_H = 1.8;
 
-  // Step 1: Filter sub-drizzle trace noise (< 0.4 mm/h)
+  // Step 1: Filter sub-drizzle trace noise (< 1.0 mm/h)
   if (precip < DRIZZLE_THRESHOLD_MM_H) {
     precip = 0;
     if (code >= 51) {
@@ -315,65 +315,78 @@ export function classifyWeatherCondition(params: {
   // Step 2: Reject phantom thunderstorm (code >= 95) when surface air is dry or precip is insufficient
   if (code >= 95 && !params.metarHasThunderstorm) {
     const unsupportedThunder =
-      precip < 2.5 ||
-      (!pvConfirmsDarkRainSky && humidity !== null && humidity < 72) ||
-      (params.isDay && pvRatio !== null && pvRatio >= 0.30 && precip < 3.5);
+      precip < 3.5 ||
+      (!pvConfirmsDarkRainSky && humidity !== null && humidity < 78) ||
+      (params.isDay && pvRatio !== null && pvRatio >= 0.22 && precip < 5.0);
     if (unsupportedThunder) {
-      code = precip >= 3.0 ? 63 : precip >= LIGHT_RAIN_THRESHOLD_MM_H ? 61 : 53;
+      code = precip >= 3.5 ? 63 : precip >= LIGHT_RAIN_THRESHOLD_MM_H ? 61 : 53;
     }
   }
 
-  // Step 3: Physics sanity check — reject phantom mountain-grid rain when blazing sunlight on the
-  // factory roof (high PV output) or dry air without local confirmation proves rain isn't hitting Sidomukti.
-  // CRITICAL: When live rooftop PLTS confirms a dark storm sky (pvRatio <= 0.28, both inverters ON),
-  // never let dry GFS surface humidity or coastal Juanda (WARR, 28 km away) veto genuine Pandaan rain!
+  // Step 3: Strict physics sanity check — reject phantom mountain-grid rain whenever rooftop PLTS
+  // output, solar radiation, surface humidity, or thin low/mid clouds prove it is NOT raining at Sidomukti.
   const isRainOrTrace = code >= 51 || precip >= DRIZZLE_THRESHOLD_MM_H;
-  // Rooftop PLTS bright-sky shield ALWAYS applies when solar roof receives strong daylight
-  // (>=28% clear-sky for light forecast rain <3.5 mm/h, or >=30% for heavier <4.5 mm/h) — active rainfall
-  // over PT Widatra's 1.8 MWp roof consistently suppresses PV to <=25% clear-sky. Never let off-site
-  // forecasts or airport METAR (WARR, 28 km away) override actual bright daylight measured on the roof!
+  // Rooftop PLTS bright/moderate daylight shield: active rain over PT Widatra's 1.8 MWp roof
+  // suppresses output far below 22% clear-sky. Daylight >=22% (<5.0 mm/h) or >=28% (<7.5 mm/h) is dry overcast!
   const factoryPvProvesBrightSky =
     params.isDay &&
     pvBothOnline &&
     pvRatio !== null &&
-    ((pvRatio >= 0.28 && precip < 3.5) || (pvRatio >= 0.30 && precip < 4.5));
+    ((pvRatio >= 0.22 && precip < 5.0) || (pvRatio >= 0.28 && precip < 7.5));
 
   const localRainCorroborated =
     !factoryPvProvesBrightSky &&
-    (Boolean(params.metarConfirmedRain) || pvConfirmsDarkRainSky || (bmkgConfirmedRain && precip >= 0.6));
+    (Boolean(params.metarConfirmedRain) || pvConfirmsDarkRainSky);
 
-  if (isRainOrTrace && code < 95) {
+  if (isRainOrTrace) {
     const factoryPvProvesBrightSun =
       factoryPvProvesBrightSky ||
-      (params.isDay && pvRatio !== null && pvRatio >= 0.50 && precip < 4.5);
+      (params.isDay && pvRatio !== null && pvRatio >= 0.35 && precip < 6.0);
+
+    const highDaytimeRadiation =
+      !pvConfirmsDarkRainSky &&
+      params.isDay &&
+      swRad !== null &&
+      ((swRad >= 280 && precip < 3.5) || (swRad >= 320 && precip < 4.5));
 
     const drySurfaceVirga =
-      !localRainCorroborated &&
+      !pvConfirmsDarkRainSky &&
       humidity !== null &&
-      humidity < 68 &&
-      precip < 1.8 &&
-      (rainBearingCloud === null || rainBearingCloud < 55);
+      humidity < 75 &&
+      precip < 4.0;
+
+    const insufficientRainClouds =
+      !pvConfirmsDarkRainSky &&
+      rainBearingCloud !== null &&
+      rainBearingCloud < 40 &&
+      precip < 3.5;
 
     const blazingDirectSun =
       !localRainCorroborated &&
       params.isDay &&
       dirRad !== null &&
-      dirRad >= 350 &&
+      dirRad >= 280 &&
       directRatio !== null &&
-      directRatio >= 0.45 &&
-      (rainBearingCloud === null || rainBearingCloud < 55) &&
-      precip < 2.0;
+      directRatio >= 0.40 &&
+      precip < 3.0;
 
     const metarDryWithLowPrecip =
       !localRainCorroborated &&
       Boolean(params.metarDrySky) &&
-      precip < 1.2 &&
-      (rainBearingCloud === null || rainBearingCloud < 55) &&
-      (humidity === null || humidity < 74);
+      precip < 2.0 &&
+      (rainBearingCloud === null || rainBearingCloud < 60) &&
+      (humidity === null || humidity < 78);
 
-    if (factoryPvProvesBrightSun || drySurfaceVirga || blazingDirectSun || metarDryWithLowPrecip) {
+    if (
+      factoryPvProvesBrightSun ||
+      highDaytimeRadiation ||
+      drySurfaceVirga ||
+      insufficientRainClouds ||
+      blazingDirectSun ||
+      metarDryWithLowPrecip
+    ) {
       precip = 0;
-      const cloudRef = effectiveCloudPct ?? 45;
+      const cloudRef = effectiveCloudPct ?? 65;
       code = cloudRef >= 75 ? 3 : cloudRef >= 45 ? 2 : cloudRef >= 20 ? 1 : 0;
     }
   }
@@ -385,9 +398,9 @@ export function classifyWeatherCondition(params: {
       const cloudRef = effectiveCloudPct ?? 75;
       code = cloudRef >= 75 ? 3 : cloudRef >= 45 ? 2 : cloudRef >= 20 ? 1 : 0;
     } else {
-      if (code >= 95 && precip < 2.5 && !params.metarHasThunderstorm) code = 63;
-      if ((code === 65 || code === 82) && precip < 7.5) code = 63;
-      if ((code === 63 || code === 81) && precip < 3.0) code = 61;
+      if (code >= 95 && precip < 3.5 && !params.metarHasThunderstorm) code = 63;
+      if ((code === 65 || code === 82) && precip < 8.0) code = 63;
+      if ((code === 63 || code === 81) && precip < 3.5) code = 61;
     }
   }
 
@@ -420,17 +433,17 @@ export function classifyWeatherCondition(params: {
 
   let key: PltsWeatherKey;
 
-  if (precip >= DRIZZLE_THRESHOLD_MM_H && code >= 95) {
+  if (precip >= 3.5 && code >= 95) {
     key = "thunderstorm";
-  } else if (precip >= 7.5 || (precip >= 5.0 && (code === 65 || code === 82))) {
+  } else if (precip >= 8.0 || (precip >= 6.0 && (code === 65 || code === 82))) {
     key = "rain_heavy";
     if (code < 65) code = 65;
-  } else if (precip >= 3.0 || (precip >= 2.2 && (code === 63 || code === 81))) {
+  } else if (precip >= 3.5 || (precip >= 2.8 && (code === 63 || code === 81))) {
     key = "rain_moderate";
     if (code < 63) code = 63;
   } else if (
     precip >= LIGHT_RAIN_THRESHOLD_MM_H ||
-    (precip >= 0.6 && (code === 61 || code === 80 || bmkgConfirmedRain || pvConfirmsDarkRainSky))
+    (precip >= 1.2 && pvConfirmsDarkRainSky)
   ) {
     key = "rain_light";
     if (code < 61) code = 61;
@@ -568,25 +581,131 @@ export function buildHourlySummaryFromMinuteRows(
     };
   });
 
-  // Dominant weather: longest duration in minutes; tie-break by meteorological severity
-  let dominantKey: PltsWeatherKey = segments[0].weatherKey;
-  let dominantCode = segments[0].weatherCode;
-  let dominantLabel = segments[0].label;
-  let maxMinutes = -1;
+  const isDay = hour >= 6 && hour <= 17;
+  const avgTempC = avgNums(sorted.map((r) => r.temperature_c));
+  const avgHumidityPct = avgNums(sorted.map((r) => r.humidity_pct));
+  const avgCloudPct = avgNums(sorted.map((r) => r.effective_cloud_pct ?? r.cloud_cover_pct));
+  const avgRadiationWm2 = avgNums(sorted.map((r) => r.solar_radiation_wm2));
 
+  // Count total rainy minutes across the hour. Require meaningful duration (>=5 min or >=25% of partial hour)
+  // so an isolated 1-2 minute blip never turns a dry hour into a rain icon.
+  let totalRainMinutes = 0;
+  let dominantRainKey: PltsWeatherKey | null = null;
+  let dominantRainCode = 61;
+  let dominantRainLabel = WEATHER_LABELS.rain_light;
+  let maxRainMinutes = -1;
   for (const [k, stat] of durationByKey.entries()) {
+    if (!isPrecipKey(k)) continue;
+    totalRainMinutes += stat.minutes;
     if (
-      stat.minutes > maxMinutes ||
-      (stat.minutes === maxMinutes && WEATHER_SEVERITY_RANK[k] > WEATHER_SEVERITY_RANK[dominantKey])
+      stat.minutes > maxRainMinutes ||
+      (stat.minutes === maxRainMinutes &&
+        dominantRainKey !== null &&
+        WEATHER_SEVERITY_RANK[k] > WEATHER_SEVERITY_RANK[dominantRainKey])
     ) {
-      maxMinutes = stat.minutes;
-      dominantKey = k;
-      dominantCode = stat.code;
-      dominantLabel = stat.label;
+      maxRainMinutes = stat.minutes;
+      dominantRainKey = k;
+      dominantRainCode = stat.code;
+      dominantRainLabel = stat.label;
     }
   }
 
-  const isDay = hour >= 6 && hour <= 17;
+  const minRainMinutesForHour = Math.min(5, Math.max(2, Math.ceil(sorted.length * 0.25)));
+  const hourHasRealRain = dominantRainKey !== null && totalRainMinutes >= minRainMinutesForHour;
+
+  // Derive hourly-average dry weather key directly from avgCloudPct so icon & label always match the hourly average
+  const resolveDryKeyFromCloud = (cloud: number | null, dayFlag: boolean): { key: PltsWeatherKey; code: number } => {
+    const c = cloud ?? 50;
+    if (!dayFlag) {
+      if (c >= 75) return { key: "overcast", code: 3 };
+      if (c >= 30) return { key: "partly_cloudy_night", code: 2 };
+      return { key: "clear_night", code: 0 };
+    }
+    if (c >= 75) return { key: "overcast", code: 3 };
+    if (c >= 45) return { key: "partly_cloudy", code: 2 };
+    if (c >= 20) return { key: "mainly_clear", code: 1 };
+    return { key: "clear_day", code: 0 };
+  };
+
+  let dominantKey: PltsWeatherKey;
+  let dominantCode: number;
+  let dominantLabel: string;
+
+  if (hourHasRealRain && dominantRainKey) {
+    dominantKey = dominantRainKey;
+    dominantCode = dominantRainCode;
+    dominantLabel = dominantRainLabel;
+  } else {
+    const dryAvg = resolveDryKeyFromCloud(avgCloudPct, isDay);
+    dominantKey = dryAvg.key;
+    dominantCode = dryAvg.code;
+    dominantLabel = WEATHER_LABELS[dryAvg.key];
+  }
+
+  // Keep segments clean & concise:
+  // - Dry hour (no meaningful rain): collapse to a single hourly-average segment (no noisy 2-min cloud flips)
+  // - Rainy hour: collapse consecutive dry cloud fluctuations into a single dry phase, preserving rain intervals
+  let compactSegments: PltsWeatherSegment[];
+  if (!hourHasRealRain) {
+    const firstMin = segments[0]?.startMinute ?? 0;
+    const lastMin = segments[segments.length - 1]?.endMinute ?? 59;
+    compactSegments = [
+      {
+        startMinute: firstMin,
+        endMinute: lastMin,
+        range: firstMin === lastMin ? `${hh}:${pad2(firstMin)}` : `${hh}:${pad2(firstMin)}–${hh}:${pad2(lastMin)}`,
+        weatherCode: dominantCode,
+        weatherKey: dominantKey,
+        label: dominantLabel,
+        avgTempC,
+        avgCloudPct,
+        avgRadiationWm2,
+        precipMm: 0,
+        minutesCount: sorted.length,
+      },
+    ];
+  } else {
+    const collapsed: PltsWeatherSegment[] = [];
+    for (const seg of segments) {
+      const segIsRain = isPrecipKey(seg.weatherKey);
+      const prev = collapsed[collapsed.length - 1];
+      const prevIsRain = prev ? isPrecipKey(prev.weatherKey) : false;
+      if (prev && ((segIsRain && prevIsRain) || (!segIsRain && !prevIsRain))) {
+        const totalCnt = prev.minutesCount + seg.minutesCount;
+        const wAvg = (a: number | null, b: number | null) => {
+          if (a === null) return b;
+          if (b === null) return a;
+          return round1((a * prev.minutesCount + b * seg.minutesCount) / totalCnt);
+        };
+        prev.endMinute = Math.max(prev.endMinute, seg.endMinute);
+        prev.range =
+          prev.startMinute === prev.endMinute
+            ? `${hh}:${pad2(prev.startMinute)}`
+            : `${hh}:${pad2(prev.startMinute)}–${hh}:${pad2(prev.endMinute)}`;
+        prev.avgTempC = wAvg(prev.avgTempC, seg.avgTempC);
+        prev.avgCloudPct = wAvg(prev.avgCloudPct, seg.avgCloudPct);
+        prev.avgRadiationWm2 = wAvg(prev.avgRadiationWm2, seg.avgRadiationWm2);
+        prev.precipMm = segIsRain ? round1(Math.max(prev.precipMm ?? 0, seg.precipMm ?? 0)) : 0;
+        prev.minutesCount = totalCnt;
+        if (segIsRain) {
+          if (WEATHER_SEVERITY_RANK[seg.weatherKey] > WEATHER_SEVERITY_RANK[prev.weatherKey]) {
+            prev.weatherKey = seg.weatherKey;
+            prev.weatherCode = seg.weatherCode;
+            prev.label = seg.label;
+          }
+        } else {
+          const dry = resolveDryKeyFromCloud(prev.avgCloudPct, isDay);
+          prev.weatherKey = dry.key;
+          prev.weatherCode = dry.code;
+          prev.label = WEATHER_LABELS[dry.key];
+        }
+      } else {
+        collapsed.push({ ...seg });
+      }
+    }
+    compactSegments = collapsed;
+  }
+
   const totalPrecip = sorted
     .map((r) => r.precipitation_mm)
     .filter((v): v is number => v !== null);
@@ -597,15 +716,15 @@ export function buildHourlySummaryFromMinuteRows(
     dominantWeatherCode: dominantCode,
     dominantWeatherKey: dominantKey,
     dominantLabel,
-    avgTempC: avgNums(sorted.map((r) => r.temperature_c)),
-    avgHumidityPct: avgNums(sorted.map((r) => r.humidity_pct)),
-    avgCloudPct: avgNums(sorted.map((r) => r.effective_cloud_pct ?? r.cloud_cover_pct)),
-    totalPrecipMm: totalPrecip.length > 0 ? round1(Math.max(...totalPrecip)) : 0,
-    avgRadiationWm2: avgNums(sorted.map((r) => r.solar_radiation_wm2)),
+    avgTempC,
+    avgHumidityPct,
+    avgCloudPct,
+    totalPrecipMm: hourHasRealRain && totalPrecip.length > 0 ? round1(Math.max(...totalPrecip)) : 0,
+    avgRadiationWm2,
     isDay,
     sampleMinutes: sorted.length,
     source: "minute-rollup",
-    segments,
+    segments: compactSegments,
   };
 }
 
@@ -777,8 +896,8 @@ async function getMetNoSidomuktiForecast(): Promise<MetNoForecast | null> {
     const next1h = best?.data?.next_1_hours || {};
     const symbolCode = String(next1h?.summary?.symbol_code || "");
     const precipMm1h = Math.max(0, toNum(next1h?.details?.precipitation_amount) ?? 0);
-    const hasThunderstorm = /thunder/i.test(symbolCode) && precipMm1h >= 1.5;
-    const hasRain = precipMm1h >= 0.4;
+    const hasThunderstorm = /thunder/i.test(symbolCode) && precipMm1h >= 2.5;
+    const hasRain = precipMm1h >= 1.0;
 
     cachedMetNo = {
       fetchedAt: Date.now(),
@@ -792,7 +911,7 @@ async function getMetNoSidomuktiForecast(): Promise<MetNoForecast | null> {
     };
     return cachedMetNo;
   } catch {
-    return cachedMetNo;
+    return cachedMetNo && Date.now() - cachedMetNo.fetchedAt < 30 * 60_000 ? cachedMetNo : null;
   }
 }
 
@@ -832,12 +951,13 @@ async function getBmkgSidomuktiForecast(): Promise<BmkgLocalForecast | null> {
     const weatherCode = Number(best.weather ?? 0);
     const desc = String(best.weather_desc || "");
     const precipMm3h = Math.max(0, toNum(best.tp) ?? 0);
-    const hasThunderstorm = weatherCode >= 95 || /petir/i.test(desc);
+    const hasThunderstorm = (weatherCode >= 95 || /petir/i.test(desc)) && precipMm3h >= 2.0;
+    // Require meaningful 3-hour accumulation (>= 1.5 mm / 3h = >= 0.5 mm/h average) so trace forecast values never trigger rain
     const hasRain =
       hasThunderstorm ||
-      ((weatherCode >= 51 || /hujan|gerimis/i.test(desc)) && (precipMm3h >= 0.4 || weatherCode >= 60));
+      ((weatherCode >= 60 || /hujan/i.test(desc)) && precipMm3h >= 1.5);
     const precipRateMmH = hasRain
-      ? Number(Math.max(precipMm3h / 3, precipMm3h >= 1.5 ? 1.0 : 0.6).toFixed(2))
+      ? Number(Math.max(precipMm3h / 3, 0.8).toFixed(2))
       : 0;
 
     cachedBmkg = {
@@ -855,7 +975,7 @@ async function getBmkgSidomuktiForecast(): Promise<BmkgLocalForecast | null> {
     };
     return cachedBmkg;
   } catch {
-    return cachedBmkg;
+    return cachedBmkg && Date.now() - cachedBmkg.fetchedAt < 30 * 60_000 ? cachedBmkg : null;
   }
 }
 
@@ -886,9 +1006,15 @@ async function getNearbyMetarGroundTruth(): Promise<MetarGroundTruth | null> {
       const wx = String(m?.wxString || "").toUpperCase();
       const raw = String(m?.rawOb || "").toUpperCase();
       const clouds: any[] = Array.isArray(m?.clouds) ? m.clouds : [];
-      const stationHasTs = /\b[-+]?(VC)?TS/.test(wx) || /\b[-+]?TS(RA|GR|GS)?\b/.test(raw);
+      // CRITICAL ICAO METAR rule: dry "TS" (thunder heard without RA/DZ) and "VC..." (vicinity, e.g. VCTS/VCSH)
+      // are NOT rainfall at the station. Only match active precipitation (RA/DZ/GR/GS) at the airport itself!
+      const wxNoVc = wx.replace(/\b[-+]?VC[A-Z]+\b/g, " ");
+      const rawNoVc = raw.replace(/\b[-+]?VC[A-Z]+\b/g, " ");
       const stationHasPrecip =
-        stationHasTs || /\b[-+]?(VC)?(SH|TS)?(RA|DZ|GR)\b/.test(wx) || /\b[-+]?(SH|TS)?(RA|DZ)\b/.test(raw);
+        /\b[-+]?(SH|TS)?(RA|DZ|GR|GS)\b/.test(wxNoVc) ||
+        /\b[-+]?(SH|TS)?(RA|DZ|GR|GS)\b/.test(rawNoVc);
+      const stationHasTs =
+        stationHasPrecip && (/\b[-+]?TS/.test(wxNoVc) || /\b[-+]?TS/.test(rawNoVc));
       if (stationHasTs) hasThunderstorm = true;
       if (stationHasPrecip) hasRain = true;
 
@@ -913,7 +1039,7 @@ async function getNearbyMetarGroundTruth(): Promise<MetarGroundTruth | null> {
     };
     return cachedMetar;
   } catch {
-    return cachedMetar;
+    return cachedMetar && Date.now() - cachedMetar.fetchedAt < 15 * 60_000 ? cachedMetar : null;
   }
 }
 
@@ -1059,10 +1185,13 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
   const dayFlags = samples.map((s) => (typeof s.is_day === "number" ? s.is_day === 1 : null)).filter((v): v is boolean => v !== null);
   const isDay = dayFlags.length > 0 ? dayFlags.filter(Boolean).length >= Math.ceil(dayFlags.length / 2) : wibNow.hour >= 6 && wibNow.hour <= 17;
 
-  // Normalize every model's precipitation from its reporting interval (usually 900s = 15 min) to mm/hour,
-  // and filter out physically invalid ghost votes (e.g. high-anvil-only cirrus L:4%/M:7% or dry-surface GFS RH<72%).
-  const localGroundRainHint = Boolean(bmkg?.hasRain || metar?.hasRain);
-  const minValidModelPrecipHr = localGroundRainHint ? 0.4 : 0.5;
+  // Rooftop PLTS storm-core blackout (<= 8% clear-sky while BOTH inverters are online)
+  const pvConfirmsStormCore =
+    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.08;
+
+  // Normalize every model's precipitation from its reporting interval (usually 900s = 15 min) to mm/hour.
+  // Require strict rain-bearing low/mid clouds (>=40%) and humid air (>=76%) to reject high-cirrus/dry-air ghost votes!
+  const minValidModelPrecipHr = pvConfirmsStormCore ? 0.8 : 1.0;
 
   const modelEvaluations = taggedSamples.map((t) => {
     const s = t.data;
@@ -1076,8 +1205,8 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     const mHum = toNum(s.relative_humidity_2m);
     const mRainCloud = mLow !== null || mMid !== null ? Math.max(mLow ?? 0, mMid ?? 0) : mTotal;
 
-    const hasRainClouds = mRainCloud === null || mRainCloud >= 20 || hrPrecip >= 2.0;
-    const hasMoistAir = mHum === null || mHum >= 72 || hrPrecip >= 2.5;
+    const hasRainClouds = mRainCloud === null || mRainCloud >= 40 || hrPrecip >= 3.5;
+    const hasMoistAir = mHum === null || mHum >= 76 || hrPrecip >= 4.0;
     const isValidRainVote = hrPrecip >= minValidModelPrecipHr && hasRainClouds && hasMoistAir;
 
     return {
@@ -1090,32 +1219,10 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     };
   });
 
-  // Distinguish rooftop PV regimes (only when BOTH POI_1 & POI_2 are online):
-  // - Bright sky (>= 28% clear-sky, e.g. 355-1,660 kW midday/afternoon): actively vetoes forecast/off-site light rain!
-  // - Rain-dark sky (<= 25% clear-sky, e.g. 140-420 kW midday rain): allows high-res best_match (>=0.8 mm/h)
-  //   corroborated by >=1 primary source (ECMWF >=0.3, BMKG, or MET Norway) to confirm local rain even when
-  //   coarse GFS/ICON miss it.
-  // - Storm-core blackout (<= 8% clear-sky, e.g. 7-80 kW heavy downpour): strongest local rain corroboration.
-  const pvProvesBrightSky =
-    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio >= 0.28;
-  const pvConfirmsDarkRainSky =
-    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.25;
-  const pvConfirmsStormCore =
-    isDay && pvBothOnline && pvClearSkyRatio !== null && pvClearSkyRatio <= 0.08;
-
-  const bestMatchEval = modelEvaluations.find((e) => e.name === "best_match") || null;
-  const ecmwfEval = modelEvaluations.find((e) => e.name === "ecmwf") || null;
-  const rooftopMiddayRainConfirmed =
-    pvConfirmsDarkRainSky &&
-    Boolean(bestMatchEval?.isValidRainVote) &&
-    (bestMatchEval?.hrPrecip ?? 0) >= 0.8 &&
-    ((ecmwfEval?.hrPrecip ?? 0) >= 0.3 || Boolean(bmkg?.hasRain) || Boolean(metNo?.hasRain));
-
   const validNwpRain = modelEvaluations.filter((e) => e.isValidRainVote);
   const validNwpRainVotes = validNwpRain.length;
 
   // Primary high-resolution / local anchors: best_match, ECMWF IFS, MET Norway, official BMKG Sidomukti.
-  // Secondary coarse global models (GFS, ICON) are prevented from overriding dry primary anchors once rain stops.
   const primaryAnchorCount =
     modelEvaluations.filter((e) => e.isPrimary).length + (bmkg ? 1 : 0) + (metNo ? 1 : 0);
   const primaryRainVotes =
@@ -1128,18 +1235,19 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     validNwpRainVotes + (bmkg?.hasRain ? 1 : 0) + (metNo?.hasRain ? 1 : 0);
 
   const thunderVotes =
-    validNwpRain.filter((e) => e.code >= 95 && e.hrPrecip >= 2.5).length +
+    validNwpRain.filter((e) => e.code >= 95 && e.hrPrecip >= 3.5).length +
     (bmkg?.hasThunderstorm ? 1 : 0) +
     (metNo?.hasThunderstorm ? 1 : 0);
 
   const rainyRates: number[] = validNwpRain.map((e) => e.hrPrecip);
-  if (bmkg?.hasRain && bmkg.precipRateMmH >= 0.4) {
+  if (bmkg?.hasRain && bmkg.precipRateMmH >= 0.8) {
     rainyRates.push(bmkg.precipRateMmH);
   }
-  if (metNo?.hasRain && metNo.precipMm1h >= 0.4) {
+  if (metNo?.hasRain && metNo.precipMm1h >= 1.0) {
     rainyRates.push(metNo.precipMm1h);
   }
   const maxValidPrecipHr = rainyRates.length > 0 ? Math.max(...rainyRates) : 0;
+  const medianRainRate = medianNums(rainyRates) ?? 0;
 
   const tempCBase = medianNums(samples.map((s) => toNum(s.temperature_2m)));
   const humPctBase = medianNums(samples.map((s) => toNum(s.relative_humidity_2m)));
@@ -1151,43 +1259,48 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
   const swRad = medianNums(samples.map((s) => toNum(s.shortwave_radiation)));
   const dirRad = medianNums(samples.map((s) => toNum(s.direct_radiation)));
 
-  // Consensus rain voting (all thresholds in hourly mm/h):
-  // 1. Majority of all 6 weather sources agree on physically valid rain, INCLUDING >= 2 primary/local anchors
-  // 2. Rooftop PLTS rain-dark sky (<= 25% clear-sky) + high-res best_match (>= 0.8 mm/h) + >= 1 corroborating primary source
-  // 3. Rooftop PLTS storm-core blackout (<= 8% clear-sky, both inverters ON) + >= 2 valid rain sources with >= 1 primary anchor
-  // 4. Airport METAR physical rain (ONLY when factory roof does NOT prove bright sky >= 34%!) + >= 1 valid rain source
-  // 5. Strong convective cell (>= 4.5 mm/h) backed by >= 1 primary anchor + thick rain clouds + moist air
+  // HARD VETOES: prevent afternoon mountain-grid false rain when rooftop PLTS, radiation, humidity, or clouds are dry!
+  const rainCloud = Math.max(cloudLow ?? 0, cloudMid ?? 0);
+  const pvProvesBrightSky =
+    isDay &&
+    pvBothOnline &&
+    pvClearSkyRatio !== null &&
+    ((pvClearSkyRatio >= 0.22 && medianRainRate < 5.0) ||
+      (pvClearSkyRatio >= 0.16 && validNwpRainVotes < 3 && medianRainRate < 3.5));
+
+  const dryAtmosphereVeto =
+    (!pvConfirmsStormCore && humPctBase !== null && humPctBase < 75) ||
+    (isDay && !pvConfirmsStormCore && swRad !== null && swRad >= 320 && validNwpRainVotes < 3) ||
+    (rainCloud < 40 && validNwpRainVotes < 3);
+
+  // STRICT multi-source rain confirmation (all thresholds in hourly mm/h):
+  // 1. Strong consensus: >=2 independent Open-Meteo models + >=60% of all sources + >=2 primary anchors
+  // 2. Rooftop storm-core blackout (<=10% clear-sky, both inverters ON) + >=2 valid NWP models (or 1 NWP >=2.0 mm/h + BMKG/MET.NO)
+  // 3. Extreme multi-model storm (>=6.0 mm/h) backed by >=2 NWP models + thick rain clouds (>=75%) + very humid air (>=82%)
   const requiredPrimaryVotes = Math.min(2, Math.max(1, primaryAnchorCount));
   const majorityAgreesRain =
-    totalRainVotes >= Math.ceil(totalSources / 2) &&
-    validNwpRainVotes >= 1 &&
+    validNwpRainVotes >= 2 &&
+    totalRainVotes >= Math.ceil(totalSources * 0.6) &&
     primaryRainVotes >= requiredPrimaryVotes;
 
+  // Heavy afternoon overcast can dim rooftop PV just as much as rain, so a dark roof ALONE never confirms rain:
+  // it always needs >= 2 independent physically-valid NWP models agreeing on rainfall.
   const stormCoreCorroboratedRain =
     pvConfirmsStormCore &&
-    totalRainVotes >= 2 &&
+    validNwpRainVotes >= 2 &&
     primaryRainVotes >= 1;
 
-  const metarCorroboratedRain =
-    !pvProvesBrightSky &&
-    Boolean(metar?.hasRain) &&
-    totalRainVotes >= 1 &&
-    maxValidPrecipHr >= 0.4;
-
-  const rainCloud = Math.max(cloudLow ?? 0, cloudMid ?? 0);
   const extremeSingleStorm =
-    maxValidPrecipHr >= 4.5 &&
+    maxValidPrecipHr >= 6.0 &&
+    validNwpRainVotes >= 2 &&
     primaryRainVotes >= 1 &&
-    rainCloud >= 70 &&
-    ((humPctBase ?? 0) >= 78 || Boolean(bmkg?.hasRain) || pvConfirmsStormCore);
+    rainCloud >= 75 &&
+    (humPctBase ?? 0) >= 82;
 
   const rainConfirmedByEnsemble =
     !pvProvesBrightSky &&
-    (majorityAgreesRain ||
-      rooftopMiddayRainConfirmed ||
-      stormCoreCorroboratedRain ||
-      metarCorroboratedRain ||
-      extremeSingleStorm);
+    !dryAtmosphereVeto &&
+    (majorityAgreesRain || stormCoreCorroboratedRain || extremeSingleStorm);
 
   let consensusPrecipHr = 0;
   let consensusCode: number;
@@ -1196,12 +1309,12 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     consensusPrecipHr = medianNums(rainyRates) ?? maxValidPrecipHr;
     const rainCodes = validNwpRain.map((e) => e.code).filter((c) => c >= 51);
     if (bmkg?.hasRain && bmkg.weatherCode >= 51) rainCodes.push(bmkg.weatherCode);
-    if (metNo?.hasRain) rainCodes.push(metNo.hasThunderstorm ? 95 : metNo.precipMm1h >= 3.0 ? 63 : metNo.precipMm1h >= 1.0 ? 61 : 53);
+    if (metNo?.hasRain) rainCodes.push(metNo.hasThunderstorm ? 95 : metNo.precipMm1h >= 3.5 ? 63 : metNo.precipMm1h >= 1.5 ? 61 : 53);
     rainCodes.sort((a, b) => a - b);
     const midIdx = Math.max(0, Math.floor((rainCodes.length - 1) / 2));
-    consensusCode = rainCodes.length > 0 ? rainCodes[midIdx] : consensusPrecipHr >= 1.0 ? 61 : 53;
+    consensusCode = rainCodes.length > 0 ? rainCodes[midIdx] : consensusPrecipHr >= 1.5 ? 61 : 53;
     if (consensusCode >= 95 && thunderVotes < 2 && !metar?.hasThunderstorm) {
-      consensusCode = consensusPrecipHr >= 3.0 ? 63 : 61;
+      consensusCode = consensusPrecipHr >= 3.5 ? 63 : 61;
     }
   } else {
     consensusPrecipHr = 0;
@@ -1239,7 +1352,7 @@ async function fetchCurrentWeatherFromOpenMeteo(): Promise<PltsLiveWeatherSnapsh
     isDay,
     pvClearSkyRatio,
     pvBothOnline,
-    pvConfirmsDarkRainSky: pvConfirmsStormCore || rooftopMiddayRainConfirmed,
+    pvConfirmsDarkRainSky: pvConfirmsStormCore,
     bmkgConfirmedRain: Boolean(bmkg?.hasRain),
     metarConfirmedRain: Boolean(metar?.hasRain),
     metarHasThunderstorm: Boolean(metar?.hasThunderstorm),
@@ -1304,9 +1417,9 @@ async function fetchCurrentWeatherFromBmkg(): Promise<PltsLiveWeatherSnapshot | 
   const bmkgWxCode = Number(best.weather ?? 0);
   const bmkgDesc = String(best.weather_desc || "");
   const bmkgSaysRain =
-    bmkgWxCode >= 51 || /hujan|gerimis|petir/i.test(bmkgDesc);
+    (bmkgWxCode >= 60 || /hujan|petir/i.test(bmkgDesc)) && rawPrecip3h >= 1.5;
   const bmkgHourlyRate = bmkgSaysRain
-    ? Number(Math.max(rawPrecip3h / 3, rawPrecip3h >= 1.5 ? 1.0 : rawPrecip3h >= 0.4 ? 0.6 : 0).toFixed(2))
+    ? Number(Math.max(rawPrecip3h / 3, 0.8).toFixed(2))
     : 0;
   const classified = classifyWeatherCondition({
     weatherCode: bmkgWxCode,
@@ -1316,7 +1429,7 @@ async function fetchCurrentWeatherFromBmkg(): Promise<PltsLiveWeatherSnapshot | 
     isDay,
     pvClearSkyRatio,
     pvBothOnline: Boolean(pvInfo?.bothOnline),
-    bmkgConfirmedRain: bmkgSaysRain && bmkgHourlyRate >= 0.4,
+    bmkgConfirmedRain: bmkgSaysRain && bmkgHourlyRate >= 0.8,
     metarConfirmedRain: Boolean(metar?.hasRain),
     metarHasThunderstorm: Boolean(metar?.hasThunderstorm),
     metarDrySky: Boolean(metar?.drySky),
@@ -1795,7 +1908,7 @@ export async function backfillRecentPltsWeather(): Promise<void> {
           avgTempC: avgNums(seg.temps),
           avgCloudPct: avgNums(seg.clouds),
           avgRadiationWm2: avgNums(seg.rads),
-          precipMm: peakP >= 0.4 ? round1(peakP) : 0,
+          precipMm: peakP >= 0.8 ? round1(peakP) : 0,
           minutesCount: seg.minutesCount,
         };
       });
@@ -2322,7 +2435,6 @@ function sanitizeWeatherMinuteRowWithPv(
   pvMinuteMap: Map<string, { totalKw: number; bothOnline: boolean }>,
   peakKw: number
 ): WeatherMinuteRow {
-  if (!row.is_day) return row;
   const isRainKey =
     row.weather_key === "drizzle" ||
     row.weather_key === "rain_light" ||
@@ -2332,23 +2444,45 @@ function sanitizeWeatherMinuteRowWithPv(
   if (!isRainKey) return row;
 
   const precip = Math.max(0, row.precipitation_mm ?? 0);
-  if (precip >= 4.5) return row;
+  let pvRatio: number | null = null;
+  let pvBothOnline = false;
 
-  const pv = pvMinuteMap.get(row.t_stamp_str);
-  if (!pv || !pv.bothOnline || pv.totalKw <= 5) return row;
+  if (row.is_day) {
+    const pv = pvMinuteMap.get(row.t_stamp_str);
+    if (pv && pv.bothOnline && pv.totalKw > 5) {
+      const timePart = row.t_stamp_str.split(" ")[1] || "00:00:00";
+      const hr = parseInt(timePart.split(":")[0] || "0", 10);
+      const mi = parseInt(timePart.split(":")[1] || "0", 10);
+      const hDec = hr + mi / 60;
+      if (hDec >= 7.0 && hDec <= 16.5) {
+        const solarElev = Math.sin(((hDec - 5.5) / 12) * Math.PI);
+        if (solarElev > 0.25 && peakKw * solarElev > 100) {
+          pvRatio = pv.totalKw / (peakKw * solarElev);
+          pvBothOnline = true;
+        }
+      }
+    }
+  }
 
-  const timePart = row.t_stamp_str.split(" ")[1] || "00:00:00";
-  const hr = parseInt(timePart.split(":")[0] || "0", 10);
-  const mi = parseInt(timePart.split(":")[1] || "0", 10);
-  const hDec = hr + mi / 60;
-  if (hDec < 7.0 || hDec > 16.5) return row;
+  const isStormCore = pvBothOnline && pvRatio !== null && pvRatio <= 0.08;
+  const subThresholdVeto = precip < 1.0;
+  const brightPvVeto =
+    row.is_day &&
+    pvBothOnline &&
+    pvRatio !== null &&
+    ((pvRatio >= 0.22 && precip < 5.0) || (pvRatio >= 0.16 && precip < 3.5));
+  const brightRadVeto =
+    row.is_day &&
+    !isStormCore &&
+    row.solar_radiation_wm2 !== null &&
+    ((row.solar_radiation_wm2 >= 280 && precip < 3.5) || (row.solar_radiation_wm2 >= 320 && precip < 4.5));
+  const dryAirVeto =
+    !isStormCore &&
+    row.humidity_pct !== null &&
+    row.humidity_pct < 75 &&
+    precip < 3.5;
 
-  const solarElev = Math.sin(((hDec - 5.5) / 12) * Math.PI);
-  if (solarElev <= 0.25 || peakKw * solarElev <= 100) return row;
-
-  const pvRatio = pv.totalKw / (peakKw * solarElev);
-  const brightVeto = (pvRatio >= 0.28 && precip < 3.5) || (pvRatio >= 0.30 && precip < 4.5);
-  if (!brightVeto) return row;
+  if (!subThresholdVeto && !brightPvVeto && !brightRadVeto && !dryAirVeto) return row;
 
   const classified = classifyWeatherCondition({
     weatherCode: 3,
@@ -2356,9 +2490,9 @@ function sanitizeWeatherMinuteRowWithPv(
     humidityPct: row.humidity_pct,
     cloudCoverPct: row.cloud_cover_pct ?? row.effective_cloud_pct ?? 75,
     shortwaveRadiationWm2: row.solar_radiation_wm2,
-    isDay: true,
+    isDay: row.is_day,
     pvClearSkyRatio: pvRatio,
-    pvBothOnline: true,
+    pvBothOnline,
   });
 
   return {
@@ -2454,11 +2588,14 @@ function sanitizeArchiveHourlyPoint(
   const isPhantomRain =
     point.source === "open-meteo-archive"
       ? mm < 1.0 ||
-        (hu !== null && hu < 72) ||
+        (hu !== null && hu < 75) ||
         (cc !== null && cc < 65) ||
-        (point.isDay && rad !== null && rad >= 600 && mm < 3.5) ||
-        (pvRatio !== null && pvRatio >= 0.45)
-      : point.isDay && mm < 4.5 && pvRatio !== null && pvRatio >= 0.45;
+        (point.isDay && rad !== null && rad >= 380 && mm < 3.5) ||
+        (pvRatio !== null && pvRatio >= 0.28)
+      : mm < 1.0 ||
+        (point.isDay && mm < 4.5 && pvRatio !== null && pvRatio >= 0.22) ||
+        (point.isDay && rad !== null && rad >= 320 && mm < 4.0 && (pvRatio === null || pvRatio > 0.10)) ||
+        (hu !== null && hu < 75 && mm < 3.5 && (pvRatio === null || pvRatio > 0.10));
 
   if (!isPhantomRain) return point;
 
@@ -2678,9 +2815,9 @@ export async function getPltsWeatherForAnalytics(params: {
     }
   }
 
-  const hasRainyMinuteRow = (minuteRowsRes.rows as WeatherMinuteRow[]).some(
-    (r) => r.is_day && isRainyKey(r.weather_key)
-  );
+  const hasRainyMinuteRow =
+    (minuteRowsRes.rows as WeatherMinuteRow[]).some((r) => isRainyKey(r.weather_key)) ||
+    Boolean(current && isRainyKey(current.weatherKey));
   const [peakKw, archivePvMap, minutePvMap] = await Promise.all([
     pvCheckDates.length > 0 || hasRainyMinuteRow ? ensureCachedPvPeakKw() : Promise.resolve(cachedPvPeakKw),
     pvCheckDates.length > 0
@@ -2693,6 +2830,42 @@ export async function getPltsWeatherForAnalytics(params: {
       ? loadPltsMinutePvMap(targetDate)
       : Promise.resolve(new Map<string, { totalKw: number; bothOnline: boolean }>()),
   ]);
+
+  // Also apply read-only display sanitization to `current` snapshot so live badges on PLTS & Warehouse 7
+  // immediately reflect tightened rain rules even before the next 60s minute poll runs.
+  let sanitizedCurrent = current;
+  if (current && isRainyKey(current.weatherKey)) {
+    const curDate = (current.t_stamp || "").slice(0, 10);
+    const curPvMap = curDate === targetDate ? minutePvMap : await loadPltsMinutePvMap(curDate || wibNow.dateStr);
+    const cleaned = sanitizeWeatherMinuteRowWithPv(
+      {
+        t_stamp_str: current.t_stamp,
+        weather_code: current.weatherCode,
+        weather_key: current.weatherKey,
+        weather_label: current.label,
+        temperature_c: current.temperatureC,
+        humidity_pct: current.humidityPct,
+        cloud_cover_pct: current.cloudPct,
+        effective_cloud_pct: current.effectiveCloudPct,
+        precipitation_mm: current.precipitationMm,
+        solar_radiation_wm2: current.radiationWm2,
+        is_day: current.isDay,
+        source: current.source,
+      },
+      curPvMap,
+      peakKw
+    );
+    if (cleaned.weather_key !== current.weatherKey) {
+      sanitizedCurrent = {
+        ...current,
+        weatherCode: cleaned.weather_code,
+        weatherKey: cleaned.weather_key,
+        label: cleaned.weather_label,
+        effectiveCloudPct: cleaned.effective_cloud_pct,
+        precipitationMm: 0,
+      };
+    }
+  }
 
   for (const r of hourlyTargetRes.rows) {
     const h = Number(r.hour_num);
@@ -2830,7 +3003,7 @@ export async function getPltsWeatherForAnalytics(params: {
 
   return {
     location: FACTORY_WEATHER_LOCATION,
-    current,
+    current: sanitizedCurrent,
     targetDate,
     hourly,
     daily,

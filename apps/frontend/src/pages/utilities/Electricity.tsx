@@ -26,6 +26,7 @@ import {
   createPltsWeatherIconsPlugin,
   destroyPltsExternalTooltip,
   getPltsWeatherMeta,
+  isPltsRainWeatherKey,
   type PltsBarWeatherSlot,
   type PltsWeatherPayload
 } from "../../components/electricity/pltsWeatherChart";
@@ -3163,6 +3164,7 @@ export default function Electricity() {
   const [solarSelectedMonth, setSolarSelectedMonth] = useState(() => new Date().getMonth());
   const [solarShowPoi1, setSolarShowPoi1] = useState(true);
   const [solarShowPoi2, setSolarShowPoi2] = useState(true);
+  const [plnIncludePv, setPlnIncludePv] = useState(false);
 
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
@@ -5058,14 +5060,88 @@ export default function Electricity() {
     return [{ label: "Beban WBP (17-22)", value: 0, color: "#ef4444" }, { label: "Beban LWBP", value: 0, color: "#3b82f6" }];
   }, [hasChartData, chartData, range, selectedYear, selectedMonth, customDailyRecords, chartStartDate, chartEndDate]);
 
-  /* ═══ PLN STACKED BAR ═══ */
-  const stackedBarData = useMemo(() => ({
-    labels: barLabels,
-    datasets: [
-      { label: `LWBP ${barUnit}`, data: barLwbpValues.map((v: number) => (v > 0 ? v : null)), backgroundColor: "rgba(59,130,246,.85)", borderColor: "rgba(37,99,235,1)", borderWidth: 1, borderRadius: { topLeft: 0, topRight: 0, bottomLeft: 4, bottomRight: 4 }, barPercentage: 0.65, minBarLength: 5, stack: "beban" },
-      { label: `WBP ${barUnit}`, data: barWbpValues.map((v: number) => (v > 0 ? v : null)), backgroundColor: "rgba(239,68,68,.85)", borderColor: "rgba(220,38,38,1)", borderWidth: 1, borderRadius: { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 }, barPercentage: 0.65, minBarLength: 5, stack: "beban" }
-    ]
-  }), [barLabels, barUnit, barLwbpValues, barWbpValues]);
+  /* ═══ PLN STACKED BAR (+ OPTIONAL PV OVERLAY) ═══ */
+  const barPvValues = useMemo<number[]>(() => {
+    if (!solarData?.charts) return Array(barLabels.length).fill(0);
+    if (range === "hour" || (range === "custom" && chartStartDate === chartEndDate)) {
+      const p1: number[] = solarData.charts.hourlyPoi1 || Array(24).fill(0);
+      const p2: number[] = solarData.charts.hourlyPoi2 || Array(24).fill(0);
+      return Array.from({ length: 24 }, (_, i) => Number(((Number(p1[i]) || 0) + (Number(p2[i]) || 0)).toFixed(2)));
+    }
+    if (range === "day") {
+      const lookup = new Map<string, number>();
+      (solarData.charts.daily || []).forEach((d: any) => {
+        if (d?.day) lookup.set(d.day, (Number(d.poi1) || 0) + (Number(d.poi2) || 0));
+      });
+      return monthlyDailyRecords.map((d: any) => Number((lookup.get(d.day) || 0).toFixed(2)));
+    }
+    if (range === "custom") {
+      const lookup = new Map<string, number>();
+      (solarData.charts.daily || []).forEach((d: any) => {
+        if (d?.day) lookup.set(d.day, (Number(d.poi1) || 0) + (Number(d.poi2) || 0));
+      });
+      return customDailyRecords.map((d: any) => Number((lookup.get(d.day) || 0).toFixed(2)));
+    }
+    // "month" | "ytd" — PLN monthly bars use MWh while Solar monthly data uses kWh
+    const lookup = new Map<string, number>();
+    (solarData.charts.monthly || []).forEach((m: any) => {
+      if (m?.month) {
+        const totKwh = typeof m.total === "number" && m.total > 0 ? m.total : (Number(m.poi1) || 0) + (Number(m.poi2) || 0);
+        lookup.set(m.month, totKwh);
+      }
+    });
+    const plnMonthly = chartData?.charts?.monthly || [];
+    return plnMonthly.map((m: any) => Number(((lookup.get(m.month) || 0) / 1000).toFixed(3)));
+  }, [solarData, barLabels.length, range, chartStartDate, chartEndDate, monthlyDailyRecords, customDailyRecords, chartData]);
+
+  const plnTrendPvTotalKwh = useMemo(() => {
+    const mult = barUnit === "MWh" ? 1000 : 1;
+    return barPvValues.reduce((acc, v) => acc + (Number(v) || 0) * mult, 0);
+  }, [barPvValues, barUnit]);
+
+  const stackedBarData = useMemo(() => {
+    const datasets: any[] = [
+      {
+        label: `LWBP ${barUnit}`,
+        data: barLwbpValues.map((v: number) => (v > 0 ? v : null)),
+        backgroundColor: "rgba(59,130,246,.85)",
+        borderColor: "rgba(37,99,235,1)",
+        borderWidth: 1,
+        borderRadius: { topLeft: 0, topRight: 0, bottomLeft: 4, bottomRight: 4 },
+        barPercentage: 0.65,
+        minBarLength: 5,
+        stack: "beban"
+      },
+      {
+        label: `WBP ${barUnit}`,
+        data: barWbpValues.map((v: number) => (v > 0 ? v : null)),
+        backgroundColor: "rgba(239,68,68,.85)",
+        borderColor: "rgba(220,38,38,1)",
+        borderWidth: 1,
+        borderRadius: plnIncludePv ? 0 : { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 },
+        barPercentage: 0.65,
+        minBarLength: 5,
+        stack: "beban"
+      }
+    ];
+    if (plnIncludePv) {
+      datasets.push({
+        label: `PV (PLTS) ${barUnit}`,
+        data: barPvValues.map((v: number) => (v > 0 ? v : null)),
+        backgroundColor: "rgba(245,158,11,.88)",
+        borderColor: "rgba(217,119,6,1)",
+        borderWidth: 1,
+        borderRadius: { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 },
+        barPercentage: 0.65,
+        minBarLength: 4,
+        stack: "beban"
+      });
+    }
+    return {
+      labels: barLabels,
+      datasets
+    };
+  }, [barLabels, barUnit, barLwbpValues, barWbpValues, barPvValues, plnIncludePv]);
 
   const solarIsDarkRef = useRef<boolean>(isDark);
   solarIsDarkRef.current = isDark;
@@ -5143,17 +5219,33 @@ export default function Electricity() {
             const dataIndex = tooltipItems[0].dataIndex;
             const wbp = barWbpValues[dataIndex] || 0;
             const lwbp = barLwbpValues[dataIndex] || 0;
-            const total = wbp + lwbp;
+            const pv = plnIncludePv ? (barPvValues[dataIndex] || 0) : 0;
+            const plnTotal = wbp + lwbp;
+            const total = plnTotal + pv;
             if (total === 0) return "";
             const multiplier = barUnit === "MWh" ? 1000 : 1;
-            const cost = (wbp * multiplier * wbpRate) + (lwbp * multiplier * lwbpRate);
+            const plnCost = (wbp * multiplier * wbpRate) + (lwbp * multiplier * lwbpRate);
+            const currentPvRate = typeof pvRate === "number" ? pvRate : (Number(solarData?.summary?.pvRate) || 549);
+            const pvCost = pv * multiplier * currentPvRate;
+            const totalCost = plnCost + pvCost;
             const isHourlyView = range === "hour" || (range === "custom" && chartStartDate === chartEndDate);
             const isWbpZone = isHourlyView && (dataIndex >= 17 && dataIndex <= 21);
             const activeRate = isWbpZone ? wbpRate : lwbpRate;
-            const lines = [
-              `Total: ${total.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${barUnit}`,
-              `Estimasi Biaya: Rp ${cost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-            ];
+            const lines = plnIncludePv
+              ? [
+                  `Total (PLN + PV): ${total.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${barUnit}`,
+                  `Estimasi Biaya PLN: Rp ${plnCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                  ...(pv > 0
+                    ? [
+                        `Estimasi Biaya PV: Rp ${pvCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                        `Total Estimasi Biaya: Rp ${totalCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      ]
+                    : [])
+                ]
+              : [
+                  `Total: ${total.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${barUnit}`,
+                  `Estimasi Biaya: Rp ${plnCost.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                ];
             if (isHourlyView) {
               lines.push(`Zona Tarif: ${isWbpZone ? "WBP" : "LWBP"} (Rp ${activeRate.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: 6 })}/kWh)`);
             }
@@ -5166,7 +5258,7 @@ export default function Electricity() {
       x: { stacked: true, grid: { display: false }, ticks: { color: isDark ? "rgba(148,163,184,.8)" : "rgba(71,85,105,.8)", font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 12 } },
       y: { stacked: true, beginAtZero: true, grace: "15%", grid: { color: isDark ? "rgba(51,65,85,.4)" : "rgba(203,213,225,.6)" }, ticks: { color: isDark ? "rgba(148,163,184,.8)" : "rgba(71,85,105,.8)", callback: (v: number) => `${v}` } }
     }
-  }), [isDark, barWbpValues, barLwbpValues, barUnit, wbpRate, lwbpRate, range, chartStartDate, chartEndDate, liveClock, chartData]);
+  }), [isDark, barWbpValues, barLwbpValues, barPvValues, plnIncludePv, barUnit, wbpRate, lwbpRate, pvRate, solarData, range, chartStartDate, chartEndDate, liveClock, chartData]);
 
   /* ═══ SOLAR STACKED BAR ═══ */
   const solarBarLabels = useMemo(() => {
@@ -6823,9 +6915,22 @@ export default function Electricity() {
                 <h3 className="text-sm font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">Trend Panel Distribusi</h3>
                 {isPlnSummaryInitialLoading ? (
                   <div className="h-5 w-32 bg-sky-500/15 dark:bg-sky-400/15 rounded-lg animate-pulse" />
-                ) : cardSummary.totalKwh > 0 && (
-                  <span className="text-xs font-extrabold font-mono text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2.5 py-0.5 rounded-lg">
-                    Total: {formatNumber(cardSummary.totalKwh)} kWh
+                ) : (cardSummary.totalKwh > 0 || (plnIncludePv && plnTrendPvTotalKwh > 0)) && (
+                  <span
+                    title={
+                      plnIncludePv
+                        ? `PLN: ${formatNumber(cardSummary.totalKwh)} kWh • PV: ${formatNumber(plnTrendPvTotalKwh)} kWh`
+                        : `Total Beban Incoming PLN`
+                    }
+                    className={`text-xs font-extrabold font-mono px-2.5 py-0.5 rounded-lg border ${
+                      plnIncludePv
+                        ? "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25"
+                        : "text-[#1f6fb5] dark:text-sky-400 bg-sky-500/10 border-sky-500/20"
+                    }`}
+                  >
+                    {plnIncludePv
+                      ? `Total (PLN + PV): ${formatNumber(cardSummary.totalKwh + plnTrendPvTotalKwh)} kWh`
+                      : `Total: ${formatNumber(cardSummary.totalKwh)} kWh`}
                   </span>
                 )}
                 {(isFilterPending || isPlnSummaryInitialLoading) && (
@@ -6835,7 +6940,30 @@ export default function Electricity() {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-400 dark:text-slate-500">Beban Incoming PLN — data historis (WBP & LWBP).</p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <p className="text-xs text-slate-400 dark:text-slate-500">
+                  {plnIncludePv
+                    ? "Total Beban Gabungan PLN (WBP & LWBP) + PV (PLTS)."
+                    : "Beban Incoming PLN — data historis (WBP & LWBP)."}
+                </p>
+                <label
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer select-none transition ${
+                    plnIncludePv
+                      ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 shadow-2xs"
+                      : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-400/60"
+                  }`}
+                  title="Centang untuk menampilkan produksi Solar Panel (PV) dan melihat total beban gabungan PLN + PV"
+                >
+                  <input
+                    type="checkbox"
+                    checked={plnIncludePv}
+                    onChange={(e) => setPlnIncludePv(e.target.checked)}
+                    className="rounded border-slate-300 text-amber-500 focus:ring-amber-500 h-3.5 w-3.5 cursor-pointer accent-amber-500"
+                  />
+                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span>+ PV (PLTS)</span>
+                </label>
+              </div>
             </div>
             <div className="flex flex-wrap items-center justify-start sm:justify-end gap-2">
               {(range === "ytd" || range === "day" || range === "month") && (
@@ -7202,9 +7330,10 @@ export default function Electricity() {
                           <span className="font-mono">{solarHeaderWeatherBadge.temperatureC.toLocaleString("id-ID", { maximumFractionDigits: 1 })}°C</span>
                         )}
                         {"precipitationMm" in solarHeaderWeatherBadge &&
+                          isPltsRainWeatherKey(solarHeaderWeatherBadge.weatherKey) &&
                           solarHeaderWeatherBadge.precipitationMm !== null &&
                           solarHeaderWeatherBadge.precipitationMm !== undefined &&
-                          solarHeaderWeatherBadge.precipitationMm >= 0.4 && (
+                          solarHeaderWeatherBadge.precipitationMm >= 0.8 && (
                             <span className="font-mono opacity-90">
                               • {solarHeaderWeatherBadge.precipitationMm.toLocaleString("id-ID", { maximumFractionDigits: 1 })}{" "}
                               {solarHeaderWeatherBadge.prefix === "Saat Ini" ? "mm/jam" : "mm"}

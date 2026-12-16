@@ -1,5 +1,7 @@
 export type SourceTable = "electric_pm_telemetry" | "electric_pm_telemetry_minute";
 
+export type CumulativeMetricKey = "active_energy" | "kvah" | "kvarh";
+
 export type AnomalyType =
   | "ENERGY_DECREASE"
   | "ROLLOVER_16BIT"
@@ -38,9 +40,13 @@ export interface RawPmReading {
   current_b: number | null;
   current_c: number | null;
   active_power_total: number | null;
+  reactive_power_total?: number | null;
+  apparent_power_total?: number | null;
   power_factor: number | null;
   frequency: number | null;
   active_energy: number | null;
+  kvah?: number | null;
+  kvarh?: number | null;
   source_table: SourceTable;
 }
 
@@ -53,6 +59,7 @@ export interface AnomalyEvent {
   factory: string;
   area: string;
   groupId: string;
+  metric?: CumulativeMetricKey;
   type: AnomalyType;
   severity: AnomalySeverity;
   date: string;
@@ -113,6 +120,14 @@ export interface AnnotatedReading extends RawPmReading {
   anomaly_type: AnomalyType | null;
   anomaly_severity: AnomalySeverity | null;
   anomaly_message: string | null;
+  delta_kvah?: number | null;
+  kvah_anomaly_type?: AnomalyType | null;
+  kvah_anomaly_severity?: AnomalySeverity | null;
+  kvah_anomaly_message?: string | null;
+  delta_kvarh?: number | null;
+  kvarh_anomaly_type?: AnomalyType | null;
+  kvarh_anomaly_severity?: AnomalySeverity | null;
+  kvarh_anomaly_message?: string | null;
 }
 
 export interface PmChecklistItem {

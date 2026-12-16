@@ -235,8 +235,145 @@ export interface RawWaterMonthlyBucket {
   hasData: boolean;
 }
 
+export interface WaterPm293LivePayload {
+  pmId: string;
+  groupId: string;
+  online: boolean;
+  ts: number;
+  wibTimestamp: string;
+  pumpRunning: boolean;
+  powerUnitScale: number;
+  voltAb: number | null;
+  voltBc: number | null;
+  voltCa: number | null;
+  voltLl: number | null;
+  voltAn: number | null;
+  voltBn: number | null;
+  voltCn: number | null;
+  voltLn: number | null;
+  currentA: number | null;
+  currentB: number | null;
+  currentC: number | null;
+  currentAvg: number | null;
+  activePowerKw: number | null;
+  reactivePowerKvar: number | null;
+  apparentPowerKva: number | null;
+  powerFactor: number | null;
+  frequency: number | null;
+  thdVoltA: number | null;
+  thdVoltB: number | null;
+  thdVoltC: number | null;
+  thdCurrentA: number | null;
+  thdCurrentB: number | null;
+  thdCurrentC: number | null;
+  voltageUnbalance: number | null;
+  currentUnbalance: number | null;
+  activeEnergyKwh: number | null;
+  kvah: number | null;
+  kvarh: number | null;
+}
+
+export interface WaterPm293PeriodEnergy {
+  kwh: number;
+  wbpKwh: number;
+  lwbpKwh: number;
+  costRp: number;
+  hasData: boolean;
+}
+
+export interface WaterPm293Summary {
+  live: WaterPm293LivePayload;
+  tariffs: {
+    wbpRate: number;
+    lwbpRate: number;
+  };
+  periods: {
+    today: WaterPm293PeriodEnergy;
+    yesterday: WaterPm293PeriodEnergy;
+    thisMonth: WaterPm293PeriodEnergy;
+    lastMonth: WaterPm293PeriodEnergy;
+    thisYear: WaterPm293PeriodEnergy;
+  };
+}
+
+export interface RawWaterEnpiDailyPoint {
+  date: string;
+  label: string;
+  waterM3: number | null;
+  energyKwh: number | null;
+  sec: number | null;
+  hasData: boolean;
+}
+
+export interface RawWaterEnpiMonthlyPoint {
+  month: string;
+  monthIndex: number;
+  waterM3: number | null;
+  energyKwh: number | null;
+  sec: number | null;
+  hasData: boolean;
+}
+
+export interface WaterPm293MinutePoint {
+  date: string;
+  ts: number;
+  label: string;
+  volt_ab: number | null;
+  volt_bc: number | null;
+  volt_ca: number | null;
+  volt_rn: number | null;
+  volt_sn: number | null;
+  volt_tn: number | null;
+  active_power_total: number | null;
+}
+
+export interface WaterPm293HourlyBarPoint {
+  hour: number;
+  label: string;
+  fullLabel: string;
+  hourlyKwh: number | null;
+  cumulativeKwh: number | null;
+  avgKw: number | null;
+  costRp: number | null;
+  isWbp: boolean;
+  isCurrentHour: boolean;
+  voltAb: number | null;
+  voltBc: number | null;
+  voltCa: number | null;
+  voltAn: number | null;
+  voltBn: number | null;
+  voltCn: number | null;
+}
+
+export interface WaterEnergyOverviewPayload {
+  live: WaterPm293LivePayload;
+  tariffs: {
+    wbpRate: number;
+    lwbpRate: number;
+  };
+  summary: {
+    todayKwh: number | null;
+    todayCostRp: number | null;
+    monthKwh: number | null;
+    monthCostRp: number | null;
+    yesterdayKwh: number | null;
+    yearKwh: number | null;
+  };
+  minute24h: WaterPm293MinutePoint[];
+  hourly24h: WaterPm293HourlyBarPoint[];
+  currentWibDate: string;
+  currentWibHour: number;
+}
+
 export interface RawWaterOverviewPayload {
   live: RawWaterLivePayload;
+  pm293?: WaterPm293Summary;
+  enpi?: {
+    todaySec: number | null;
+    thisMonthSec: number | null;
+    daily30d: RawWaterEnpiDailyPoint[];
+    monthly12m: RawWaterEnpiMonthlyPoint[];
+  };
   periods: {
     today: RawWaterPeriodTotals;
     yesterday: RawWaterPeriodTotals;
@@ -279,5 +416,19 @@ export async function fetchRawWaterOverview(params?: {
   if (params?.year) q.set("year", params.year);
   const qs = q.toString() ? `?${q.toString()}` : "";
   const res = await getJson<{ success: boolean; data: RawWaterOverviewPayload }>(`/water/raw/overview${qs}`);
+  return res.data;
+}
+
+export async function fetchWaterEnergyOverview(): Promise<WaterEnergyOverviewPayload> {
+  const res = await getJson<{ success: boolean; data: WaterEnergyOverviewPayload }>(
+    `/water/energy/overview?_t=${Date.now()}`
+  );
+  return res.data;
+}
+
+export async function fetchWaterPm293Live(): Promise<WaterPm293LivePayload> {
+  const res = await getJson<{ success: boolean; data: WaterPm293LivePayload }>(
+    `/water/energy/live?_t=${Date.now()}`
+  );
   return res.data;
 }

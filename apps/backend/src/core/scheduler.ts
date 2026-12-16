@@ -17,6 +17,7 @@ import {
   refreshDynamicPmCatalog,
   resolvePmMeta
 } from "../modules/pm-health/pm-health.catalog";
+import { updateAndBroadcastWaterPm293Live } from "../services/water-pm293.service";
 import {
   GAS_PB_BAR,
   GAS_TB_C,
@@ -334,7 +335,7 @@ const EW_GROUP_PMS: Record<string, string[]> = {
     "PM201", "PM202", "PM203", "PM205", "PM206", "PM207", "PM208", "PM209",
     "PM210", "PM211", "PM212", "PM213", "PM214", "PM215",
     "PM226", "PM229", "PM271", "PM272", "PM273", "PM274", "PM288",
-    "PM291", "PM292"
+    "PM291", "PM292", "PM293"
   ],
   // Factory 2 & Incoming (ew23): PM318 - PM337 + Cubicles 410, 411, 412
   ew23: [
@@ -1043,7 +1044,7 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
     PM207: 207, PM208: 208, PM209: 209, PM210: 210, PM211: 211,
     PM212: 212, PM213: 213, PM214: 214, PM215: 215, PM226: 226,
     PM229: 229, PM271: 271, PM272: 272, PM273: 273, PM274: 274,
-    PM288: 288, PM291: 291, PM292: 292,
+    PM288: 288, PM291: 291, PM292: 292, PM293: 293,
     // EW23 (Factory 2 Sub)
     PM318: 318, PM319: 319, PM320: 320, PM321: 321, PM322: 322,
     PM323: 323, PM324: 324, PM325: 325, PM327: 327, PM337: 337,
@@ -1579,6 +1580,10 @@ const broadcastEwLiveTelemetry = (groupId: string, records: ElectricPmRecord[]) 
     data: records,
     ts: Date.now()
   };
+
+  if (groupId.toLowerCase() === "ew22") {
+    updateAndBroadcastWaterPm293Live(records, syncedTs);
+  }
 
   const io = getSocketServer();
   if (!io) return;

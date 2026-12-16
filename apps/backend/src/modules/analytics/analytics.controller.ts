@@ -715,7 +715,7 @@ export const getPowerMetersLatestHandler = async (
       PM207: 207, PM208: 208, PM209: 209, PM210: 210, PM211: 211,
       PM212: 212, PM213: 213, PM214: 214, PM215: 215, PM226: 226,
       PM229: 229, PM271: 271, PM272: 272, PM273: 273, PM274: 274,
-      PM288: 288, PM291: 291, PM292: 292,
+      PM288: 288, PM291: 291, PM292: 292, PM293: 293,
       PM410: 410, PM8000: 410, CUBICLE_PLN_PM8000: 410,
       PM411: 411, PM5560: 411, PM5560_WF1: 411, FEEDER_WF1_PM5560: 411,
       PM412: 412, PM5560_WF2: 412, PM5500: 412, FEEDER_WF2_PM5500: 412
@@ -1555,6 +1555,7 @@ export const getElectricityReportHandler = async (
       "pm288": { pmId: "PM288", group: "ew22", label: "F2 Penerangan PD" },
       "pm291": { pmId: "PM291", group: "ew22", label: "F2 WH-4" },
       "pm292": { pmId: "PM292", group: "ew22", label: "F2 CHILLER RTAC 185" },
+      "pm293": { pmId: "PM293", group: "ew22", label: "F2 PM293 DW-3" },
 
       // Factory 2 (ew23)
       "pm318": { pmId: "PM318", group: "ew23", label: "F2 COOLING FASE-2" },

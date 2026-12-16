@@ -43,6 +43,10 @@ import {
   PmDiscoverRegisterModal,
   type DiscoverNewPmsResponse
 } from "../../components/pm-health/PmDiscoverRegisterModal";
+import {
+  PmEditIdentityModal,
+  type PmEditTarget
+} from "../../components/pm-health/PmEditIdentityModal";
 import { syncDynamicPmMapping } from "../../data/pmMapping";
 
 type MainTab = "overview" | "checklist" | "crosscheck" | "logs" | "audit";
@@ -260,6 +264,23 @@ export default function PmHealthMonitor() {
   // Master PM Discovery & Onboarding modal state (scans all 3 Ignition APIs: EW21/EW22/EW23)
   const [discoverModalOpen, setDiscoverModalOpen] = useState(false);
   const [discoveredNewCount, setDiscoveredNewCount] = useState<number>(0);
+  const [editPmTarget, setEditPmTarget] = useState<PmEditTarget | null>(null);
+
+  const openEditPmModal = useCallback(
+    (pm: { pmId: string; pmName: string; factory: string; area: string }) => {
+      const meta = checklistCatalog.find(
+        (c) => c.pmId.toUpperCase() === pm.pmId.toUpperCase()
+      );
+      setEditPmTarget({
+        pmId: pm.pmId,
+        name: pm.pmName,
+        factory: pm.factory,
+        area: pm.area,
+        model: meta?.model || "Power Meter"
+      });
+    },
+    [checklistCatalog]
+  );
 
   const fetchDiscoverNewCount = useCallback(async () => {
     if (!isAdmin) return;
@@ -1710,6 +1731,21 @@ export default function PmHealthMonitor() {
                                 <span className="font-bold text-slate-800 dark:text-slate-100">
                                   {pm.pmName}
                                 </span>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openEditPmModal(pm);
+                                    }}
+                                    title={`Edit nama, factory, area, atau model ${pm.pmId}`}
+                                    className="p-1 rounded-md text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-500/10 transition cursor-pointer shrink-0"
+                                  >
+                                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                                      <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125" />
+                                    </svg>
+                                  </button>
+                                )}
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                                 <span>
@@ -1930,6 +1966,21 @@ export default function PmHealthMonitor() {
                               <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
                                 {pm.pmName}
                               </span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditPmModal(pm);
+                                  }}
+                                  title={`Edit nama ${pm.pmId}`}
+                                  className="p-1 rounded-md text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-500/10 transition cursor-pointer shrink-0"
+                                >
+                                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.1">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125" />
+                                  </svg>
+                                </button>
+                              )}
                             </div>
                             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                               {pm.factory} • {pm.area}
@@ -2513,6 +2564,21 @@ export default function PmHealthMonitor() {
             fetchHealth(),
             fetchOverview(undefined, { silent: false }),
             fetchLogs(true)
+          ]);
+        }}
+      />
+
+      {/* Edit Power Meter Identity Modal (Nama, Factory, Area, Model) */}
+      <PmEditIdentityModal
+        target={editPmTarget}
+        onClose={() => setEditPmTarget(null)}
+        onSaved={(updatedCatalog) => {
+          if (updatedCatalog.length > 0) {
+            setChecklistCatalog(updatedCatalog);
+          }
+          void Promise.all([
+            fetchChecklist(true),
+            fetchOverview(undefined, { silent: false })
           ]);
         }}
       />

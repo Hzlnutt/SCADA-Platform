@@ -48,7 +48,7 @@ interface DraftPmConfig {
   area: string;
 }
 
-const AREA_OPTIONS = [
+export const AREA_OPTIONS = [
   "Chiller",
   "Cooling Tower",
   "Boiler",
@@ -60,7 +60,7 @@ const AREA_OPTIONS = [
   "Lainnya"
 ];
 
-const MODEL_OPTIONS = [
+export const MODEL_OPTIONS = [
   "PM5100",
   "PM5300",
   "PM5350",
