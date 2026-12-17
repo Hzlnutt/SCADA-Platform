@@ -48,6 +48,7 @@ import {
   streamBoiler5SseHandler,
   getBoilerTrendHandler,
   getBoilerGasDistributionSummaryHandler,
+  getBoilerSteamDistributionSummaryHandler,
   getGasFormulaConfigHandler,
   updateGasFormulaConfigHandler
 } from "./config.controller";
@@ -105,6 +106,7 @@ configRouter.post("/config/api-sources/test", authenticate, testApiSourceHandler
 configRouter.get("/config/boiler5/stream", attachQueryTokenToHeader, authenticate, streamBoiler5SseHandler);
 configRouter.get("/config/boiler/trend", authenticate, getBoilerTrendHandler);
 configRouter.get("/config/boiler/distribution-summary", authenticate, getBoilerGasDistributionSummaryHandler);
+configRouter.get("/config/boiler/steam-distribution-summary", authenticate, getBoilerSteamDistributionSummaryHandler);
 configRouter.get("/config/gas-formula", authenticate, getGasFormulaConfigHandler);
 configRouter.post("/config/gas-formula", authenticate, updateGasFormulaConfigHandler);
 configRouter.get("/config/api-sources-map", authenticate, getApiSourcesMapHandler);

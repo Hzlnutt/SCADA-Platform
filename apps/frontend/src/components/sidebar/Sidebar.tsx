@@ -359,6 +359,26 @@ export const Sidebar = () => {
             )}
           </div>
 
+          {/* Collapsible Steam Item */}
+          <div className="mb-1">
+            <button
+              type="button"
+              onClick={() => toggleSection("steam")}
+              className="flex w-full items-center justify-between py-1 text-left text-[11px] font-semibold text-[#47729f] dark:text-[#8bbce9] hover:text-[#002b5c] dark:hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <IconDevice />
+                <span>{t("sidebar.steam")}</span>
+              </span>
+              <IconChevron open={Boolean(openSections.steam)} />
+            </button>
+            {openSections.steam && (
+              <div className="flex flex-col gap-0.5 mt-1 border-l border-[#acd3ff] dark:border-slate-800 ml-2.5 pl-1.5">
+                <NavItem to="/steam/distribusi" label={t("sidebar.steamDistribution")} tone="scada" />
+              </div>
+            )}
+          </div>
+
           {/* Collapsible Water Item */}
           <div className="mb-1">
             <button
