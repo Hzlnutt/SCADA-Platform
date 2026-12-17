@@ -2721,6 +2721,323 @@ export const getBoilerGasDistributionSummaryHandler = async (req: Request, res: 
   }
 };
 
+/**
+ * GET /api/v1/config/boiler/steam-distribution-summary?month=YYYY-MM&year=YYYY
+ * Computes real daily-per-month and monthly-YTD steam production & distribution (kg & ton)
+ * for Boiler-5 (Source), ST-4, ST-5, WT, and Hot Loop from PostgreSQL boiler5_telemetry + boiler5_telemetry_minute.
+ */
+export const getBoilerSteamDistributionSummaryHandler = async (req: Request, res: Response) => {
+  try {
+    const nowMs = Date.now();
+    const nowWib = new Date(nowMs + 7 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const todayIso = `${nowWib.getUTCFullYear()}-${pad(nowWib.getUTCMonth() + 1)}-${pad(nowWib.getUTCDate())}`;
+    const currentMonthIso = todayIso.slice(0, 7);
+    const curYearNum = nowWib.getUTCFullYear();
+    const currentYearStr = todayIso.slice(0, 4);
+    const currentWibHour = nowWib.getUTCHours();
+
+    const rawMonth = typeof req.query.month === "string" ? req.query.month.trim() : "";
+    const rawYear = typeof req.query.year === "string" ? req.query.year.trim() : "";
+    const targetMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : currentMonthIso;
+    const targetYear = /^\d{4}$/.test(rawYear) ? rawYear : targetMonth.slice(0, 4) || currentYearStr;
+
+    const [tmY, tmM] = targetMonth.split("-").map(Number);
+    const daysInMonth = new Date(Date.UTC(tmY, tmM, 0)).getUTCDate();
+
+    const minYearNum = Math.min(Number(targetYear), tmY, curYearNum);
+    const maxYearNum = Math.max(Number(targetYear), tmY, curYearNum);
+    const queryStartStr = `${minYearNum - 1}-12-30 00:00:00`;
+    const queryEndStr = `${maxYearNum}-12-31 23:59:59`;
+
+    const pool = getPostgresPool();
+    const dbRes = await pool.query(
+      `
+        SELECT
+          to_char(date_trunc('hour', t_stamp), 'YYYY-MM-DD HH24:MI:SS') AS bucket_str,
+          (ARRAY_AGG(total_steam_b5 ORDER BY t_stamp DESC) FILTER (WHERE total_steam_b5 IS NOT NULL))[1]::float AS end_b5,
+          (ARRAY_AGG(total_steam_b5 ORDER BY t_stamp ASC) FILTER (WHERE total_steam_b5 IS NOT NULL))[1]::float AS start_b5,
+          (ARRAY_AGG(total_st4 ORDER BY t_stamp DESC) FILTER (WHERE total_st4 IS NOT NULL))[1]::float AS end_st4,
+          (ARRAY_AGG(total_st4 ORDER BY t_stamp ASC) FILTER (WHERE total_st4 IS NOT NULL))[1]::float AS start_st4,
+          (ARRAY_AGG(total_st5 ORDER BY t_stamp DESC) FILTER (WHERE total_st5 IS NOT NULL))[1]::float AS end_st5,
+          (ARRAY_AGG(total_st5 ORDER BY t_stamp ASC) FILTER (WHERE total_st5 IS NOT NULL))[1]::float AS start_st5,
+          (ARRAY_AGG(total_wt ORDER BY t_stamp DESC) FILTER (WHERE total_wt IS NOT NULL))[1]::float AS end_wt,
+          (ARRAY_AGG(total_wt ORDER BY t_stamp ASC) FILTER (WHERE total_wt IS NOT NULL))[1]::float AS start_wt,
+          (ARRAY_AGG(total_hot_loop ORDER BY t_stamp DESC) FILTER (WHERE total_hot_loop IS NOT NULL))[1]::float AS end_hl,
+          (ARRAY_AGG(total_hot_loop ORDER BY t_stamp ASC) FILTER (WHERE total_hot_loop IS NOT NULL))[1]::float AS start_hl
+        FROM (
+          SELECT t_stamp, total_steam_b5, total_st4, total_st5, total_wt, total_hot_loop
+          FROM boiler5_telemetry
+          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+          UNION ALL
+          SELECT t_stamp, total_steam_b5, total_st4, total_st5, total_wt, total_hot_loop
+          FROM boiler5_telemetry_minute
+          WHERE t_stamp >= $1::timestamp AND t_stamp <= $2::timestamp
+        ) combined
+        GROUP BY date_trunc('hour', t_stamp)
+        ORDER BY date_trunc('hour', t_stamp) ASC
+      `,
+      [queryStartStr, queryEndStr]
+    );
+
+    const toFiniteNum = (v: any): number | null =>
+      v !== null && v !== undefined && v !== "" && !isNaN(Number(v)) ? Number(v) : null;
+
+    type SteamMetricKey = "b5" | "st4" | "st5" | "wt" | "hl";
+    const KEYS: SteamMetricKey[] = ["b5", "st4", "st5", "wt", "hl"];
+
+    interface SteamHourRow {
+      bucketStr: string;
+      ts: number;
+      wibDate: string;
+      wibMonth: string;
+      start: Record<SteamMetricKey, number | null>;
+      end: Record<SteamMetricKey, number | null>;
+    }
+
+    const rows: SteamHourRow[] = [];
+    const currentBucketStr = `${todayIso} ${pad(currentWibHour)}:00:00`;
+
+    for (const r of dbRes.rows) {
+      const bucketStr = String(r.bucket_str || "");
+      if (bucketStr.length < 16) continue;
+      const ts = new Date(`${bucketStr.replace(" ", "T")}+07:00`).getTime();
+      if (isNaN(ts)) continue;
+      const wibDate = bucketStr.slice(0, 10);
+      rows.push({
+        bucketStr,
+        ts,
+        wibDate,
+        wibMonth: wibDate.slice(0, 7),
+        start: {
+          b5: toFiniteNum(r.start_b5),
+          st4: toFiniteNum(r.start_st4),
+          st5: toFiniteNum(r.start_st5),
+          wt: toFiniteNum(r.start_wt),
+          hl: toFiniteNum(r.start_hl)
+        },
+        end: {
+          b5: toFiniteNum(r.end_b5),
+          st4: toFiniteNum(r.end_st4),
+          st5: toFiniteNum(r.end_st5),
+          wt: toFiniteNum(r.end_wt),
+          hl: toFiniteNum(r.end_hl)
+        }
+      });
+    }
+
+    // Merge real-time live PLC totalizers into current in-progress hour
+    const live = getLatestBoiler5Live();
+    if (live && live.online && live.data) {
+      const d = live.data;
+      const liveVals: Record<SteamMetricKey, number | null> = {
+        b5: toFiniteNum(d.totalSteamB5_5 ?? d.totalSteamB5),
+        st4: toFiniteNum(d.totalST4_5 ?? d.totalST4),
+        st5: toFiniteNum(d.totalST5_5 ?? d.totalST5),
+        wt: toFiniteNum(d.totalWT_5 ?? d.totalWT),
+        hl: toFiniteNum(d.totalHotLoop_5 ?? d.totalHotLoop)
+      };
+      const curRow = rows.find((r) => r.bucketStr === currentBucketStr);
+      if (curRow) {
+        for (const k of KEYS) {
+          const lv = liveVals[k];
+          if (lv !== null && (curRow.end[k] === null || lv >= curRow.end[k]!)) {
+            curRow.end[k] = lv;
+          }
+        }
+      } else {
+        const curTs = new Date(`${currentBucketStr.replace(" ", "T")}+07:00`).getTime();
+        rows.push({
+          bucketStr: currentBucketStr,
+          ts: curTs,
+          wibDate: todayIso,
+          wibMonth: currentMonthIso,
+          start: { ...liveVals },
+          end: { ...liveVals }
+        });
+        rows.sort((a, b) => a.ts - b.ts);
+      }
+    }
+
+    type SteamAgg = { b5: number; st4: number; st5: number; wt: number; hl: number; cnt: number };
+    const createAgg = (): SteamAgg => ({ b5: 0, st4: 0, st5: 0, wt: 0, hl: 0, cnt: 0 });
+    const dailyAgg = new Map<string, SteamAgg>();
+    const monthlyAgg = new Map<string, SteamAgg>();
+
+    const lastValid: Record<SteamMetricKey, { val: number | null; ts: number }> = {
+      b5: { val: null, ts: 0 },
+      st4: { val: null, ts: 0 },
+      st5: { val: null, ts: 0 },
+      wt: { val: null, ts: 0 },
+      hl: { val: null, ts: 0 }
+    };
+
+    const MAX_STEAM_HOURLY_KG = 60000;
+
+    for (const curr of rows) {
+      let dEntry = dailyAgg.get(curr.wibDate);
+      if (!dEntry) {
+        dEntry = createAgg();
+        dailyAgg.set(curr.wibDate, dEntry);
+      }
+      let mEntry = monthlyAgg.get(curr.wibMonth);
+      if (!mEntry) {
+        mEntry = createAgg();
+        monthlyAgg.set(curr.wibMonth, mEntry);
+      }
+      dEntry.cnt += 1;
+      mEntry.cnt += 1;
+
+      for (const k of KEYS) {
+        const endVal = curr.end[k];
+        const startVal = curr.start[k];
+        if (endVal === null) continue;
+
+        let deltaKg = 0;
+        const lv = lastValid[k];
+        if (lv.val !== null && lv.ts > 0) {
+          const dtHours = (curr.ts - lv.ts) / 3600000;
+          if (dtHours > 0 && dtHours <= 4) {
+            const diff = endVal - lv.val;
+            if (diff >= 0 && diff / dtHours <= MAX_STEAM_HOURLY_KG) {
+              deltaKg = diff;
+            } else if (diff < 0 && startVal !== null && endVal >= startVal) {
+              const intra = endVal - startVal;
+              if (intra <= MAX_STEAM_HOURLY_KG) deltaKg = intra;
+            }
+          } else if (startVal !== null && endVal >= startVal) {
+            const intra = endVal - startVal;
+            if (intra <= MAX_STEAM_HOURLY_KG) deltaKg = intra;
+          }
+        } else if (startVal !== null && endVal >= startVal) {
+          const intra = endVal - startVal;
+          if (intra <= MAX_STEAM_HOURLY_KG) deltaKg = intra;
+        }
+        lastValid[k] = { val: endVal, ts: curr.ts };
+
+        dEntry[k] += deltaKg;
+        mEntry[k] += deltaKg;
+      }
+    }
+
+    const r1 = (v: number) => Number(Math.max(0, v).toFixed(1));
+    const toTon = (kg: number) => Number((Math.max(0, kg) / 1000).toFixed(2));
+
+    const buildSteamPeriod = (rec: SteamAgg | undefined) => {
+      const b5Kg = r1(rec?.b5 ?? 0);
+      const st4Kg = r1(rec?.st4 ?? 0);
+      const st5Kg = r1(rec?.st5 ?? 0);
+      const wtKg = r1(rec?.wt ?? 0);
+      const hlKg = r1(rec?.hl ?? 0);
+      const usageKg = r1(st4Kg + st5Kg + wtKg + hlKg);
+      return {
+        b5Ton: toTon(b5Kg),
+        st4Ton: toTon(st4Kg),
+        st5Ton: toTon(st5Kg),
+        wtTon: toTon(wtKg),
+        hotLoopTon: toTon(hlKg),
+        usageTon: toTon(usageKg),
+        b5Kg,
+        st4Kg,
+        st5Kg,
+        wtKg,
+        hotLoopKg: hlKg,
+        usageKg,
+        hasData: Boolean(rec && rec.cnt > 0)
+      };
+    };
+
+    const todaySummary = { date: todayIso, ...buildSteamPeriod(dailyAgg.get(todayIso)) };
+    const thisMonthSummary = { month: currentMonthIso, ...buildSteamPeriod(monthlyAgg.get(currentMonthIso)) };
+
+    const days = [];
+    let activeDays = 0;
+    let totalMonthB5Ton = 0;
+    let totalMonthUsageTon = 0;
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dKey = `${targetMonth}-${pad(d)}`;
+      const rec = dailyAgg.get(dKey);
+      const has = Boolean(rec && rec.cnt > 0);
+      const p = buildSteamPeriod(rec);
+      if (has) {
+        activeDays += 1;
+        totalMonthB5Ton += p.b5Ton;
+        totalMonthUsageTon += p.usageTon;
+      }
+      days.push({
+        date: dKey,
+        dayLabel: String(d).padStart(2, "0"),
+        ...p,
+        hasData: has
+      });
+    }
+
+    const months = [];
+    let hasYtdData = false;
+    let b5YtdTon = 0;
+    let st4YtdTon = 0;
+    let st5YtdTon = 0;
+    let wtYtdTon = 0;
+    let hlYtdTon = 0;
+    let usageYtdTon = 0;
+
+    for (let m = 1; m <= 12; m++) {
+      const mKey = `${targetYear}-${pad(m)}`;
+      const rec = monthlyAgg.get(mKey);
+      const has = Boolean(rec && rec.cnt > 0);
+      const p = buildSteamPeriod(rec);
+      if (has) {
+        hasYtdData = true;
+        b5YtdTon += p.b5Ton;
+        st4YtdTon += p.st4Ton;
+        st5YtdTon += p.st5Ton;
+        wtYtdTon += p.wtTon;
+        hlYtdTon += p.hotLoopTon;
+        usageYtdTon += p.usageTon;
+      }
+      months.push({
+        month: mKey,
+        monthIndex: m - 1,
+        ...p,
+        hasData: has
+      });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      success: true,
+      data: {
+        today: todaySummary,
+        thisMonth: thisMonthSummary,
+        monthlyDaily: {
+          month: targetMonth,
+          daysInMonth,
+          activeDays,
+          totalMonthB5Ton: Number(totalMonthB5Ton.toFixed(2)),
+          totalMonthUsageTon: Number(totalMonthUsageTon.toFixed(2)),
+          hasData: activeDays > 0,
+          days
+        },
+        ytdMonthly: {
+          year: targetYear,
+          b5YtdTon: Number(b5YtdTon.toFixed(2)),
+          st4YtdTon: Number(st4YtdTon.toFixed(2)),
+          st5YtdTon: Number(st5YtdTon.toFixed(2)),
+          wtYtdTon: Number(wtYtdTon.toFixed(2)),
+          hotLoopYtdTon: Number(hlYtdTon.toFixed(2)),
+          usageYtdTon: Number(usageYtdTon.toFixed(2)),
+          hasData: hasYtdData,
+          months
+        }
+      }
+    });
+  } catch (err) {
+    console.error("[getBoilerSteamDistributionSummaryHandler] Error:", err);
+    res.status(500).json({ success: false, message: "Failed to load steam distribution summary" });
+  }
+};
+
 
 // ═══════════════════════════════════════════════
 // ELECTRICITY CONFIG & POWER METERS MANAGEMENT
