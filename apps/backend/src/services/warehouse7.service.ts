@@ -20,7 +20,7 @@ export const WH7_ALLOWED_EDIT_ROLES = [
 
 export interface Warehouse7Config {
   baseUrl: string;
-  authMode: "api_key" | "login";
+  authMode: "api_key";
   apiKey: string;
   username: string;
   password: string;
@@ -86,29 +86,50 @@ const DEFAULT_CONFIG: Warehouse7Config = {
   baseUrl: process.env.WAREHOUSE_API_URL || "http://172.16.4.122:8002",
   authMode: "api_key",
   apiKey: process.env.WAREHOUSE_API_KEY || "",
-  username: process.env.WAREHOUSE_API_USER || "",
-  password: process.env.WAREHOUSE_API_PASSWORD || "",
-  idWh: process.env.WAREHOUSE_WH7_ID ? Number(process.env.WAREHOUSE_WH7_ID) : null,
+  username: "",
+  password: "",
+  idWh: process.env.WAREHOUSE_WH7_ID ? Number(process.env.WAREHOUSE_WH7_ID) : 2689,
   nmGudang: process.env.WAREHOUSE_WH7_NAME || "Gudang 7",
   minTemp: 24,
   maxTemp: 30,
   pollIntervalMs: 1000
 };
 
+interface CachedDeviceEnrichment {
+  idWh: number | null;
+  baterai: number | null;
+  sensorTag: string;
+}
+
+interface CachedSummaryState {
+  avgTempToday: number | null;
+  avgHumiToday: number | null;
+  deltaFromPrevious: number | null;
+  fetchedAt: number;
+}
+
 let cachedConfig: { cfg: Warehouse7Config; fetchedAt: number } | null = null;
-let sessionCookie: string | null = null;
-let sessionCookieExpiresAt = 0;
-let sessionUserMeta: { idWh: number | null; fullName: string; roles: string[] } | null = null;
 let pollingTimer: NodeJS.Timeout | null = null;
 let isPollInFlight = false;
 let lastDbHourlyKeyByDevice = new Map<string, string>();
 let lastBackoffErrorAt = 0;
-const lastChartSyncAtByRange = new Map<string, number>();
-const inFlightChartSyncByRange = new Map<string, Promise<number>>();
+
+// Lightweight in-memory caches for External API v1 enrichment & sync throttling
+const deviceMetaCache = new Map<string, CachedDeviceEnrichment>();
+let dbDeviceMetaSeeded = false;
+let lastMetaRefreshAt = 0;
+let summaryCache: CachedSummaryState = {
+  avgTempToday: null,
+  avgHumiToday: null,
+  deltaFromPrevious: null,
+  fetchedAt: 0
+};
+const lastExtSyncAtByRange = new Map<string, number>();
+const inFlightExtSyncByRange = new Map<string, Promise<number>>();
 
 let liveState: Warehouse7OverviewState = {
   unitId: WAREHOUSE7_UNIT_ID,
-  configured: Boolean(DEFAULT_CONFIG.apiKey || (DEFAULT_CONFIG.username && DEFAULT_CONFIG.password)),
+  configured: Boolean(DEFAULT_CONFIG.apiKey),
   connected: false,
   connectionError: null,
   lastPollAt: null,
@@ -127,10 +148,9 @@ let liveState: Warehouse7OverviewState = {
 
 export function invalidateWarehouse7ConfigCache() {
   cachedConfig = null;
-  sessionCookie = null;
-  sessionCookieExpiresAt = 0;
-  sessionUserMeta = null;
-  lastChartSyncAtByRange.clear();
+  lastMetaRefreshAt = 0;
+  summaryCache.fetchedAt = 0;
+  lastExtSyncAtByRange.clear();
 }
 
 export async function getWarehouse7Config(): Promise<Warehouse7Config> {
@@ -142,12 +162,14 @@ export async function getWarehouse7Config(): Promise<Warehouse7Config> {
   try {
     const res = await pool.query(`SELECT value FROM global_configs WHERE key = $1 LIMIT 1`, [CONFIG_KEY]);
     const dbVal = res.rows[0]?.value && typeof res.rows[0].value === "object" ? res.rows[0].value : {};
+    const dbApiKey = typeof dbVal.apiKey === "string" ? dbVal.apiKey.trim() : "";
     const merged: Warehouse7Config = {
       baseUrl: String(dbVal.baseUrl || DEFAULT_CONFIG.baseUrl).replace(/\/+$/, ""),
-      authMode: dbVal.authMode === "login" ? "login" : "api_key",
-      apiKey: typeof dbVal.apiKey === "string" ? dbVal.apiKey : DEFAULT_CONFIG.apiKey,
-      username: typeof dbVal.username === "string" ? dbVal.username : DEFAULT_CONFIG.username,
-      password: typeof dbVal.password === "string" ? dbVal.password : DEFAULT_CONFIG.password,
+      // Strictly enforce External API Key mode (never POST /api/auth/login to avoid 429/409 session errors)
+      authMode: "api_key",
+      apiKey: dbApiKey || DEFAULT_CONFIG.apiKey,
+      username: "",
+      password: "",
       idWh: dbVal.idWh !== undefined && dbVal.idWh !== null && dbVal.idWh !== "" ? Number(dbVal.idWh) : DEFAULT_CONFIG.idWh,
       nmGudang: String(dbVal.nmGudang || DEFAULT_CONFIG.nmGudang),
       minTemp: dbVal.minTemp !== undefined && !isNaN(Number(dbVal.minTemp)) ? Number(dbVal.minTemp) : DEFAULT_CONFIG.minTemp,
@@ -156,7 +178,7 @@ export async function getWarehouse7Config(): Promise<Warehouse7Config> {
     };
     cachedConfig = { cfg: merged, fetchedAt: now };
     liveState.limits = { minTemp: merged.minTemp, maxTemp: merged.maxTemp };
-    liveState.configured = Boolean(merged.apiKey || (merged.username && merged.password));
+    liveState.configured = Boolean(merged.apiKey);
     return merged;
   } catch {
     return DEFAULT_CONFIG;
@@ -167,10 +189,10 @@ export async function saveWarehouse7Config(partial: Partial<Warehouse7Config>): 
   const current = await getWarehouse7Config();
   const next: Warehouse7Config = {
     baseUrl: (partial.baseUrl ?? current.baseUrl).trim().replace(/\/+$/, "") || DEFAULT_CONFIG.baseUrl,
-    authMode: partial.authMode === "login" ? "login" : partial.authMode === "api_key" ? "api_key" : current.authMode,
+    authMode: "api_key",
     apiKey: partial.apiKey !== undefined ? (partial.apiKey === "__KEEP__" ? current.apiKey : String(partial.apiKey).trim()) : current.apiKey,
-    username: partial.username !== undefined ? String(partial.username).trim() : current.username,
-    password: partial.password !== undefined ? (partial.password === "__KEEP__" ? current.password : String(partial.password)) : current.password,
+    username: "",
+    password: "",
     idWh: partial.idWh !== undefined ? (partial.idWh === null || String(partial.idWh).trim() === "" ? null : Number(partial.idWh)) : current.idWh,
     nmGudang: partial.nmGudang !== undefined ? String(partial.nmGudang).trim() : current.nmGudang,
     minTemp: partial.minTemp !== undefined && Number.isFinite(Number(partial.minTemp)) ? Number(partial.minTemp) : current.minTemp,
@@ -191,7 +213,7 @@ export async function saveWarehouse7Config(partial: Partial<Warehouse7Config>): 
   );
   invalidateWarehouse7ConfigCache();
   liveState.limits = { minTemp: next.minTemp, maxTemp: next.maxTemp };
-  liveState.configured = Boolean(next.apiKey || (next.username && next.password));
+  liveState.configured = Boolean(next.apiKey);
   liveState.devices = reEvaluateDevicesThresholds(liveState.devices, next.minTemp, next.maxTemp);
   return next;
 }
@@ -241,69 +263,24 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
   }
 }
 
-async function ensureLoginCookie(cfg: Warehouse7Config): Promise<string | null> {
-  if (!cfg.username || !cfg.password) return null;
-  if (sessionCookie && Date.now() < sessionCookieExpiresAt) return sessionCookie;
-
-  const res = await fetchWithTimeout(`${cfg.baseUrl}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ username: cfg.username, password: cfg.password })
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Login Warehouse API gagal (${res.status}): ${errText.slice(0, 120)}`);
+/**
+ * Calls Warehouse External API v1 strictly via X-Api-Key header (never POSTs /api/auth/login).
+ */
+async function callWarehouseApi(cfg: Warehouse7Config, path: string, timeoutMs = 4500): Promise<any> {
+  if (!cfg.apiKey) {
+    throw new Error("X-Api-Key Warehouse 7 belum dikonfigurasi.");
   }
-
-  const anyHeaders = res.headers as any;
-  const rawSetCookies: string[] =
-    typeof anyHeaders.getSetCookie === "function"
-      ? anyHeaders.getSetCookie()
-      : res.headers.get("set-cookie")
-      ? [res.headers.get("set-cookie")!]
-      : [];
-  const cookiePairs = rawSetCookies
-    .map((c) => String(c).split(";")[0]?.trim())
-    .filter(Boolean);
-
-  if (cookiePairs.length > 0) {
-    sessionCookie = cookiePairs.join("; ");
-    sessionCookieExpiresAt = Date.now() + 25 * 60 * 1000;
-  }
-
-  const loginBody: any = await res.json().catch(() => null);
-  if (loginBody && typeof loginBody === "object") {
-    sessionUserMeta = {
-      idWh: loginBody.id_wh !== undefined && loginBody.id_wh !== null ? Number(loginBody.id_wh) : null,
-      fullName: String(loginBody.full_name || cfg.username),
-      roles: Array.isArray(loginBody.roles) ? loginBody.roles.map(String) : []
-    };
-  }
-  return sessionCookie;
-}
-
-async function callWarehouseApi(cfg: Warehouse7Config, path: string): Promise<any> {
   const url = `${cfg.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
-  const headers: Record<string, string> = { Accept: "application/json" };
-
-  if (cfg.authMode === "api_key" && cfg.apiKey) {
-    headers["X-Api-Key"] = cfg.apiKey;
-  } else if (cfg.authMode === "login" && cfg.username && cfg.password) {
-    const cookie = await ensureLoginCookie(cfg);
-    if (cookie) headers["Cookie"] = cookie;
-  } else if (cfg.apiKey) {
-    headers["X-Api-Key"] = cfg.apiKey;
-  }
-
-  let res = await fetchWithTimeout(url, { headers });
-  if (res.status === 401 && cfg.authMode === "login" && cfg.username && cfg.password) {
-    sessionCookie = null;
-    sessionCookieExpiresAt = 0;
-    const cookie = await ensureLoginCookie(cfg);
-    if (cookie) {
-      res = await fetchWithTimeout(url, { headers: { ...headers, Cookie: cookie } });
-    }
-  }
+  const res = await fetchWithTimeout(
+    url,
+    {
+      headers: {
+        Accept: "application/json",
+        "X-Api-Key": cfg.apiKey
+      }
+    },
+    timeoutMs
+  );
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
     throw new Error(`API ${path} HTTP ${res.status}: ${txt.slice(0, 160)}`);
@@ -315,7 +292,7 @@ function normalizeLastSeenIso(rawTs: any): string | null {
   if (!rawTs) return null;
   const s = String(rawTs).trim();
   if (!s) return null;
-  // Convert naive WIB timestamp ("YYYY-MM-DD HH:MM:SS") to explicit +07:00 ISO
+  // Convert naive WIB timestamp ("YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DDTHH:MM:SS") to explicit +07:00 ISO
   if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(s)) {
     return `${s.slice(0, 10)}T${s.slice(11, 19)}+07:00`;
   }
@@ -335,12 +312,22 @@ function normalizeHourlyStampStr(rawTs: any): string | null {
   return `${w.dateStr} ${String(w.hour).padStart(2, "0")}:00:00`;
 }
 
+function formatWibIsoLocal(dt: Date): string {
+  const w = getWibDateTime(dt);
+  return `${w.dateStr}T${w.timeStr}`;
+}
+
 function shortenLocationLabel(label: string, fallback = "Device"): string {
-  const m = /baris\s+([a-z0-9]+).*?rak\s+(\d+).*?(?:comp(?:artement|artment)?\s+(\d+))?/i.exec(label);
+  const m = /baris\s+([a-z0-9]+).*?rak\s+(\d+).*?(?:comp(?:artement|artment)?\s+([\d.]+))?/i.exec(label);
   if (m) {
     const baris = m[1];
     const rak = String(Number(m[2])).padStart(2, "0");
-    const comp = m[3] ? String(Number(m[3])).padStart(2, "0") : "";
+    const compNum = m[3] ? Number(m[3]) : NaN;
+    const comp = Number.isFinite(compNum)
+      ? Number.isInteger(compNum)
+        ? String(compNum).padStart(2, "0")
+        : String(compNum)
+      : "";
     return [baris, rak, comp].filter(Boolean).join("-");
   }
   return label.trim() || fallback;
@@ -359,7 +346,12 @@ function formatLocationLabels(raw: any): {
 
   if (nmBaris) {
     const rakStr = rak !== null && !isNaN(rak) ? String(rak).padStart(2, "0") : "";
-    const compStr = comp !== null && !isNaN(comp) ? String(comp).padStart(2, "0") : "";
+    const compStr =
+      comp !== null && !isNaN(comp)
+        ? Number.isInteger(comp)
+          ? String(comp).padStart(2, "0")
+          : String(comp)
+        : "";
     const shortParts = [nmBaris, rakStr, compStr].filter(Boolean);
     const fullParts = [
       `Baris ${nmBaris}`,
@@ -379,7 +371,7 @@ function formatLocationLabels(raw: any): {
   const shortRaw = String(raw.location_short || "").trim() || shortenLocationLabel(labelRaw, String(raw.id_device || "Unknown"));
   const parsedBaris = /baris\s+([a-z0-9]+)/i.exec(labelRaw)?.[1] || "";
   const parsedRak = /rak\s+(\d+)/i.exec(labelRaw)?.[1];
-  const parsedComp = /comp\s+(\d+)/i.exec(labelRaw)?.[1];
+  const parsedComp = /comp\s+([\d.]+)/i.exec(labelRaw)?.[1];
 
   return {
     nmBaris: parsedBaris,
@@ -431,30 +423,162 @@ function isMatchingWarehouse7(item: any, cfg: Warehouse7Config, scopedNmGudang?:
   return true;
 }
 
+async function seedDeviceMetaCacheFromDb(): Promise<void> {
+  if (dbDeviceMetaSeeded) return;
+  dbDeviceMetaSeeded = true;
+  try {
+    const pool = getPostgresPool();
+    const res = await pool.query(
+      `SELECT DISTINCT ON (device_id)
+         device_id,
+         id_wh,
+         baterai,
+         raw_payload->>'sensorTag' AS sensor_tag
+       FROM warehouse_telemetry
+       WHERE unit_id = $1
+       ORDER BY device_id, t_stamp DESC`,
+      [WAREHOUSE7_UNIT_ID]
+    );
+    for (const r of res.rows) {
+      const devId = String(r.device_id || "").trim();
+      if (!devId) continue;
+      const existing = deviceMetaCache.get(devId);
+      deviceMetaCache.set(devId, {
+        idWh: existing?.idWh ?? (r.id_wh !== null && r.id_wh !== undefined ? Number(r.id_wh) : null),
+        baterai: existing?.baterai ?? (r.baterai !== null && r.baterai !== undefined ? Number(r.baterai) : null),
+        sensorTag: existing?.sensorTag || String(r.sensor_tag || "").trim()
+      });
+    }
+  } catch {
+    // Non-fatal startup cache seed
+  }
+}
+
+/**
+ * Refreshes per-device battery/id_wh from `/api/ext/v1/telemetry` and warehouse summary delta
+ * from `/api/ext/v1/summary` at most once per 60 seconds (never on every 1s poll).
+ */
+async function refreshExtMetadataAndSummaryIfStale(cfg: Warehouse7Config, activeDeviceIds: string[]): Promise<void> {
+  const now = Date.now();
+  if (now - lastMetaRefreshAt < 60_000) return;
+  lastMetaRefreshAt = now;
+
+  try {
+    const syncedNow = getSyncedNow();
+    const startIso = formatWibIsoLocal(new Date(syncedNow.getTime() - 3 * 3600 * 1000));
+    const endIso = formatWibIsoLocal(new Date(syncedNow.getTime() + 5 * 60 * 1000));
+    const recentRows = await callWarehouseApi(
+      cfg,
+      `/api/ext/v1/telemetry?nm_gudang=${encodeURIComponent(cfg.nmGudang)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}&limit=30`
+    ).catch(() => []);
+
+    if (Array.isArray(recentRows)) {
+      // Rows come newest-first; keep freshest non-null baterai & id_wh per device
+      const seenBat = new Set<string>();
+      const seenWh = new Set<string>();
+      for (const r of recentRows) {
+        const devId = String(r?.id_device || "").trim();
+        if (!devId) continue;
+        const prev = deviceMetaCache.get(devId) || { idWh: null, baterai: null, sensorTag: "" };
+        if (!seenWh.has(devId) && r.id_wh !== undefined && r.id_wh !== null && Number.isFinite(Number(r.id_wh))) {
+          prev.idWh = Number(r.id_wh);
+          seenWh.add(devId);
+        }
+        if (!seenBat.has(devId) && r.baterai !== undefined && r.baterai !== null && Number.isFinite(Number(r.baterai))) {
+          const batNum = Math.round(Number(r.baterai));
+          // Prefer non-zero battery reading if present; accept 0 only when no prior reading exists
+          if (batNum > 0 || prev.baterai === null) {
+            prev.baterai = batNum;
+            if (batNum > 0) seenBat.add(devId);
+          }
+        }
+        deviceMetaCache.set(devId, prev);
+      }
+    }
+
+    // Collect distinct active compartment id_wh values to query /api/ext/v1/summary
+    const compIds = new Set<number>();
+    for (const devId of activeDeviceIds) {
+      const m = deviceMetaCache.get(devId);
+      if (m?.idWh && m.idWh > 1) compIds.add(m.idWh);
+    }
+    if (compIds.size === 0 && cfg.idWh && cfg.idWh > 1) {
+      compIds.add(cfg.idWh);
+    }
+
+    if (compIds.size > 0) {
+      const summaries = await Promise.all(
+        Array.from(compIds)
+          .slice(0, 6)
+          .map((cid) => callWarehouseApi(cfg, `/api/ext/v1/summary?id_wh=${cid}`).catch(() => null))
+      );
+      const validSums = summaries.filter((s) => s && typeof s === "object" && Number(s.total_readings || 0) > 0);
+      if (validSums.length > 0) {
+        const avgTodayTemps = validSums
+          .map((s) => Number(s.avg_suhu_today))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        const avgTodayHumis = validSums
+          .map((s) => Number(s.avg_humi_today))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        const deltas = validSums
+          .map((s) => {
+            const t = Number(s.suhu_comparison?.avg_today);
+            const y = Number(s.suhu_comparison?.avg_yesterday);
+            return Number.isFinite(t) && Number.isFinite(y) && t > 0 && y > 0 ? t - y : NaN;
+          })
+          .filter((n) => Number.isFinite(n));
+
+        summaryCache = {
+          avgTempToday: avgTodayTemps.length > 0 ? Number((avgTodayTemps.reduce((a, b) => a + b, 0) / avgTodayTemps.length).toFixed(2)) : null,
+          avgHumiToday: avgTodayHumis.length > 0 ? Number((avgTodayHumis.reduce((a, b) => a + b, 0) / avgTodayHumis.length).toFixed(2)) : null,
+          deltaFromPrevious: deltas.length > 0 ? Number((deltas.reduce((a, b) => a + b, 0) / deltas.length).toFixed(2)) : null,
+          fetchedAt: now
+        };
+      }
+    }
+  } catch (err: any) {
+    logger.debug({ err: err?.message }, "Warehouse 7 metadata/summary refresh skipped");
+  }
+}
+
 function mapRawDevice(raw: any, cfg: Warehouse7Config, metaById?: Map<string, any>): Warehouse7DeviceSnapshot {
   const deviceId = String(raw.id_device || raw.device_id || raw.deviceId || "").trim();
   const meta = metaById?.get(deviceId) || {};
+  const cachedMeta = deviceMetaCache.get(deviceId);
   const merged = { ...meta, ...raw };
   const loc = formatLocationLabels(merged);
+
   const suhuVal = merged.suhu ?? merged.temp ?? merged.temperature ?? null;
   const suhu = suhuVal !== null && suhuVal !== undefined && !isNaN(Number(suhuVal)) ? Number(Number(suhuVal).toFixed(2)) : null;
+
   const humiVal = merged.humi ?? merged.humidity ?? null;
   const humi = humiVal !== null && humiVal !== undefined && !isNaN(Number(humiVal)) ? Number(Number(humiVal).toFixed(2)) : null;
-  const batVal = merged.baterai ?? merged.battery ?? merged.battery_pct ?? null;
+
+  const batVal = merged.baterai ?? merged.battery ?? merged.battery_pct ?? cachedMeta?.baterai ?? null;
   const baterai = batVal !== null && batVal !== undefined && !isNaN(Number(batVal)) ? Math.round(Number(batVal)) : null;
+
   const isOnline =
     merged.is_offline !== undefined && merged.is_offline !== null
       ? !Boolean(merged.is_offline)
       : merged.is_online !== undefined && merged.is_online !== null
       ? Boolean(merged.is_online)
       : String(merged.status || "").toLowerCase() !== "offline";
+
   const lastSeen = normalizeLastSeenIso(merged.last_update || merged.last_seen || merged.recorded_at || merged.t_stamp || null);
-  const sensorTag = String(merged.type_name || merged.kode_sensor || merged.sensor_tag || merged.alias || merged.sn_leo || "").trim();
+  const sensorTag =
+    String(merged.type_name || merged.kode_sensor || merged.sensor_tag || merged.alias || merged.sn_leo || "").trim() ||
+    cachedMeta?.sensorTag ||
+    "";
   const cls = classifyDeviceStatus(suhu, isOnline, cfg.minTemp, cfg.maxTemp);
+
+  const resolvedIdWh =
+    merged.id_wh !== undefined && merged.id_wh !== null && Number.isFinite(Number(merged.id_wh))
+      ? Number(merged.id_wh)
+      : cachedMeta?.idWh ?? cfg.idWh;
 
   return {
     deviceId,
-    idWh: merged.id_wh !== undefined && merged.id_wh !== null ? Number(merged.id_wh) : cfg.idWh,
+    idWh: resolvedIdWh,
     nmGudang: String(merged.nm_gudang || cfg.nmGudang),
     nmBaris: loc.nmBaris,
     noRaking: loc.noRaking,
@@ -493,6 +617,7 @@ async function persistHourlyWarehouseTelemetry(devices: Warehouse7DeviceSnapshot
            t_stamp, suhu, humi, baterai, is_online, raw_payload
          ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamp, $8, $9, $10, $11, $12::jsonb)
          ON CONFLICT (unit_id, device_id, t_stamp) DO UPDATE SET
+           id_wh = COALESCE(EXCLUDED.id_wh, warehouse_telemetry.id_wh),
            suhu = COALESCE(EXCLUDED.suhu, warehouse_telemetry.suhu),
            humi = COALESCE(EXCLUDED.humi, warehouse_telemetry.humi),
            baterai = COALESCE(EXCLUDED.baterai, warehouse_telemetry.baterai),
@@ -678,7 +803,7 @@ async function upsertWarehouseTelemetryPoints(items: HourlyTelemetryPointInput[]
         r.humi,
         r.baterai,
         r.isOnline,
-        JSON.stringify({ source: "chart_sync" })
+        JSON.stringify({ source: "ext_v1_sync" })
       );
     }
 
@@ -689,8 +814,8 @@ async function upsertWarehouseTelemetryPoints(items: HourlyTelemetryPointInput[]
        ) VALUES ${valuesSql.join(", ")}
        ON CONFLICT (unit_id, device_id, t_stamp) DO UPDATE SET
          id_wh = COALESCE(EXCLUDED.id_wh, warehouse_telemetry.id_wh),
-         device_label = COALESCE(NULLIF(EXCLUDED.device_label, ''), warehouse_telemetry.device_label),
-         location_label = COALESCE(NULLIF(EXCLUDED.location_label, ''), warehouse_telemetry.location_label),
+         device_label = COALESCE(NULLIF(warehouse_telemetry.device_label, ''), EXCLUDED.device_label),
+         location_label = COALESCE(NULLIF(warehouse_telemetry.location_label, ''), EXCLUDED.location_label),
          suhu = COALESCE(EXCLUDED.suhu, warehouse_telemetry.suhu),
          humi = COALESCE(EXCLUDED.humi, warehouse_telemetry.humi),
          baterai = COALESCE(EXCLUDED.baterai, warehouse_telemetry.baterai),
@@ -703,143 +828,86 @@ async function upsertWarehouseTelemetryPoints(items: HourlyTelemetryPointInput[]
   return inserted;
 }
 
-async function syncOperatorChartToDb(
+/**
+ * Syncs historical hourly points from External API v1 `/api/ext/v1/telemetry` in 7-day chunks
+ * (preventing the 1,000-row cap from truncating 30-day or custom ranges).
+ */
+async function syncExtTelemetryRangeToDb(
   cfg: Warehouse7Config,
-  timeRange: "1_day" | "7_days" | "1_month",
+  rangeKey: string,
+  startMs: number,
+  endMs: number,
   knownDevices?: Warehouse7DeviceSnapshot[]
 ): Promise<number> {
-  if (cfg.authMode !== "login" || !cfg.username || !cfg.password) return 0;
-  const inflight = inFlightChartSyncByRange.get(timeRange);
+  if (!cfg.apiKey) return 0;
+  const inflight = inFlightExtSyncByRange.get(rangeKey);
   if (inflight) return inflight;
 
   const task = (async () => {
     try {
-      const res = await callWarehouseApi(
-        cfg,
-        `/api/dashboard/operator/chart?lokasi=all&time_range=${encodeURIComponent(timeRange)}`
-      );
-      const seriesArr = Array.isArray(res?.chart_data) ? res.chart_data : [];
-      const detectedGudang = String(res?.nm_gudang || cfg.nmGudang || "Gudang 7");
       const devList = knownDevices && knownDevices.length > 0 ? knownDevices : liveState.devices;
+      const chunkSpanMs = 7 * 24 * 3600 * 1000;
       const toUpsert: HourlyTelemetryPointInput[] = [];
 
-      for (const s of seriesArr) {
-        const deviceId = String(s?.id_device || "").trim();
-        if (!deviceId) continue;
-        const compIdWh = s?.id_wh !== undefined && s?.id_wh !== null ? Number(s.id_wh) : null;
-        const fullLoc = String(s?.location_label || "").trim() || deviceId;
-        const liveMatch = devList.find((d) => d.deviceId === deviceId);
-        const shortLoc = liveMatch?.shortLocation || shortenLocationLabel(fullLoc, deviceId);
-        const tag = liveMatch?.sensorTag || "";
-        const devLabel = tag ? `${shortLoc} (${deviceId} - ${tag})` : `${shortLoc} (${deviceId})`;
+      let cursor = startMs;
+      while (cursor < endMs) {
+        const chunkEnd = Math.min(endMs, cursor + chunkSpanMs);
+        const startIso = formatWibIsoLocal(new Date(cursor));
+        const endIso = formatWibIsoLocal(new Date(chunkEnd));
+        const extRows = await callWarehouseApi(
+          cfg,
+          `/api/ext/v1/telemetry?nm_gudang=${encodeURIComponent(cfg.nmGudang)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}&limit=1000`,
+          8000
+        ).catch(() => []);
 
-        const pts = Array.isArray(s?.points) ? s.points : [];
-        for (const pt of pts) {
-          const suhuNum = pt?.suhu !== null && pt?.suhu !== undefined ? Number(pt.suhu) : NaN;
-          const tStampStr = normalizeHourlyStampStr(pt?.t_stamp);
-          if (!Number.isFinite(suhuNum) || !tStampStr) continue;
-          const humiNum =
-            pt?.humi !== null && pt?.humi !== undefined && Number.isFinite(Number(pt.humi))
-              ? Number(pt.humi)
-              : null;
-          toUpsert.push({
-            idWh: compIdWh,
-            nmGudang: detectedGudang,
-            deviceId,
-            deviceLabel: devLabel,
-            locationLabel: fullLoc,
-            tStampStr,
-            suhu: Number(suhuNum.toFixed(2)),
-            humi: humiNum !== null ? Number(humiNum.toFixed(2)) : null,
-            baterai: null,
-            isOnline: true
-          });
+        if (Array.isArray(extRows) && extRows.length > 0) {
+          // Process oldest -> newest so latest sample in each hour wins during dedup
+          const ordered = [...extRows].reverse();
+          for (const r of ordered) {
+            if (!r?.id_device || r.suhu === null || r.suhu === undefined || !r.recorded_at) continue;
+            const suhuNum = Number(r.suhu);
+            const hourStr = normalizeHourlyStampStr(r.recorded_at);
+            if (!Number.isFinite(suhuNum) || !hourStr) continue;
+
+            const devId = String(r.id_device).trim();
+            const liveMatch = devList.find((d) => d.deviceId === devId);
+            const cachedMeta = deviceMetaCache.get(devId);
+            const tag = liveMatch?.sensorTag || cachedMeta?.sensorTag || "";
+            const shortLoc = liveMatch?.shortLocation || devId;
+            const devLabel = liveMatch
+              ? `${shortLoc} (${devId}${tag ? ` - ${tag}` : ""})`
+              : devId;
+
+            toUpsert.push({
+              idWh: liveMatch?.idWh ?? (r.id_wh !== undefined && r.id_wh !== null ? Number(r.id_wh) : cfg.idWh),
+              nmGudang: cfg.nmGudang,
+              deviceId: devId,
+              deviceLabel: devLabel,
+              locationLabel: liveMatch?.fullLocation || devId,
+              tStampStr: hourStr,
+              suhu: Number(suhuNum.toFixed(2)),
+              humi: r.humi !== null && r.humi !== undefined && Number.isFinite(Number(r.humi)) ? Number(Number(r.humi).toFixed(2)) : null,
+              baterai: r.baterai !== null && r.baterai !== undefined && Number.isFinite(Number(r.baterai)) ? Math.round(Number(r.baterai)) : null,
+              isOnline: true
+            });
+          }
         }
+        cursor = chunkEnd + 1000;
       }
 
       const count = await upsertWarehouseTelemetryPoints(toUpsert);
-      lastChartSyncAtByRange.set(timeRange, Date.now());
+      lastExtSyncAtByRange.set(rangeKey, Date.now());
       return count;
     } catch (err: any) {
-      logger.warn({ err: err.message, timeRange }, "Warehouse 7 operator chart sync skipped");
+      logger.warn({ err: err?.message, rangeKey }, "Warehouse 7 External API v1 history sync skipped");
       return 0;
     } finally {
-      inFlightChartSyncByRange.delete(timeRange);
+      inFlightExtSyncByRange.delete(rangeKey);
     }
   })();
 
-  inFlightChartSyncByRange.set(timeRange, task);
+  inFlightExtSyncByRange.set(rangeKey, task);
   return task;
-}
-
-async function syncStatsChartCustomToDb(
-  cfg: Warehouse7Config,
-  startStr: string,
-  endStr: string,
-  knownDevices?: Warehouse7DeviceSnapshot[]
-): Promise<number> {
-  if (cfg.authMode !== "login" || !cfg.username || !cfg.password) return 0;
-  const pool = getPostgresPool();
-  const compIds = new Set<number>();
-  const devList = knownDevices && knownDevices.length > 0 ? knownDevices : liveState.devices;
-  for (const d of devList) {
-    if (d.idWh && d.idWh > 1) compIds.add(d.idWh);
-  }
-  if (compIds.size === 0) {
-    const dbComps = await pool
-      .query(
-        `SELECT DISTINCT id_wh FROM warehouse_telemetry WHERE unit_id = $1 AND id_wh IS NOT NULL AND id_wh > 1`,
-        [WAREHOUSE7_UNIT_ID]
-      )
-      .catch(() => ({ rows: [] }));
-    for (const r of dbComps.rows) {
-      if (r.id_wh) compIds.add(Number(r.id_wh));
-    }
-  }
-  if (compIds.size === 0) return 0;
-
-  const toUpsert: HourlyTelemetryPointInput[] = [];
-  for (const compId of compIds) {
-    try {
-      const res = await callWarehouseApi(
-        cfg,
-        `/api/sensor/analytics/v2/stats-chart?id_wh=${compId}&filter=custom&start=${encodeURIComponent(startStr)}&end=${encodeURIComponent(endStr)}`
-      );
-      const chartArr = Array.isArray(res?.chart) ? res.chart : [];
-      const devMatch = devList.find((d) => d.idWh === compId);
-      const deviceId = String(res?.id_device || devMatch?.deviceId || `COMP-${compId}`);
-      const fullLoc = devMatch?.fullLocation || deviceId;
-      const shortLoc = devMatch?.shortLocation || shortenLocationLabel(fullLoc, deviceId);
-      const devLabel = devMatch?.sensorTag
-        ? `${shortLoc} (${deviceId} - ${devMatch.sensorTag})`
-        : `${shortLoc} (${deviceId})`;
-
-      for (const pt of chartArr) {
-        const rawT = pt?.t_stamp || pt?.time || pt?.recorded_at || pt?.date;
-        const rawTemp = pt?.suhu ?? pt?.avg_suhu ?? pt?.temp;
-        const suhuNum = rawTemp !== null && rawTemp !== undefined ? Number(rawTemp) : NaN;
-        const tStampStr = normalizeHourlyStampStr(rawT);
-        if (!Number.isFinite(suhuNum) || !tStampStr) continue;
-        const rawH = pt?.humi ?? pt?.avg_humi;
-        const humiNum = rawH !== null && rawH !== undefined && Number.isFinite(Number(rawH)) ? Number(rawH) : null;
-        toUpsert.push({
-          idWh: compId,
-          nmGudang: cfg.nmGudang,
-          deviceId,
-          deviceLabel: devLabel,
-          locationLabel: fullLoc,
-          tStampStr,
-          suhu: Number(suhuNum.toFixed(2)),
-          humi: humiNum !== null ? Number(humiNum.toFixed(2)) : null,
-          baterai: null,
-          isOnline: true
-        });
-      }
-    } catch {
-      // Non-fatal fallback
-    }
-  }
-  return upsertWarehouseTelemetryPoints(toUpsert);
 }
 
 export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
@@ -847,123 +915,71 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
   isPollInFlight = true;
 
   try {
+    await seedDeviceMetaCacheFromDb();
     const cfg = await getWarehouse7Config();
-    const hasAuth = Boolean(
-      (cfg.authMode === "api_key" && cfg.apiKey) ||
-      (cfg.authMode === "login" && cfg.username && cfg.password) ||
-      cfg.apiKey
-    );
 
-    if (!hasAuth) {
+    if (!cfg.apiKey) {
       liveState = {
         ...liveState,
         configured: false,
         connected: false,
-        connectionError: "API Key / Kredensial server Gudang 7 (172.16.4.122:8002) belum dikonfigurasi.",
+        connectionError: "X-Api-Key server Gudang 7 (172.16.4.122:8002) belum dikonfigurasi.",
         limits: { minTemp: cfg.minTemp, maxTemp: cfg.maxTemp }
       };
       return liveState;
     }
 
-    let rawDevices: any[] = [];
+    const whNameEnc = encodeURIComponent(cfg.nmGudang);
+    // Lightweight 1s poll using strictly X-Api-Key endpoints (never /api/auth/login and never 11k-row /warehouses)
+    const [latestRes, statusRes] = await Promise.allSettled([
+      callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${whNameEnc}`),
+      callWarehouseApi(cfg, "/api/ext/v1/devices/status")
+    ]);
+
+    if (latestRes.status === "rejected" && statusRes.status === "rejected") {
+      throw latestRes.reason || statusRes.reason || new Error("Gagal terhubung ke External API v1 Gudang 7.");
+    }
+
+    const latestList = latestRes.status === "fulfilled" && Array.isArray(latestRes.value) ? latestRes.value : [];
+    const statusList =
+      statusRes.status === "fulfilled" && Array.isArray(statusRes.value)
+        ? statusRes.value.filter((d: any) => isMatchingWarehouse7(d, cfg))
+        : [];
+
     const metaById = new Map<string, any>();
-    let avgTemp: number | null = null;
-    let avgHumi: number | null = null;
-    let deltaFromPrevious: number | null = null;
-
-    if (cfg.authMode === "login" && cfg.username && cfg.password) {
-      const [kpiRes, devRes] = await Promise.all([
-        callWarehouseApi(cfg, "/api/dashboard/operator/kpi").catch(() => null),
-        callWarehouseApi(cfg, "/api/dashboard/operator/devices-status")
-      ]);
-      const scopedName = String(devRes?.nm_gudang || cfg.nmGudang || "Gudang 7");
-      const devList = Array.isArray(devRes) ? devRes : (devRes?.devices || devRes?.data || []);
-      rawDevices = devList
-        .map((d: any) => (d && !d.nm_gudang ? { ...d, nm_gudang: scopedName } : d))
-        .filter((d: any) => isMatchingWarehouse7(d, cfg, scopedName));
-
-      if (kpiRes) {
-        const kpiObj = kpiRes.kpi || kpiRes;
-        const suhuNode = kpiObj?.suhu;
-        const humiNode = kpiObj?.humi;
-
-        if (suhuNode && typeof suhuNode === "object") {
-          if (suhuNode.avg_today !== null && suhuNode.avg_today !== undefined) {
-            avgTemp = Number(suhuNode.avg_today);
-          }
-          if (suhuNode.delta && suhuNode.delta.value !== null && suhuNode.delta.value !== undefined) {
-            const absDelta = Math.abs(Number(suhuNode.delta.value));
-            const dir = String(suhuNode.delta.direction || "").toLowerCase();
-            deltaFromPrevious = dir === "down" ? -absDelta : absDelta;
-          } else if (
-            suhuNode.avg_today !== null &&
-            suhuNode.avg_today !== undefined &&
-            suhuNode.avg_yesterday !== null &&
-            suhuNode.avg_yesterday !== undefined
-          ) {
-            deltaFromPrevious = Number((Number(suhuNode.avg_today) - Number(suhuNode.avg_yesterday)).toFixed(2));
-          }
-        } else {
-          avgTemp = kpiRes.avg_suhu ?? kpiRes.avg_temp ?? kpiRes.suhu_avg ?? null;
-          deltaFromPrevious = kpiRes.temp_delta ?? kpiRes.delta ?? kpiRes.diff_suhu ?? null;
-        }
-
-        if (humiNode && typeof humiNode === "object" && humiNode.avg_today !== null && humiNode.avg_today !== undefined) {
-          avgHumi = Number(humiNode.avg_today);
-        } else if (kpiRes.avg_humi !== undefined) {
-          avgHumi = kpiRes.avg_humi;
-        }
-      }
-    } else {
-      const whNameEnc = encodeURIComponent(cfg.nmGudang);
-      const [whItems, allStatus, latestWh] = await Promise.all([
-        callWarehouseApi(cfg, "/api/ext/v1/warehouses").catch(() => []),
-        callWarehouseApi(cfg, "/api/ext/v1/devices/status").catch(() => []),
-        callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${whNameEnc}`).catch(() => [])
-      ]);
-
-      const whMatches = (Array.isArray(whItems) ? whItems : []).filter((w: any) => isMatchingWarehouse7(w, cfg));
-      if (cfg.idWh === null && whMatches.length > 0 && whMatches[0].id_wh !== undefined) {
-        cfg.idWh = Number(whMatches[0].id_wh);
-      }
-
-      const statusList = (Array.isArray(allStatus) ? allStatus : []).filter((d: any) => isMatchingWarehouse7(d, cfg));
-      const latestList = Array.isArray(latestWh) ? latestWh : [];
-      for (const s of statusList) {
-        if (s.id_device) metaById.set(String(s.id_device), s);
-      }
-      for (const l of latestList) {
-        if (l.id_device) metaById.set(String(l.id_device), { ...metaById.get(String(l.id_device)), ...l });
-      }
-      rawDevices = Array.from(metaById.values());
-
-      if (cfg.idWh !== null) {
-        const sum = await callWarehouseApi(cfg, `/api/ext/v1/summary?id_wh=${cfg.idWh}`).catch(() => null);
-        if (sum) {
-          if (sum.avg_suhu_today !== null && sum.avg_suhu_today !== undefined) {
-            avgTemp = Number(sum.avg_suhu_today);
-          }
-          if (sum.avg_humi_today !== null && sum.avg_humi_today !== undefined) {
-            avgHumi = Number(sum.avg_humi_today);
-          }
-          if (
-            sum.suhu_comparison?.avg_today !== null &&
-            sum.suhu_comparison?.avg_today !== undefined &&
-            sum.suhu_comparison?.avg_yesterday !== null &&
-            sum.suhu_comparison?.avg_yesterday !== undefined
-          ) {
-            deltaFromPrevious = Number((Number(sum.suhu_comparison.avg_today) - Number(sum.suhu_comparison.avg_yesterday)).toFixed(2));
-          }
-        }
+    for (const s of statusList) {
+      if (s?.id_device) metaById.set(String(s.id_device).trim(), s);
+    }
+    for (const l of latestList) {
+      if (l?.id_device) {
+        const id = String(l.id_device).trim();
+        metaById.set(id, { ...metaById.get(id), ...l });
       }
     }
 
-    const devices = rawDevices.map((r) => mapRawDevice(r, cfg, metaById));
+    const rawDevices = Array.from(metaById.values());
+    const activeIds = rawDevices.map((d) => String(d.id_device || "").trim()).filter(Boolean);
+
+    // Refresh baterai, id_wh, and today-vs-yesterday summary at most once every 60s
+    await refreshExtMetadataAndSummaryIfStale(cfg, activeIds);
+
+    const devices = rawDevices
+      .map((r) => mapRawDevice(r, cfg, metaById))
+      .sort((a, b) => a.shortLocation.localeCompare(b.shortLocation) || a.deviceId.localeCompare(b.deviceId));
+
     const onlineDevices = devices.filter((d) => d.isOnline);
     const validTemps = devices.filter((d) => d.suhu !== null && (onlineDevices.length === 0 || d.isOnline));
-    if (avgTemp === null && validTemps.length > 0) {
-      avgTemp = Number((validTemps.reduce((acc, d) => acc + (d.suhu || 0), 0) / validTemps.length).toFixed(2));
-    }
+    const validHumis = devices.filter((d) => d.humi !== null && (onlineDevices.length === 0 || d.isOnline));
+
+    const avgTemp =
+      validTemps.length > 0
+        ? Number((validTemps.reduce((acc, d) => acc + (d.suhu || 0), 0) / validTemps.length).toFixed(2))
+        : summaryCache.avgTempToday;
+    const avgHumi =
+      validHumis.length > 0
+        ? Number((validHumis.reduce((acc, d) => acc + (d.humi || 0), 0) / validHumis.length).toFixed(2))
+        : summaryCache.avgHumiToday;
+    const deltaFromPrevious = summaryCache.deltaFromPrevious;
 
     const nowIso = new Date().toISOString();
     liveState = {
@@ -985,12 +1001,11 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
     await persistHourlyWarehouseTelemetry(devices, cfg);
     await syncWarehouseAlarms(devices, cfg);
 
-    // Background-sync last 30 days of hourly readings from operator chart every 10 minutes
-    if (cfg.authMode === "login") {
-      const lastSync = lastChartSyncAtByRange.get("1_month") || 0;
-      if (Date.now() - lastSync > 10 * 60 * 1000) {
-        syncOperatorChartToDb(cfg, "1_month", devices).catch(() => {});
-      }
+    // Background-sync last 48 hours of readings via External API v1 every 10 minutes
+    const lastBgSync = lastExtSyncAtByRange.get("bg_48h") || 0;
+    if (Date.now() - lastBgSync > 10 * 60 * 1000) {
+      const syncedNowMs = getSyncedNow().getTime();
+      syncExtTelemetryRangeToDb(cfg, "bg_48h", syncedNowMs - 48 * 3600 * 1000, syncedNowMs, devices).catch(() => {});
     }
 
     const io = getSocketServer();
@@ -1022,13 +1037,13 @@ export function startWarehouse7Polling() {
   pollingTimer = setInterval(() => {
     pollWarehouse7Once().catch(() => {});
   }, 1000);
-  logger.info("Warehouse 7 real-time 1s poller started");
+  logger.info("Warehouse 7 real-time 1s poller started (External API v1 X-Api-Key mode)");
 }
 
 export function getWarehouse7LiveOverview(): Promise<Warehouse7OverviewState> {
   return getWarehouse7Config().then((cfg) => {
     liveState.limits = { minTemp: cfg.minTemp, maxTemp: cfg.maxTemp };
-    liveState.configured = Boolean(cfg.apiKey || (cfg.username && cfg.password));
+    liveState.configured = Boolean(cfg.apiKey);
     return liveState;
   });
 }
@@ -1038,59 +1053,42 @@ export async function testWarehouse7Connection(overrideCfg?: Partial<Warehouse7C
   const cfg: Warehouse7Config = {
     ...baseCfg,
     ...overrideCfg,
+    authMode: "api_key",
+    username: "",
+    password: "",
     baseUrl: String(overrideCfg?.baseUrl ?? baseCfg.baseUrl).replace(/\/+$/, ""),
-    apiKey: overrideCfg?.apiKey === "__KEEP__" ? baseCfg.apiKey : (overrideCfg?.apiKey ?? baseCfg.apiKey),
-    password: overrideCfg?.password === "__KEEP__" ? baseCfg.password : (overrideCfg?.password ?? baseCfg.password)
+    apiKey: overrideCfg?.apiKey === "__KEEP__" ? baseCfg.apiKey : (overrideCfg?.apiKey ?? baseCfg.apiKey).trim()
   };
 
-  if (cfg.authMode === "login" && cfg.username && cfg.password) {
-    const prevCookie = sessionCookie;
-    const prevExp = sessionCookieExpiresAt;
-    const prevMeta = sessionUserMeta;
-    sessionCookie = null;
-    sessionCookieExpiresAt = 0;
-    sessionUserMeta = null;
+  // Use lightweight /api/ext/v1/standards (24 rows, unique warehouses) + /devices/status + /telemetry/latest
+  const [standards, status, latestWh] = await Promise.all([
+    callWarehouseApi(cfg, "/api/ext/v1/standards"),
+    callWarehouseApi(cfg, "/api/ext/v1/devices/status").catch(() => []),
+    callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${encodeURIComponent(cfg.nmGudang)}`).catch(() => [])
+  ]);
 
-    try {
-      await ensureLoginCookie(cfg);
-      const detectedUserIdWh = (sessionUserMeta as { idWh?: number | null } | null)?.idWh ?? 1;
-
-      const devRes = await callWarehouseApi(cfg, "/api/dashboard/operator/devices-status");
-      const devList = Array.isArray(devRes) ? devRes : (devRes?.devices || devRes?.data || []);
-      const detectedName = String(devRes?.nm_gudang || cfg.nmGudang || "Gudang 7");
-      const gudangIdsRes = await callWarehouseApi(cfg, "/api/warehouse/gudang-ids").catch(() => null);
-
-      let warehouses: Array<{ id_wh: number; nm_gudang: string }> = Array.isArray(gudangIdsRes) ? gudangIdsRes : [];
-      if (warehouses.length === 0) {
-        warehouses = [
-          {
-            id_wh: detectedUserIdWh,
-            nm_gudang: detectedName
-          }
-        ];
+  const whMap = new Map<string, { id_wh: number; nm_gudang: string }>();
+  if (Array.isArray(standards)) {
+    for (const row of standards) {
+      if (row?.nm_gudang && row?.id_wh !== undefined) {
+        const key = String(row.nm_gudang).trim().toLowerCase();
+        if (!whMap.has(key)) {
+          whMap.set(key, { id_wh: Number(row.id_wh), nm_gudang: String(row.nm_gudang).trim() });
+        }
       }
-
-      return {
-        ok: true,
-        mode: "login",
-        warehouses,
-        devicesCount: devList.length,
-        detectedName
-      };
-    } finally {
-      sessionCookie = prevCookie;
-      sessionCookieExpiresAt = prevExp;
-      sessionUserMeta = prevMeta;
     }
   }
 
-  const warehouses = await callWarehouseApi(cfg, "/api/ext/v1/warehouses");
-  const status = await callWarehouseApi(cfg, "/api/ext/v1/devices/status").catch(() => []);
+  const wh7Count = Array.isArray(latestWh) && latestWh.length > 0
+    ? latestWh.length
+    : (Array.isArray(status) ? status.filter((d: any) => isMatchingWarehouse7(d, cfg)).length : 0);
+
   return {
     ok: true,
-    mode: "api_key",
-    warehouses: Array.isArray(warehouses) ? warehouses : [],
-    devicesCount: Array.isArray(status) ? status.length : 0
+    mode: "api_key" as const,
+    warehouses: Array.from(whMap.values()),
+    devicesCount: wh7Count,
+    totalActiveDevices: Array.isArray(status) ? status.length : 0
   };
 }
 
@@ -1149,84 +1147,19 @@ export async function getWarehouse7Trend(params: {
 
   let dbRes = await queryWarehouse7DbRows(fromStr, toStr);
 
-  // Sync missing historical hours cleanly into warehouse_telemetry (primary hourly DB table)
-  const hasAuth = Boolean(
-    (cfg.authMode === "api_key" && cfg.apiKey) ||
-    (cfg.authMode === "login" && cfg.username && cfg.password) ||
-    cfg.apiKey
-  );
-
-  if (hasAuth && cfg.authMode === "login" && cfg.username && cfg.password) {
+  // Sync missing historical hours cleanly from External API v1 (/api/ext/v1/telemetry) using X-Api-Key
+  if (cfg.apiKey) {
+    const rangeKey = params.filter === "custom" ? `custom:${params.start}_${params.end}` : params.filter;
     const expectedMinRows = params.filter === "1d" ? 12 : params.filter === "7d" ? 96 : params.filter === "1m" ? 300 : 4;
-    if (params.filter !== "custom") {
-      const opRange = params.filter === "1d" ? "1_day" : params.filter === "7d" ? "7_days" : "1_month";
-      const ageMs = Date.now() - (lastChartSyncAtByRange.get(opRange) || 0);
-      if (dbRes.rows.length < expectedMinRows) {
-        const upserted = await syncOperatorChartToDb(cfg, opRange);
-        if (upserted > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-      } else if (ageMs > 120_000) {
-        syncOperatorChartToDb(cfg, opRange).catch(() => {});
-      }
-    } else if (params.start && params.end) {
-      let syncedAny = 0;
-      const within30Days = syncedNow.getTime() - startMs <= 31 * 24 * 3600 * 1000;
-      const todayWib = getWibDateTime(syncedNow).dateStr;
-      if (params.start === todayWib && params.end === todayWib) {
-        const ageDayMs = Date.now() - (lastChartSyncAtByRange.get("1_day") || 0);
-        if (dbRes.rows.length < 4) {
-          syncedAny += await syncOperatorChartToDb(cfg, "1_day");
-          if (syncedAny > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-        } else if (ageDayMs > 120_000) {
-          syncOperatorChartToDb(cfg, "1_day").catch(() => {});
-        }
-      }
-      if (within30Days && dbRes.rows.length < expectedMinRows) {
-        syncedAny += await syncOperatorChartToDb(cfg, "1_month");
-        if (syncedAny > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-      }
-      if (dbRes.rows.length < expectedMinRows) {
-        const customSynced = await syncStatsChartCustomToDb(cfg, params.start, params.end);
-        if (customSynced > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-      }
-    }
-  } else if (hasAuth && cfg.authMode === "api_key" && cfg.apiKey && dbRes.rows.length < (params.filter === "1d" ? 12 : 48)) {
-    try {
-      const startIso = `${getWibDateTime(new Date(startMs)).dateStr}T${String(getWibDateTime(new Date(startMs)).hour).padStart(2, "0")}:00:00`;
-      const endIso = `${getWibDateTime(new Date(endMs)).dateStr}T${String(getWibDateTime(new Date(endMs)).hour).padStart(2, "0")}:59:59`;
-      const extRows = await callWarehouseApi(
-        cfg,
-        `/api/ext/v1/telemetry?nm_gudang=${encodeURIComponent(cfg.nmGudang)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}&limit=1000`
-      ).catch(() => []);
+    const ageMs = Date.now() - (lastExtSyncAtByRange.get(rangeKey) || 0);
 
-      if (Array.isArray(extRows) && extRows.length > 0) {
-        const toUpsert: HourlyTelemetryPointInput[] = [];
-        for (const r of extRows) {
-          if (!r?.id_device || r.suhu === null || r.suhu === undefined || !r.recorded_at) continue;
-          const hourStr = normalizeHourlyStampStr(r.recorded_at);
-          if (!hourStr) continue;
-          const devId = String(r.id_device);
-          const liveMatch = liveState.devices.find((d) => d.deviceId === devId);
-          const devLabel = liveMatch
-            ? `${liveMatch.shortLocation} (${devId}${liveMatch.sensorTag ? ` - ${liveMatch.sensorTag}` : ""})`
-            : devId;
-          toUpsert.push({
-            idWh: liveMatch?.idWh ?? (r.id_wh !== undefined ? Number(r.id_wh) : cfg.idWh),
-            nmGudang: cfg.nmGudang,
-            deviceId: devId,
-            deviceLabel: devLabel,
-            locationLabel: liveMatch?.fullLocation || devId,
-            tStampStr: hourStr,
-            suhu: Number(r.suhu),
-            humi: r.humi !== null && r.humi !== undefined ? Number(r.humi) : null,
-            baterai: r.baterai !== null && r.baterai !== undefined ? Number(r.baterai) : null,
-            isOnline: true
-          });
-        }
-        const upserted = await upsertWarehouseTelemetryPoints(toUpsert);
-        if (upserted > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-      }
-    } catch {
-      // Non-fatal fallback
+    if (dbRes.rows.length < expectedMinRows) {
+      const upserted = await syncExtTelemetryRangeToDb(cfg, rangeKey, startMs, endMs);
+      if (upserted > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
+    } else if (ageMs > 120_000) {
+      // Background refresh recent hours without blocking chart response
+      const refreshStart = params.filter === "custom" ? startMs : Math.max(startMs, endMs - 48 * 3600 * 1000);
+      syncExtTelemetryRangeToDb(cfg, rangeKey, refreshStart, endMs).catch(() => {});
     }
   }
 

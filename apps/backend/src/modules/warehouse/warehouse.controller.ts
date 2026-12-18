@@ -99,10 +99,10 @@ export const updateWh7ConfigHandler = async (req: Request, res: Response, next: 
     const body = req.body || {};
     const saved = await saveWarehouse7Config({
       baseUrl: body.baseUrl,
-      authMode: body.authMode,
+      authMode: "api_key",
       apiKey: body.apiKey,
-      username: body.username,
-      password: body.password,
+      username: "",
+      password: "",
       idWh: body.idWh,
       nmGudang: body.nmGudang,
       minTemp: body.minTemp,

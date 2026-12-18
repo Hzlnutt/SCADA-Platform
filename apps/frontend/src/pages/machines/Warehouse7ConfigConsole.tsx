@@ -8,11 +8,9 @@ import Warehouse7AlarmToast, { type Warehouse7AlarmToastData } from "../../compo
 
 interface Wh7ConfigData {
   baseUrl: string;
-  authMode: "api_key" | "login";
+  authMode: "api_key";
   hasApiKey: boolean;
   apiKeyMasked: string;
-  username: string;
-  hasPassword: boolean;
   idWh: number | null;
   nmGudang: string;
   minTemp: number;
@@ -33,13 +31,9 @@ export default function Warehouse7ConfigConsole() {
   const [discoveredWarehouses, setDiscoveredWarehouses] = useState<Array<{ id_wh: number; nm_gudang: string }>>([]);
 
   const [baseUrl, setBaseUrl] = useState("http://172.16.4.122:8002");
-  const [authMode, setAuthMode] = useState<"api_key" | "login">("login");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [hasStoredApiKey, setHasStoredApiKey] = useState(false);
   const [maskedKey, setMaskedKey] = useState("");
-  const [username, setUsername] = useState("");
-  const [passwordInput, setPasswordInput] = useState("");
-  const [hasStoredPassword, setHasStoredPassword] = useState(false);
   const [idWh, setIdWh] = useState<string>("");
   const [nmGudang, setNmGudang] = useState("Gudang 7");
   const [minTemp, setMinTemp] = useState<string>("24");
@@ -51,11 +45,8 @@ export default function Warehouse7ConfigConsole() {
       .then((res) => {
         if (res?.data) {
           setBaseUrl(res.data.baseUrl || "http://172.16.4.122:8002");
-          setAuthMode(res.data.authMode === "login" ? "login" : "api_key");
           setHasStoredApiKey(Boolean(res.data.hasApiKey));
           setMaskedKey(res.data.apiKeyMasked || "");
-          setUsername(res.data.username || "");
-          setHasStoredPassword(Boolean(res.data.hasPassword));
           setIdWh(res.data.idWh !== null && res.data.idWh !== undefined ? String(res.data.idWh) : "");
           setNmGudang(res.data.nmGudang || "Gudang 7");
           setMinTemp(String(res.data.minTemp ?? 24));
@@ -109,10 +100,8 @@ export default function Warehouse7ConfigConsole() {
     try {
       const payload = {
         baseUrl: baseUrl.trim(),
-        authMode,
+        authMode: "api_key" as const,
         apiKey: apiKeyInput.trim() ? apiKeyInput.trim() : hasStoredApiKey ? "__KEEP__" : "",
-        username: username.trim(),
-        password: passwordInput ? passwordInput : hasStoredPassword ? "__KEEP__" : "",
         idWh: idWh.trim() ? Number(idWh.trim()) : null,
         nmGudang: nmGudang.trim() || "Gudang 7",
         minTemp: parsedMin,
@@ -122,10 +111,8 @@ export default function Warehouse7ConfigConsole() {
       if (res?.data) {
         setHasStoredApiKey(Boolean(res.data.hasApiKey));
         setMaskedKey(res.data.apiKeyMasked || "");
-        setHasStoredPassword(Boolean(res.data.hasPassword));
       }
       setApiKeyInput("");
-      setPasswordInput("");
       setStatusMsg({
         type: "ok",
         text:
@@ -151,10 +138,9 @@ export default function Warehouse7ConfigConsole() {
     try {
       const payload = {
         baseUrl: baseUrl.trim(),
-        authMode,
+        authMode: "api_key" as const,
         apiKey: apiKeyInput.trim() ? apiKeyInput.trim() : hasStoredApiKey ? "__KEEP__" : "",
-        username: username.trim(),
-        password: passwordInput ? passwordInput : hasStoredPassword ? "__KEEP__" : ""
+        nmGudang: nmGudang.trim() || "Gudang 7"
       };
       const res = await postJson<{
         success: boolean;
@@ -301,71 +287,35 @@ export default function Warehouse7ConfigConsole() {
                 <label className="block text-sm font-bold text-[#002b5c] dark:text-slate-200 mb-1.5">
                   {t("warehouse7.authModeLabel", "Mode Autentikasi API")}
                 </label>
-                <select
-                  value={authMode}
-                  onChange={(e) => setAuthMode(e.target.value as "api_key" | "login")}
-                  className="w-full px-3.5 py-2 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
-                >
-                  <option value="login">{t("warehouse7.authLoginOption", "Login Akun Gudang (/api/auth/login)")}</option>
-                  <option value="api_key">{t("warehouse7.authApiKeyOption", "External API Key (Header X-Api-Key)")}</option>
-                </select>
+                <div className="w-full px-3.5 py-2 rounded-lg border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-sm font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                  <span>{t("warehouse7.authApiKeyOption", "External API Key (Header X-Api-Key)")}</span>
+                </div>
                 <span className="mt-1 block text-xs text-[#47729f] dark:text-slate-400">
-                  {t("warehouse7.authHintLogin", "Gunakan username & password operator (mis. gudang7).")}
+                  {language === "en"
+                    ? "Uses /api/ext/v1/* with X-Api-Key header directly — no login POST or session rate limit."
+                    : "Menggunakan endpoint /api/ext/v1/* via header X-Api-Key langsung tanpa login POST."}
                 </span>
               </div>
             </div>
 
-            {authMode === "api_key" ? (
-              <div>
-                <label className="block text-sm font-bold text-[#002b5c] dark:text-slate-200 mb-1.5">
-                  {t("warehouse7.apiKeyLabel", "X-Api-Key")}{" "}
-                  {hasStoredApiKey && (
-                    <span className="text-emerald-600 dark:text-emerald-400 font-normal">
-                      ({t("warehouse7.savedBadge", "Tersimpan")}: {maskedKey})
-                    </span>
-                  )}
-                </label>
-                <input
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="X-Api-Key"
-                  className="w-full px-3.5 py-2 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
-                />
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-bold text-[#002b5c] dark:text-slate-200 mb-1.5">
-                    {t("warehouse7.usernameLabel", "Username")}
-                  </label>
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="gudang7"
-                    className="w-full px-3.5 py-2 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-bold text-[#002b5c] dark:text-slate-200 mb-1.5">
-                    {t("warehouse7.passwordLabel", "Password")}{" "}
-                    {hasStoredPassword && (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-normal">
-                        ({t("warehouse7.savedBadge", "Tersimpan")})
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    type="password"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder={hasStoredPassword ? "••••••••" : "Password"}
-                    className="w-full px-3.5 py-2 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
-                  />
-                </div>
-              </div>
-            )}
+            <div>
+              <label className="block text-sm font-bold text-[#002b5c] dark:text-slate-200 mb-1.5">
+                {t("warehouse7.apiKeyLabel", "X-Api-Key")}{" "}
+                {hasStoredApiKey && (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-normal">
+                    ({t("warehouse7.savedBadge", "Tersimpan")}: {maskedKey})
+                  </span>
+                )}
+              </label>
+              <input
+                type="password"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder={hasStoredApiKey ? "Biarkan kosong untuk mempertahankan API Key tersimpan" : "wh_ext_..."}
+                className="w-full px-3.5 py-2 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
+              />
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -376,11 +326,13 @@ export default function Warehouse7ConfigConsole() {
                   type="number"
                   value={idWh}
                   onChange={(e) => setIdWh(e.target.value)}
-                  placeholder="1"
+                  placeholder="2689"
                   className="w-full px-3.5 py-2 rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1f6fb5]"
                 />
                 <span className="mt-1 block text-xs text-[#47729f] dark:text-slate-400">
-                  {t("warehouse7.idWhHint", "Login operator gudang7 bernilai 1.")}
+                  {language === "en"
+                    ? "Auto-resolved from active Gudang 7 compartments (e.g. 2689)."
+                    : "Otomatis terdeteksi dari kompartemen aktif Gudang 7 (mis. 2689)."}
                 </span>
               </div>
 
