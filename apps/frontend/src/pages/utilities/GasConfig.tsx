@@ -518,12 +518,10 @@ export default function GasConfig() {
                     </span>
                   </div>
                   <div className="mt-1 font-mono text-sm font-extrabold text-slate-900 dark:text-white">
-                    1 + ({formatIdNum(GAS_K_COEFF, 3)} × P)
+                    {formatIdNum(GAS_K_COEFF, 3)}
                   </div>
                   <div className="mt-0.5 text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
-                    {plcOnline && liveKFactor !== null
-                      ? `Live: ${formatIdNum(liveKFactor, 4)} (P=${formatIdNum(livePressureBar ?? 0, 2)})`
-                      : "Ref P=2,50 bar → K=1,005"}
+                    Konstan K = 1,005 (PGN/CNG)
                   </div>
                 </div>
 
@@ -588,7 +586,7 @@ export default function GasConfig() {
                 </div>
                 <div className="space-y-1.5 font-mono text-[11px] sm:text-xs">
                   <div className="rounded-lg bg-white/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-slate-100 overflow-x-auto scrollbar-thin whitespace-nowrap">
-                    <span className="font-extrabold text-sky-600 dark:text-sky-400">VB</span> = V Total × ((1,01325 + P) / 1,01325) × ((273 + 27) / (273 + Tavg)) × (1 + 0,002 × P)
+                    <span className="font-extrabold text-sky-600 dark:text-sky-400">VB</span> = V Total × ((1,01325 + P) / 1,01325) × ((273 + 27) / (273 + Tavg)) × 1,005
                   </div>
                   <div className="rounded-lg bg-white/90 dark:bg-slate-900 border border-amber-300/70 dark:border-amber-800/60 px-3 py-2 text-slate-900 dark:text-slate-100 overflow-x-auto scrollbar-thin whitespace-nowrap">
                     <span className="font-extrabold text-amber-600 dark:text-amber-400">MMBTU</span> = (35,3147 / 1) × (

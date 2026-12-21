@@ -491,9 +491,9 @@ export default function GasOverview() {
       },
       {
         key: "kfactor",
-        parameter: "Factor K (1+0,002×P)",
-        valueText: kFactor !== null ? formatIdNum(kFactor, 4) : "—",
-        standardText: "1 + 0,002×P",
+        parameter: "Factor K (Konstan)",
+        valueText: kFactor !== null ? formatIdNum(kFactor, 3) : "—",
+        standardText: "1,005 (Konstan)",
         hasData: kFactor !== null,
         ok: kFactor !== null && kFactor >= 1.0 && kFactor <= 1.05,
         isLive: kFactor !== null

@@ -11,18 +11,18 @@
 // =============================================================================
 // Official PT Widatra Bhakti Gas Supply Contract & Excel Formula Constants
 //   VB    = V_Total × ((1.01325 + P) / 1.01325) × ((273 + TB) / (273 + Tavg)) × K
-//   K     = 1 + (0.002 × P)                                  (FIXED formula)
+//   K     = 1.005                                            (FIXED constant)
 //   MMBTU = (35.3147 / 1) × (GHV / 1,000,000) × VB           (GHV editable monthly)
 // =============================================================================
 export const GAS_PB_BAR = 1.01325;         // Base atmospheric pressure (bar) — FIXED
 export const GAS_TB_C = 27;                // Base temperature (°C, 273 + 27 = 300 K) — FIXED
-export const GAS_K_COEFF = 0.002;          // K = 1 + (0.002 × P) — FIXED formula
+export const GAS_K_FACTOR = 1.005;         // Compressibility factor K — FIXED constant
+export const GAS_K_COEFF = GAS_K_FACTOR;   // Backward-compatible alias
 export const GAS_M3_TO_SCF = 35.3147;      // Cubic meter to SCF conversion factor — FIXED
 export const DEFAULT_GAS_GHV = 1030.9822;  // Gross Heating Value (BTU/SCF) from PT. Pertagas Niaga
 
-export function computeGasKFactor(pressureBar: number | null): number | null {
-  if (pressureBar === null || !Number.isFinite(pressureBar)) return null;
-  return Number((1 + GAS_K_COEFF * pressureBar).toFixed(6));
+export function computeGasKFactor(_pressureBar?: number | null): number {
+  return GAS_K_FACTOR;
 }
 
 export function computeGasCorrectionFactor(
@@ -31,11 +31,10 @@ export function computeGasCorrectionFactor(
 ): number | null {
   if (pressureBar === null || !Number.isFinite(pressureBar)) return null;
   const tAvg = tempC !== null && Number.isFinite(tempC) ? tempC : GAS_TB_C;
-  const k = 1 + GAS_K_COEFF * pressureBar;
   const factor =
     ((GAS_PB_BAR + pressureBar) / GAS_PB_BAR) *
     ((273 + GAS_TB_C) / (273 + tAvg)) *
-    k;
+    GAS_K_FACTOR;
   return Number(factor.toFixed(6));
 }
 
