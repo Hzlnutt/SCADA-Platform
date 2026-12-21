@@ -35,6 +35,10 @@ import {
   GAS_M3_TO_SCF,
   DEFAULT_GAS_GHV
 } from "../../utils/gasFormula";
+import {
+  getAllEquipmentRunningHoursMap,
+  getEquipmentTotalRunningHours
+} from "../telemetry/running-hours.service";
 
 // Zod schemas for validation
 const machinePayloadSchema = z.object({
@@ -1076,12 +1080,8 @@ export const getRhTasksHandler = async (req: Request, res: Response, next: NextF
   try {
     const pool = getPostgresPool();
 
-    // 1. Fetch current running hours for ALL components from database
-    const rhRes = await pool.query("SELECT tag_id, total_running_hours FROM equipment_running_hours");
-    const runningHoursMap = rhRes.rows.reduce((acc, row) => {
-      acc[row.tag_id] = parseFloat(row.total_running_hours);
-      return acc;
-    }, {} as Record<string, number>);
+    // 1. Fetch current live running hours for ALL components from unified `equipment_run_sessions`
+    const runningHoursMap = await getAllEquipmentRunningHoursMap();
 
     // 2. Fetch the active task rules templates from global_configs (expanded to 28 components)
     const ruleRes = await pool.query("SELECT value FROM global_configs WHERE key = $1", ["rh_task_rules"]);
@@ -1381,14 +1381,11 @@ export const completeRhTaskHandler = async (req: Request, res: Response, next: N
       "Panel": "cooling-water/panel"
     };
 
-    // Get current actual running hours for the motorKey
+    // Get current actual live running hours for the motorKey from unified `equipment_run_sessions`
     const tagId = MOTOR_KEY_TO_TAG_ID[task.motor_key];
     let actualRh = 0.0;
     if (tagId) {
-      const rhRes = await pool.query("SELECT total_running_hours FROM equipment_running_hours WHERE tag_id = $1", [tagId]);
-      if (rhRes.rows.length > 0) {
-        actualRh = parseFloat(rhRes.rows[0].total_running_hours);
-      }
+      actualRh = await getEquipmentTotalRunningHours(tagId);
     }
     if (actualRh === 0.0) {
       actualRh = task.actual_hours_at_trigger || task.target_hours;

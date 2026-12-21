@@ -19,6 +19,11 @@ import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTel
 import { computeGasMmbtu } from "../../utils/gasFormula";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
 import { buildMaskedReportColumnSql, getReportCategoryParams, ReportTelemetryColumn } from "./report-parameter-cutoffs";
+import {
+  getAllEquipmentRunningHoursMap,
+  getWibCalendarParts,
+  queryEquipmentMonthlyRunHours
+} from "../telemetry/running-hours.service";
 
 export const getAnalyticsSummaryHandler = async (
   _req: Request,
@@ -303,13 +308,27 @@ export const getRunningHoursHandler = async (
   next: NextFunction
 ) => {
   try {
-    const pool = getPostgresPool();
-    const result = await pool.query("SELECT tag_id, total_running_hours FROM equipment_running_hours");
-    const runningHoursMap = result.rows.reduce((acc, row) => {
-      acc[row.tag_id] = parseFloat(row.total_running_hours);
-      return acc;
-    }, {} as Record<string, number>);
+    const runningHoursMap = await getAllEquipmentRunningHoursMap();
     res.json({ data: runningHoursMap });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getRunningHoursDailyHandler = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const tagId = String(req.query.tagId || "").trim();
+    if (!tagId) {
+      return res.status(400).json({ error: "Query parameter 'tagId' is required." });
+    }
+    const rawMonth = String(req.query.month || "").trim();
+    const targetMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : getWibCalendarParts().monthIso;
+    const data = await queryEquipmentMonthlyRunHours(tagId, targetMonth);
+    res.json({ data });
   } catch (err) {
     next(err);
   }

@@ -5,6 +5,7 @@ import {
   getWaterAnalyticsHandler,
   getGasAnalyticsHandler,
   getRunningHoursHandler,
+  getRunningHoursDailyHandler,
   getBillingAnalyticsHandler,
   getPowerMetersLatestHandler,
   getPowerMeterHistoryHandler,
@@ -44,6 +45,7 @@ analyticsRouter.get("/analytics/solar/weather", getSolarWeatherHandler);
 analyticsRouter.get("/analytics/water", getWaterAnalyticsHandler);
 analyticsRouter.get("/analytics/gas", getGasAnalyticsHandler);
 analyticsRouter.get("/analytics/running-hours", getRunningHoursHandler);
+analyticsRouter.get("/analytics/running-hours/daily", getRunningHoursDailyHandler);
 analyticsRouter.get("/analytics/billing", getBillingAnalyticsHandler);
 
 

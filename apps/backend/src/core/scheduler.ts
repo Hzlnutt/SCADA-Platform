@@ -43,7 +43,7 @@ export {
 };
 
 
-import { updateRunningHours } from "../modules/telemetry/running-hours.service";
+import { recordEquipmentRunTick } from "../modules/telemetry/running-hours.service";
 import { ingestTelemetry } from "../modules/telemetry/telemetry.service";
 import { ingestAlarmEvents } from "../modules/alarms/alarms.service";
 import { publishAlarmEvents } from "../services/alarms.publisher";
@@ -5255,10 +5255,14 @@ let cachedCoolingConfigs: {
 
 let lastCoolingMinuteStr = "";
 
+let coolingPollInFlight = false;
+
 export const startCoolingTowerPolling = () => {
   if (coolingPollingInterval) return;
 
   const poll = async () => {
+    if (coolingPollInFlight) return;
+    coolingPollInFlight = true;
     try {
       const pool = getPostgresPool();
       const now = Date.now();
@@ -5499,12 +5503,23 @@ export const startCoolingTowerPolling = () => {
         logger.error({ err }, "Failed to evaluate sensor rules for polled points");
       });
 
-      // Update running hours
-      const statusPoints = points.filter(p => p.meta.tagId.includes("status"));
+      // Update unified equipment_run_sessions (strict online check, offline grace, zero race conditions)
+      const statusPoints = points.filter(
+        (p) => p.meta.tagId.includes("status") || p.meta.tagId.endsWith("_pump")
+      );
       for (const p of statusPoints) {
-        const isRunning = p.value === 1 || p.value === true;
-        updateRunningHours(p.meta.tagId, isRunning, ts).catch((err) => {
-          logger.error({ err, tagId: p.meta.tagId }, "Failed to update running hours from scheduler");
+        const isOnline = p.quality === "good" && p.value !== null && p.value !== undefined;
+        const isRunning = isOnline && (p.value === 1 || p.value === true);
+        recordEquipmentRunTick({
+          tagId: p.meta.tagId,
+          unitId: "cooling-water-1",
+          category: "cooling_tower",
+          isOnline,
+          isRunning,
+          timestamp: ts,
+          source: "live_poll",
+          offlineGraceMs: 10_000,
+          maxTickGapMs: 20_000
         });
       }
 
@@ -5547,6 +5562,8 @@ export const startCoolingTowerPolling = () => {
         });
       }
       logger.error({ err }, "Cooling tower API polling failed");
+    } finally {
+      coolingPollInFlight = false;
     }
   };
 

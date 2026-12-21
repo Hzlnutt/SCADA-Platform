@@ -2,7 +2,7 @@ import { getMongoDb } from "../../database/mongo";
 import { getPostgresPool } from "../../database/postgres";
 import { TELEMETRY_COLLECTION } from "../../database/collections";
 import type { TelemetryPointInput } from "./telemetry.validation";
-import { updateRunningHours } from "./running-hours.service";
+import { recordEquipmentRunTick } from "./running-hours.service";
 import { getUsdIdrRateForDate } from "../../services/exchange-rate.service";
 import { defaultGasConfig } from "../config/config.controller";
 import { computeGasMmbtu } from "../../utils/gasFormula";
@@ -161,14 +161,22 @@ export const ingestTelemetry = async (points: TelemetryPointInput[]) => {
 
 
 
-  // Update running hours for status points
-  const statusPoints = points.filter(p => p.tagId && p.tagId.includes("status"));
+  // Update unified equipment_run_sessions for status points (strict online/quality validation)
+  const statusPoints = points.filter((p) => p.tagId && (p.tagId.includes("status") || p.tagId.endsWith("_pump")));
   for (const p of statusPoints) {
-    const isRunning = p.value === 1 || p.value === true || String(p.value).toLowerCase() === "on";
+    const isOnline = p.quality !== "bad" && p.value !== null && p.value !== undefined && p.value !== "";
+    const isRunning =
+      isOnline && (p.value === 1 || p.value === true || String(p.value).toLowerCase() === "on");
     const ts = p.ts ? new Date(p.ts) : new Date();
-    // Use background promise, don't block request response cycle
-    updateRunningHours(p.tagId, isRunning, ts).catch((err) => {
-      console.error(`Failed to update running hours during ingest for ${p.tagId}:`, err);
+    recordEquipmentRunTick({
+      tagId: p.tagId,
+      unitId: p.unit || p.deviceId,
+      isOnline,
+      isRunning,
+      timestamp: ts,
+      source: "ingest",
+      offlineGraceMs: 30_000,
+      maxTickGapMs: 90_000
     });
   }
 

@@ -234,21 +234,118 @@ export const ensurePostgresTables = async () => {
       CREATE INDEX IF NOT EXISTS idx_raw_water_hourly_ts
         ON raw_water_telemetry (t_stamp DESC);
 
-      -- DEEP WELL PUMP RUN HOURS (Event-sourced ON->OFF sessions triggered by PM293 live status)
-      CREATE TABLE IF NOT EXISTS water_pump_run_sessions (
+      -- UNIFIED EQUIPMENT RUN HOURS SESSIONS (Event-sourced ON->OFF sessions for Cooling Tower, Water DW-3, Boiler, HVAC, etc.)
+      CREATE TABLE IF NOT EXISTS equipment_run_sessions (
         id SERIAL PRIMARY KEY,
-        pump_id VARCHAR(40) NOT NULL DEFAULT 'DW-3',
+        tag_id VARCHAR(120) NOT NULL,
+        unit_id VARCHAR(60) NOT NULL DEFAULT 'general',
+        category VARCHAR(40) NOT NULL DEFAULT 'equipment',
         started_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
         ended_at TIMESTAMP WITHOUT TIME ZONE,
-        duration_seconds NUMERIC(12,2) NOT NULL DEFAULT 0,
-        source VARCHAR(20) NOT NULL DEFAULT 'live_1s',
+        duration_seconds NUMERIC(14,2) NOT NULL DEFAULT 0,
+        source VARCHAR(30) NOT NULL DEFAULT 'live',
         created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      CREATE INDEX IF NOT EXISTS idx_water_pump_sessions_pump_start
-        ON water_pump_run_sessions (pump_id, started_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_water_pump_sessions_pump_end
-        ON water_pump_run_sessions (pump_id, ended_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_eq_run_sessions_tag_start
+        ON equipment_run_sessions (tag_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_eq_run_sessions_tag_end
+        ON equipment_run_sessions (tag_id, ended_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_eq_run_sessions_unit_start
+        ON equipment_run_sessions (unit_id, started_at DESC);
     `);
+
+    // Atomic idempotent migration 1: migrate legacy `water_pump_run_sessions` -> unified `equipment_run_sessions`
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF to_regclass('public.water_pump_run_sessions') IS NOT NULL THEN
+          EXECUTE $mig$
+            INSERT INTO equipment_run_sessions (
+              tag_id, unit_id, category, started_at, ended_at, duration_seconds, source, created_at
+            )
+            SELECT
+              CASE
+                WHEN UPPER(s.pump_id) = 'DW-3' THEN 'water/dw3_pump'
+                ELSE 'water/' || LOWER(REGEXP_REPLACE(s.pump_id, '[^a-zA-Z0-9]+', '_', 'g'))
+              END,
+              CASE
+                WHEN UPPER(s.pump_id) = 'DW-3' THEN 'water-dw3'
+                ELSE 'water'
+              END,
+              'water_pump',
+              s.started_at,
+              s.ended_at,
+              CASE
+                WHEN s.duration_seconds IS NULL OR s.duration_seconds = 'NaN'::numeric THEN 0
+                ELSE GREATEST(0, s.duration_seconds)
+              END,
+              COALESCE(s.source, 'live_1s'),
+              COALESCE(s.created_at, CURRENT_TIMESTAMP)
+            FROM water_pump_run_sessions s
+            WHERE NOT EXISTS (
+              SELECT 1
+              FROM equipment_run_sessions e
+              WHERE e.tag_id = CASE
+                WHEN UPPER(s.pump_id) = 'DW-3' THEN 'water/dw3_pump'
+                ELSE 'water/' || LOWER(REGEXP_REPLACE(s.pump_id, '[^a-zA-Z0-9]+', '_', 'g'))
+              END
+                AND e.started_at = s.started_at
+            )
+          $mig$;
+          EXECUTE 'DROP TABLE water_pump_run_sessions';
+        END IF;
+      END $$;
+    `).catch((err) => {
+      logger.warn({ err: (err as any)?.message }, "water_pump_run_sessions migration note");
+    });
+
+    // Atomic idempotent migration 2: migrate legacy `equipment_running_hours` cumulative totals -> `equipment_run_sessions`
+    // Preserves 100% of historical lifetime hours as zero-width `legacy_carryover` records (never fabricates fake daily bars)
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF to_regclass('public.equipment_running_hours') IS NOT NULL THEN
+          EXECUTE $mig$
+            INSERT INTO equipment_run_sessions (
+              tag_id, unit_id, category, started_at, ended_at, duration_seconds, source
+            )
+            SELECT
+              r.tag_id,
+              CASE
+                WHEN r.tag_id LIKE 'cooling-water/%' THEN 'cooling-water-1'
+                WHEN r.tag_id LIKE 'water/%' THEN 'water-dw3'
+                WHEN r.tag_id LIKE 'boiler/%' THEN 'boiler-5'
+                WHEN r.tag_id LIKE 'hvac/%' THEN split_part(r.tag_id, '/', 2)
+                ELSE 'general'
+              END,
+              CASE
+                WHEN r.tag_id LIKE 'cooling-water/%' THEN 'cooling_tower'
+                WHEN r.tag_id LIKE 'water/%' THEN 'water_pump'
+                WHEN r.tag_id LIKE 'boiler/%' THEN 'boiler'
+                WHEN r.tag_id LIKE 'hvac/%' THEN 'hvac'
+                ELSE 'equipment'
+              END,
+              COALESCE(r.last_changed_at, NOW() AT TIME ZONE 'Asia/Jakarta'),
+              COALESCE(r.last_changed_at, NOW() AT TIME ZONE 'Asia/Jakarta'),
+              ROUND((GREATEST(0, r.total_running_hours) * 3600.0)::numeric, 2),
+              'legacy_carryover'
+            FROM equipment_running_hours r
+            WHERE r.total_running_hours IS NOT NULL
+              AND r.total_running_hours <> 'NaN'::numeric
+              AND r.total_running_hours > 0
+              AND NOT EXISTS (
+                SELECT 1
+                FROM equipment_run_sessions e
+                WHERE e.tag_id = r.tag_id
+                  AND e.source = 'legacy_carryover'
+              )
+          $mig$;
+          EXECUTE 'DROP TABLE equipment_running_hours';
+        END IF;
+      END $$;
+    `).catch((err) => {
+      logger.warn({ err: (err as any)?.message }, "equipment_running_hours migration note");
+    });
 
     // Idempotent migration: align existing raw_water tables to pure 5 raw endpoint parameters (no derived/updated_at columns)
     await pool.query(`
@@ -472,14 +569,7 @@ export const ensurePostgresTables = async () => {
       ALTER TABLE boiler5_telemetry ADD COLUMN IF NOT EXISTS feed_pump2_4 BOOLEAN;
     `);
     
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS equipment_running_hours (
-        tag_id VARCHAR(100) PRIMARY KEY,
-        total_running_hours NUMERIC NOT NULL DEFAULT 0.0,
-        last_state BOOLEAN NOT NULL DEFAULT FALSE,
-        last_changed_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+    // Note: legacy `equipment_running_hours` is atomically migrated into `equipment_run_sessions` above.
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS global_configs (
