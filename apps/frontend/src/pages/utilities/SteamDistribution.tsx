@@ -124,6 +124,20 @@ interface SteamDistributionSummary {
   };
 }
 
+interface SteamFlowTrendPoint {
+  ts: number;
+  steamFlowB5: number;
+  steamFlowST4: number;
+  steamFlowST5: number;
+  steamFlowWT: number;
+  steamFlowHotLoop: number;
+  headerPressure: number | null;
+  tempSteamB5: number | null;
+}
+
+type FlowTrendRange = "live" | "1h" | "6h" | "24h" | "7d";
+type FlowTrendView = "all_flows" | "source_vs_dist" | "header_pt";
+
 function formatWibTimestamp(tsMs: number): string {
   return new Date(tsMs).toLocaleString("id-ID", {
     timeZone: "Asia/Jakarta",
@@ -155,8 +169,39 @@ export default function SteamDistribution() {
   const [selectedYear, setSelectedYear] = useState<string>(() => getWibYearStr());
   const [trendMode, setTrendMode] = useState<"summary" | "byAsset">("summary");
   const [ytdChartMode, setYtdChartMode] = useState<"monthlyBar" | "donut">("monthlyBar");
-  const [zoomView, setZoomView] = useState<"diagram" | "trend" | "ytd" | null>(null);
+  const [zoomView, setZoomView] = useState<"diagram" | "flowTrend" | "trend" | "ytd" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
+
+  // Time-series Flow Trend state (Historical PostgreSQL + Live Socket.IO)
+  const [flowRange, setFlowRange] = useState<FlowTrendRange>("1h");
+  const [flowView, setFlowView] = useState<FlowTrendView>("all_flows");
+  const [flowPoints, setFlowPoints] = useState<SteamFlowTrendPoint[]>([]);
+  const [flowLoading, setFlowLoading] = useState<boolean>(true);
+  const flowRangeRef = useRef<FlowTrendRange>(flowRange);
+
+  useEffect(() => {
+    flowRangeRef.current = flowRange;
+  }, [flowRange]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFlowLoading(true);
+    getJson<{ range: string; bucketMinutes: number; points: SteamFlowTrendPoint[] }>(
+      `/config/boiler/trend?range=${flowRange}`
+    )
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.points)) {
+          setFlowPoints(res.points);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setFlowLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [flowRange]);
 
   const [distSummary, setDistSummary] = useState<SteamDistributionSummary | null>(null);
 
@@ -247,6 +292,52 @@ export default function SteamDistribution() {
         setLiveHlFlow(toNum(d.flowHotLoop_5));
         setLiveHlPress(toNum(d.pressHotLoop_5));
         setLiveHlTemp(toNum(d.tempHotLoop_5));
+
+        const nowMs = payload.ts || Date.now();
+        const livePt: SteamFlowTrendPoint = {
+          ts: nowMs,
+          steamFlowB5: Number((toNum(d.flowSteamB5_5 ?? d.flowSteamB5) ?? 0).toFixed(1)),
+          steamFlowST4: Number((toNum(d.flowST4_5) ?? 0).toFixed(1)),
+          steamFlowST5: Number((toNum(d.flowST5_5) ?? 0).toFixed(1)),
+          steamFlowWT: Number((toNum(d.flowWT_5) ?? 0).toFixed(1)),
+          steamFlowHotLoop: Number((toNum(d.flowHotLoop_5) ?? 0).toFixed(1)),
+          headerPressure: toNum(d.headerPressure_5 ?? d.headerPressure),
+          tempSteamB5: toNum(d.tempSteamB5_5 ?? d.tempSteamB5)
+        };
+
+        setFlowPoints((prev) => {
+          const activeRange = flowRangeRef.current;
+          const stepMs =
+            activeRange === "live"
+              ? 5000
+              : activeRange === "1h"
+                ? 60_000
+                : activeRange === "6h"
+                  ? 5 * 60_000
+                  : activeRange === "24h"
+                    ? 15 * 60_000
+                    : 60 * 60_000;
+          const maxPoints =
+            activeRange === "live"
+              ? 120
+              : activeRange === "1h"
+                ? 65
+                : activeRange === "6h"
+                  ? 78
+                  : activeRange === "24h"
+                    ? 100
+                    : 172;
+
+          if (prev.length === 0) return [livePt];
+          const last = prev[prev.length - 1];
+          if (nowMs - last.ts >= stepMs) {
+            const next = [...prev, livePt];
+            return next.length > maxPoints ? next.slice(next.length - maxPoints) : next;
+          }
+          const updated = prev.slice(0, -1);
+          updated.push({ ...livePt, ts: last.ts });
+          return updated;
+        });
       } else {
         setPlcOnline(false);
       }
@@ -418,6 +509,283 @@ export default function SteamDistribution() {
     ],
     [plcOnline, liveSteamFlowB5Kgh, liveHeaderPressBar, liveSt4Flow, liveSt5Flow, liveWtFlow, liveHlFlow]
   );
+
+  // ── Time-Series Flow Trend (Live + PostgreSQL) ──
+  const flowTrendLabels = useMemo(
+    () =>
+      flowPoints.map((pt) => {
+        const d = new Date(pt.ts);
+        if (flowRange === "live") {
+          return d.toLocaleTimeString("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false
+          });
+        }
+        if (flowRange === "7d") {
+          return d.toLocaleString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false
+          });
+        }
+        return d.toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        });
+      }),
+    [flowPoints, flowRange]
+  );
+
+  const flowTrendData = useMemo<ChartData<"line">>(() => {
+    const showDots = flowPoints.length <= 36;
+    if (flowView === "header_pt") {
+      return {
+        labels: flowTrendLabels,
+        datasets: [
+          {
+            label: "Header Pressure (bar)",
+            data: flowPoints.map((p) => p.headerPressure ?? 0),
+            borderColor: "#0284c7",
+            backgroundColor: "rgba(2, 132, 199, 0.14)",
+            borderWidth: 2,
+            tension: 0.3,
+            fill: true,
+            pointRadius: showDots ? 2.5 : 0,
+            yAxisID: "y"
+          },
+          {
+            label: "Steam Temp B5 (°C)",
+            data: flowPoints.map((p) => p.tempSteamB5 ?? 0),
+            borderColor: "#f97316",
+            backgroundColor: "rgba(249, 115, 22, 0.08)",
+            borderWidth: 2,
+            tension: 0.3,
+            fill: false,
+            pointRadius: showDots ? 2.5 : 0,
+            yAxisID: "y1"
+          }
+        ]
+      };
+    }
+
+    if (flowView === "source_vs_dist") {
+      return {
+        labels: flowTrendLabels,
+        datasets: [
+          {
+            label: "Boiler-5 Source (kg/h)",
+            data: flowPoints.map((p) => p.steamFlowB5),
+            borderColor: "#0284c7",
+            backgroundColor: "rgba(2, 132, 199, 0.14)",
+            borderWidth: 2.3,
+            tension: 0.3,
+            fill: true,
+            pointRadius: showDots ? 2.5 : 0,
+            yAxisID: "y"
+          },
+          {
+            label: isEn ? "Total Distributed (kg/h)" : "Total Distribusi (kg/h)",
+            data: flowPoints.map((p) =>
+              Number((p.steamFlowST4 + p.steamFlowST5 + p.steamFlowWT + p.steamFlowHotLoop).toFixed(1))
+            ),
+            borderColor: "#10b981",
+            backgroundColor: "rgba(16, 185, 129, 0.10)",
+            borderWidth: 2.2,
+            tension: 0.3,
+            fill: true,
+            pointRadius: showDots ? 2.5 : 0,
+            yAxisID: "y"
+          }
+        ]
+      };
+    }
+
+    return {
+      labels: flowTrendLabels,
+      datasets: [
+        {
+          label: "Boiler-5 (kg/h)",
+          data: flowPoints.map((p) => p.steamFlowB5),
+          borderColor: "#0f172a",
+          backgroundColor: "transparent",
+          borderWidth: 2,
+          borderDash: [5, 4],
+          tension: 0.3,
+          fill: false,
+          pointRadius: 0,
+          yAxisID: "y"
+        },
+        {
+          label: "ST-4 (kg/h)",
+          data: flowPoints.map((p) => p.steamFlowST4),
+          borderColor: "#0284c7",
+          backgroundColor: "rgba(2, 132, 199, 0.10)",
+          borderWidth: 2,
+          tension: 0.3,
+          fill: false,
+          pointRadius: showDots ? 2 : 0,
+          yAxisID: "y"
+        },
+        {
+          label: "ST-5 (kg/h)",
+          data: flowPoints.map((p) => p.steamFlowST5),
+          borderColor: "#0ea5e9",
+          backgroundColor: "rgba(14, 165, 233, 0.10)",
+          borderWidth: 2,
+          tension: 0.3,
+          fill: false,
+          pointRadius: showDots ? 2 : 0,
+          yAxisID: "y"
+        },
+        {
+          label: "WT (kg/h)",
+          data: flowPoints.map((p) => p.steamFlowWT),
+          borderColor: "#10b981",
+          backgroundColor: "rgba(16, 185, 129, 0.10)",
+          borderWidth: 2,
+          tension: 0.3,
+          fill: false,
+          pointRadius: showDots ? 2 : 0,
+          yAxisID: "y"
+        },
+        {
+          label: "Hot Loop (kg/h)",
+          data: flowPoints.map((p) => p.steamFlowHotLoop),
+          borderColor: "#f97316",
+          backgroundColor: "rgba(249, 115, 22, 0.10)",
+          borderWidth: 2,
+          tension: 0.3,
+          fill: false,
+          pointRadius: showDots ? 2 : 0,
+          yAxisID: "y"
+        }
+      ]
+    };
+  }, [flowPoints, flowTrendLabels, flowView, isEn]);
+
+  const flowTrendOptions = useMemo<ChartOptions<"line">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 180 },
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: {
+          position: "top",
+          labels: {
+            usePointStyle: true,
+            boxWidth: 8,
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 11, weight: "bold" }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          callbacks: {
+            label: (ctx) => {
+              const unit =
+                flowView === "header_pt"
+                  ? ctx.datasetIndex === 0
+                    ? "bar"
+                    : "°C"
+                  : "kg/h";
+              return `${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 1)} ${unit}`;
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: {
+            maxTicksLimit: 12,
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10, family: "IBM Plex Mono" }
+          }
+        },
+        y: {
+          type: "linear",
+          display: true,
+          position: "left",
+          beginAtZero: flowView !== "header_pt",
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10, family: "IBM Plex Mono" },
+            callback: (val) => (flowView === "header_pt" ? `${val} bar` : `${val} kg/h`)
+          }
+        },
+        ...(flowView === "header_pt"
+          ? {
+              y1: {
+                type: "linear" as const,
+                display: true,
+                position: "right" as const,
+                grid: { drawOnChartArea: false },
+                ticks: {
+                  color: isDark ? "#fb923c" : "#ea580c",
+                  font: { size: 10, family: "IBM Plex Mono" },
+                  callback: (val: string | number) => `${val} °C`
+                }
+              }
+            }
+          : {})
+      }
+    }),
+    [isDark, flowView, externalTooltipHandler]
+  );
+
+  const flowTrendSummary = useMemo(() => {
+    const avg = (arr: number[]) => (arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
+    const peak = (arr: number[]) => (arr.length > 0 ? Math.max(...arr) : 0);
+    if (flowView === "header_pt") {
+      const pVals = flowPoints.map((p) => p.headerPressure).filter((v): v is number => v !== null);
+      const tVals = flowPoints.map((p) => p.tempSteamB5).filter((v): v is number => v !== null);
+      return [
+        {
+          label: "Header Pressure (Avg / Peak)",
+          val: pVals.length ? `${formatIdNum(avg(pVals), 2)} / ${formatIdNum(peak(pVals), 2)} bar` : "—",
+          color: "text-sky-600 dark:text-sky-400"
+        },
+        {
+          label: "Steam Temp B5 (Avg / Peak)",
+          val: tVals.length ? `${formatIdNum(avg(tVals), 1)} / ${formatIdNum(peak(tVals), 1)} °C` : "—",
+          color: "text-orange-600 dark:text-orange-400"
+        },
+        {
+          label: "Sample Points",
+          val: `${flowPoints.length} ${isEn ? "pts" : "titik"}`,
+          color: "text-emerald-600 dark:text-emerald-400"
+        }
+      ];
+    }
+    const b5Vals = flowPoints.map((p) => p.steamFlowB5);
+    const distVals = flowPoints.map((p) => p.steamFlowST4 + p.steamFlowST5 + p.steamFlowWT + p.steamFlowHotLoop);
+    const stVals = flowPoints.map((p) => p.steamFlowST4 + p.steamFlowST5);
+    return [
+      {
+        label: "Boiler-5 Flow (Avg / Peak)",
+        val: flowPoints.length ? `${formatIdNum(avg(b5Vals), 1)} / ${formatIdNum(peak(b5Vals), 1)} kg/h` : "—",
+        color: "text-sky-600 dark:text-sky-400"
+      },
+      {
+        label: "Total Distributed (Avg / Peak)",
+        val: flowPoints.length ? `${formatIdNum(avg(distVals), 1)} / ${formatIdNum(peak(distVals), 1)} kg/h` : "—",
+        color: "text-emerald-600 dark:text-emerald-400"
+      },
+      {
+        label: "ST-4 + ST-5 Flow (Avg / Peak)",
+        val: flowPoints.length ? `${formatIdNum(avg(stVals), 1)} / ${formatIdNum(peak(stVals), 1)} kg/h` : "—",
+        color: "text-amber-600 dark:text-amber-400"
+      }
+    ];
+  }, [flowPoints, flowView, isEn]);
 
   // ── Chart 1 (Row 3 Right): Daily Steam Trend per Month ──
   const dailyBuckets = distSummary?.monthlyDaily?.days ?? [];
@@ -1290,6 +1658,110 @@ export default function SteamDistribution() {
         {renderDistributionDiagram(100)}
       </section>
 
+      {/* ── Row 2B: Time-Series Steam Flow Trend (Live Socket.IO + PostgreSQL History) ── */}
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100 truncate">
+              {isEn ? "Steam Flow Time-Series Trend (Realtime & History)" : "Tren Time-Series Flow Steam (Realtime & Histori)"}
+            </h3>
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300 border border-slate-200/80 dark:border-sky-800/60 whitespace-nowrap">
+              {flowPoints.length} {isEn ? "points" : "titik"} · Socket.IO + DB
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[10.5px] font-bold">
+              {(
+                [
+                  { id: "all_flows", label: isEn ? "All Lines (kg/h)" : "Semua Jalur (kg/h)" },
+                  { id: "source_vs_dist", label: "B5 vs Distribusi" },
+                  { id: "header_pt", label: "Press & Temp" }
+                ] as { id: FlowTrendView; label: string }[]
+              ).map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setFlowView(v.id)}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                    flowView === v.id
+                      ? "bg-sky-600 text-white"
+                      : "text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[10.5px] font-bold">
+              {(
+                [
+                  { id: "live", label: "Live" },
+                  { id: "1h", label: "1 Jam" },
+                  { id: "6h", label: "6 Jam" },
+                  { id: "24h", label: "24 Jam" },
+                  { id: "7d", label: "7 Hari" }
+                ] as { id: FlowTrendRange; label: string }[]
+              ).map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setFlowRange(r.id)}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+                    flowRange === r.id
+                      ? "bg-amber-500 text-white"
+                      : "text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+
+            <GasLiveBadge online={plcOnline} compact />
+            {flowPoints.length > 0 && <GasZoomExpandButton onClick={() => setZoomView("flowTrend")} />}
+          </div>
+        </div>
+
+        <div className="p-4 space-y-3">
+          <div className="h-[280px] sm:h-[310px] w-full">
+            {flowLoading && flowPoints.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-slate-400 font-bold text-xs font-mono">
+                {isEn ? "Loading flow time-series..." : "Memuat tren flow time-series..."}
+              </div>
+            ) : flowPoints.length === 0 ? (
+              <GasNoApiEmptyState
+                title={isEn ? "No Flow Time-Series Data Yet" : "Belum Ada Data Flow Time-Series"}
+                description={
+                  isEn
+                    ? "Waiting for Boiler-5 / ST-4 / ST-5 / WT / Hot Loop flow telemetry."
+                    : "Menunggu data telemetri flow Boiler-5, ST-4, ST-5, WT, dan Hot Loop."
+                }
+              />
+            ) : (
+              <Line data={flowTrendData} options={flowTrendOptions} />
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {flowTrendSummary.map((item, idx) => (
+              <div
+                key={idx}
+                className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                  {item.label}
+                </span>
+                <span className={`font-mono text-xs sm:text-sm font-extrabold ${item.color}`}>
+                  {item.val}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* ── Row 3: SYMMETRICAL 5/7 SPLIT — Left (Steam Balance + Instrument Status) | Right (Daily Trend per Month) ── */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         <div className="xl:col-span-5 flex flex-col gap-4">
@@ -1727,6 +2199,20 @@ export default function SteamDistribution() {
         }
       >
         {renderDistributionDiagram(diagramZoom)}
+      </GasZoomModal>
+
+      <GasZoomModal
+        open={zoomView === "flowTrend"}
+        onClose={() => setZoomView(null)}
+        title={isEn ? "Steam Flow Time-Series Trend" : "Tren Time-Series Flow Steam"}
+        subtitle={isEn ? "Real-time & historical flow rate (kg/h) across Steam lines" : "Laju alir steam real-time & historis (kg/h) seluruh jalur"}
+        isLive={plcOnline}
+      >
+        {flowPoints.length > 0 && (
+          <div className="h-[62vh] min-h-[380px] w-full">
+            <Line data={flowTrendData} options={flowTrendOptions} />
+          </div>
+        )}
       </GasZoomModal>
 
       <GasZoomModal
