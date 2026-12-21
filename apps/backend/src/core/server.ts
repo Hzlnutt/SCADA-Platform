@@ -6,6 +6,7 @@ import { ensurePostgresTables } from "../database/postgres";
 import { createApp } from "./app";
 import { startScheduler } from "./scheduler";
 import { startRawWaterPoller } from "../services/raw-water.service";
+import { initWaterPm293RunHoursTracker } from "../services/water-pm293.service";
 import { createSocketServer } from "./socket";
 import { startDummyGenerator } from "../services/dummy.generator";
 
@@ -17,6 +18,7 @@ createSocketServer(httpServer);
 const start = async () => {
   await ensureMongoCollections();
   await ensurePostgresTables();
+  void initWaterPm293RunHoursTracker();
   startScheduler();
   startRawWaterPoller();
   if (env.dummyMode) {

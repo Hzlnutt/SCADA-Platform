@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bar, Line } from "react-chartjs-2";
+import { Bar, Doughnut, Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
 import {
@@ -30,7 +30,7 @@ import {
 } from "../../data/waterMockupData";
 import {
   fetchRawWaterOverview,
-  fetchWaterDistributionDaily,
+  fetchWaterDistributionSummary,
   getWibMonthIso,
   getWibTodayIso,
   getWibYearStr,
@@ -38,11 +38,40 @@ import {
   type RawWaterOverviewPayload,
   type WaterDailyLineEntry,
   type WaterDailyReportPayload,
+  type WaterDistributionSummaryPayload,
   type WaterPm293LivePayload
 } from "../../services/water.service";
 
 const MONTH_LABELS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const MONTH_LABELS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_FULL_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember"
+];
+const MONTH_FULL_EN = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
 
 function DistNodeIcon({ id }: { id: string }) {
   if (id.includes("hydrant")) {
@@ -116,33 +145,51 @@ export default function WaterDistribution() {
   const isEn = language === "en";
 
   const todayIso = useMemo(() => getWibTodayIso(), []);
+  const currentYearStr = useMemo(() => getWibYearStr(), []);
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getWibMonthIso());
   const [selectedYear, setSelectedYear] = useState<string>(() => getWibYearStr());
   const [trendMode, setTrendMode] = useState<"summary" | "byLine">("summary");
   const [ytdChartMode, setYtdChartMode] = useState<"monthlyBar" | "donut">("monthlyBar");
+  const [breakdownScope, setBreakdownScope] = useState<"ytd" | "month">("ytd");
   const [zoomView, setZoomView] = useState<"diagram" | "trend" | "ytd" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
 
-  // Manual user inputs from PostgreSQL for "Distribution Consumption (Today)"
+  // Manual user inputs from PostgreSQL (today table + selected month daily + YTD per-line summary)
   const [todayReport, setTodayReport] = useState<WaterDailyReportPayload | null>(null);
+  const [distSummary, setDistSummary] = useState<WaterDistributionSummaryPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Real Ignition /raw_water telemetry + PM293 (electric_ew22) + PostgreSQL integrated periods/daily/ytd
   const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
   const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
   const [pm293Live, setPm293Live] = useState<WaterPm293LivePayload | null>(null);
 
+  const selectedMonthNumStr = selectedMonth.slice(5, 7);
+  const selectedMonthIdx = Math.max(0, Math.min(11, (Number(selectedMonthNumStr) || 1) - 1));
+  const selectedMonthLabelFull = `${(isEn ? MONTH_FULL_EN : MONTH_FULL_ID)[selectedMonthIdx]} ${selectedYear}`;
+  const selectedMonthLabelShort = `${(isEn ? MONTH_LABELS_EN : MONTH_LABELS_ID)[selectedMonthIdx]} ${selectedYear}`;
+  const daysInSelectedMonth = useMemo(() => {
+    const y = Number(selectedYear) || Number(currentYearStr);
+    const m = selectedMonthIdx + 1;
+    return rawOverview?.monthlyDaily?.daysInMonth ?? new Date(Date.UTC(y, m, 0)).getUTCDate();
+  }, [rawOverview?.monthlyDaily?.daysInMonth, selectedYear, selectedMonthIdx, currentYearStr]);
+
   const loadTodayManualReport = useCallback(async () => {
     setLoadError(null);
     try {
-      const data = await fetchWaterDistributionDaily(todayIso);
-      setTodayReport(data);
+      const summary = await fetchWaterDistributionSummary({
+        date: todayIso,
+        month: selectedMonth,
+        year: selectedYear
+      });
+      setDistSummary(summary);
+      setTodayReport(summary.today);
     } catch (err: any) {
       setLoadError(
         err?.message ||
-          (isEn ? "Failed to load today's manual report." : "Gagal memuat input laporan harian hari ini.")
+          (isEn ? "Failed to load distribution manual report." : "Gagal memuat data input laporan distribusi air.")
       );
     }
-  }, [todayIso, isEn]);
+  }, [todayIso, selectedMonth, selectedYear, isEn]);
 
   useEffect(() => {
     void loadTodayManualReport();
@@ -366,7 +413,10 @@ export default function WaterDistribution() {
           callbacks: {
             title: (items) => {
               const idx = items[0]?.dataIndex;
-              const dayObj = idx !== undefined ? rawOverview?.monthlyDaily?.days[idx] : undefined;
+              const dayObj =
+                idx !== undefined
+                  ? (rawOverview?.monthlyDaily?.days[idx] ?? distSummary?.monthlyDailyTrend?.days[idx])
+                  : undefined;
               if (!dayObj) return "";
               const isProg = dayObj.date === todayIso;
               return `${isEn ? "Date" : "Tanggal"}: ${dayObj.date}${isProg ? (isEn ? " · Progressive" : " · Berjalan") : ""}`;
@@ -410,7 +460,7 @@ export default function WaterDistribution() {
         }
       }
     }),
-    [isDark, isEn, selectedMonth, rawOverview, todayIso, externalTooltipHandler]
+    [isDark, isEn, selectedMonth, rawOverview, distSummary, todayIso, externalTooltipHandler]
   );
 
   // ── Chart 2A: Real Monthly YTD Bar Chart (PostgreSQL raw_water ONLY) ──
@@ -503,9 +553,337 @@ export default function WaterDistribution() {
       ? Number((selectedMonthTotalM3 / activeDaysInMonth).toFixed(2))
       : null;
 
+  const activeMonthsInYear = rawOverview?.ytdMonthly?.months.filter((m) => m.hasData).length ?? 0;
+  const ytdMonthlyAvgM3 =
+    hasYtdMonthlyDb && activeMonthsInYear > 0
+      ? Number((rawOverview!.ytdMonthly.totalYtdM3 / activeMonthsInYear).toFixed(2))
+      : null;
+
+  const selectedMonthF2M3 = useMemo(() => {
+    if (!hasMonthlyDailyDb || !rawOverview?.monthlyDaily?.days) return null;
+    const active = rawOverview.monthlyDaily.days.filter((d) => d.hasData);
+    if (active.length === 0) return null;
+    return Number(active.reduce((sum, d) => sum + d.factory2M3, 0).toFixed(2));
+  }, [hasMonthlyDailyDb, rawOverview?.monthlyDaily]);
+
+  // ── Chart 2A-Monthly: Real Daily Stacked Bar Chart for Selected Month (Row 4 when filter = Monthly) ──
+  const monthlyDailyBarData = useMemo(() => {
+    if (!hasMonthlyDailyDb || !rawOverview?.monthlyDaily) return null;
+    const days = rawOverview.monthlyDaily.days;
+    return {
+      labels: days.map((d) => d.dayLabel),
+      datasets: [
+        {
+          label: "Factory 2 (m³)",
+          data: days.map((d) => (d.hasData ? d.factory2M3 : null)),
+          backgroundColor: "#0ea5e9",
+          borderRadius: 4
+        },
+        {
+          label: "WFIU3 / Fact-1 (m³)",
+          data: days.map((d) => (d.hasData ? d.factory1M3 : null)),
+          backgroundColor: "#10b981",
+          borderRadius: 4
+        }
+      ]
+    };
+  }, [hasMonthlyDailyDb, rawOverview]);
+
+  const monthlyDailyBarOptions = useMemo<ChartOptions<"bar">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { top: 8 } },
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: {
+          position: "top",
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            usePointStyle: true,
+            pointStyle: "circle",
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 11, weight: "bold" }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: (items) => {
+              const idx = items[0]?.dataIndex;
+              const dayObj = idx !== undefined ? rawOverview?.monthlyDaily?.days[idx] : undefined;
+              if (!dayObj) return `${items[0]?.label || ""} · ${selectedMonthLabelShort}`;
+              const isProg = dayObj.date === todayIso;
+              return `${isEn ? "Date" : "Tanggal"}: ${dayObj.date}${isProg ? (isEn ? " · Progressive" : " · Berjalan") : ""}`;
+            },
+            label: (ctx) => {
+              if (ctx.raw === null || ctx.raw === undefined) return "";
+              return `${ctx.dataset.label}: ${formatIdNum(Number(ctx.parsed.y ?? 0), 2)} m³`;
+            },
+            afterBody: (items) => {
+              const valid = items.filter((it) => it.raw !== null && it.raw !== undefined);
+              if (valid.length === 0) return [];
+              const total = valid.reduce((acc, it) => acc + Number(it.parsed.y ?? 0), 0);
+              return ["────", `Total: ${formatIdNum(total, 2)} m³`];
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          stacked: true,
+          grid: { display: false },
+          ticks: {
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 9.5, weight: "bold" },
+            autoSkip: false,
+            maxRotation: 0
+          },
+          title: {
+            display: true,
+            text: isEn ? `Day of Month (${selectedMonthLabelShort})` : `Tanggal (${selectedMonthLabelShort})`,
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10.5, weight: "bold" }
+          }
+        },
+        y: {
+          stacked: true,
+          beginAtZero: true,
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(148, 163, 184, 0.18)" },
+          ticks: { color: isDark ? "#94a3b8" : "#64748b", font: { size: 10.5, weight: "bold" } },
+          title: {
+            display: true,
+            text: isEn ? "Daily Total (m³)" : "Total Harian (m³)",
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 10.5, weight: "bold" }
+          }
+        }
+      }
+    }),
+    [isDark, isEn, rawOverview, selectedMonthLabelShort, todayIso, externalTooltipHandler]
+  );
+
+  // ── Chart 1B: Daily Trend Per Line (LIVE WFIU3 from RWU3 + Manual Inputs from water_distribution_daily_logs) ──
+  const perLineDailyTrendData = useMemo(() => {
+    if (trendMode !== "byLine") return null;
+    const rawDays = rawOverview?.monthlyDaily?.days ?? [];
+    const manDays = distSummary?.monthlyDailyTrend?.days ?? [];
+    const baseDays = rawDays.length > 0 ? rawDays : manDays;
+    if (baseDays.length === 0) return null;
+
+    const labels = baseDays.map((d) => d.dayLabel);
+    const manDayByDate = new Map(manDays.map((d) => [d.date, d]));
+    const rawDayByDate = new Map(rawDays.map((d) => [d.date, d]));
+
+    const datasets: Array<{
+      label: string;
+      data: (number | null)[];
+      borderColor: string;
+      backgroundColor: string;
+      borderWidth: number;
+      pointRadius: number;
+      pointHoverRadius: number;
+      pointBackgroundColor: string;
+      pointBorderColor: string;
+      pointBorderWidth: number;
+      tension: number;
+      spanGaps: boolean;
+      fill: boolean;
+    }> = [];
+
+    for (const def of WATER_DIST_LINE_DEFS) {
+      const isLiveWfiu3 = def.lineKey === "f1_wfiu3";
+      const series = baseDays.map((d) => {
+        if (isLiveWfiu3) {
+          const r = rawDayByDate.get(d.date);
+          if (r && r.hasData) return Number(r.factory1M3.toFixed(2));
+        }
+        const m = manDayByDate.get(d.date);
+        const v = m?.byLine?.[def.lineKey];
+        return v !== null && v !== undefined ? Number(v.toFixed(2)) : null;
+      });
+      if (!series.some((v) => v !== null && v > 0)) continue;
+
+      datasets.push({
+        label: isLiveWfiu3 ? `${def.label} (LIVE)` : def.label,
+        data: series,
+        borderColor: def.color,
+        backgroundColor: def.color,
+        borderWidth: isLiveWfiu3 ? 2.4 : 1.9,
+        pointRadius: 2.3,
+        pointHoverRadius: 4.8,
+        pointBackgroundColor: def.color,
+        pointBorderColor: isDark ? "#0f172a" : "#ffffff",
+        pointBorderWidth: 1.2,
+        tension: 0.28,
+        spanGaps: false,
+        fill: false
+      });
+    }
+
+    if (datasets.length === 0) return null;
+    return { labels, datasets };
+  }, [trendMode, rawOverview?.monthlyDaily, distSummary?.monthlyDailyTrend, isDark]);
+
+  // ── 15-Line Breakdown Map (LIVE WFIU3 + Manual Report Accumulation for YTD or Selected Month) ──
+  const wfiu3SelectedMonthM3 = useMemo(() => {
+    if (!hasMonthlyDailyDb || !rawOverview?.monthlyDaily?.days) return null;
+    const active = rawOverview.monthlyDaily.days.filter((d) => d.hasData);
+    if (active.length === 0) return null;
+    return Number(active.reduce((sum, d) => sum + d.factory1M3, 0).toFixed(2));
+  }, [hasMonthlyDailyDb, rawOverview?.monthlyDaily]);
+
+  const breakdownByLineMap = useMemo(() => {
+    const map = new Map<string, { totalM3: number | null; source: "live" | "manual" | "none" }>();
+    const manualList =
+      breakdownScope === "ytd"
+        ? (distSummary?.ytd?.byLine ?? [])
+        : (distSummary?.monthlyDailyTrend?.byLine ?? []);
+    const manualMap = new Map(manualList.map((b) => [b.lineKey, b.totalM3]));
+
+    for (const def of WATER_DIST_LINE_DEFS) {
+      if (def.lineKey === "f1_wfiu3") {
+        const liveVal =
+          breakdownScope === "ytd"
+            ? hasYtdMonthlyDb
+              ? rawOverview!.ytdMonthly.factory1YtdM3
+              : null
+            : wfiu3SelectedMonthM3;
+        if (liveVal !== null) {
+          map.set(def.lineKey, { totalM3: Number(liveVal.toFixed(2)), source: "live" });
+          continue;
+        }
+      }
+      const manVal = manualMap.get(def.lineKey) ?? null;
+      if (manVal !== null) {
+        map.set(def.lineKey, { totalM3: Number(manVal.toFixed(1)), source: "manual" });
+      } else {
+        map.set(def.lineKey, { totalM3: null, source: "none" });
+      }
+    }
+    return map;
+  }, [breakdownScope, distSummary, hasYtdMonthlyDb, rawOverview, wfiu3SelectedMonthM3]);
+
+  const breakdownCounts = useMemo(() => {
+    let f2Manual = 0;
+    let f1Manual = 0;
+    let f1Live = 0;
+    for (const def of WATER_DIST_LINE_DEFS) {
+      const entry = breakdownByLineMap.get(def.lineKey);
+      if (!entry || entry.totalM3 === null) continue;
+      if (def.group === "factory2") {
+        f2Manual += 1;
+      } else if (entry.source === "live") {
+        f1Live += 1;
+      } else {
+        f1Manual += 1;
+      }
+    }
+    return { f2Manual, f1Manual, f1Live };
+  }, [breakdownByLineMap]);
+
+  // ── Chart 2B: Line Donut (YTD or Selected Month — LIVE WFIU3 + Manual Lines) ──
+  const ytdDonutEntries = useMemo(() => {
+    const items: Array<{ lineKey: string; label: string; color: string; value: number; source: "live" | "manual" }> = [];
+    for (const def of WATER_DIST_LINE_DEFS) {
+      const entry = breakdownByLineMap.get(def.lineKey);
+      if (entry && entry.totalM3 !== null && entry.totalM3 > 0 && entry.source !== "none") {
+        items.push({
+          lineKey: def.lineKey,
+          label: def.label,
+          color: def.color,
+          value: entry.totalM3,
+          source: entry.source
+        });
+      }
+    }
+    return items.sort((a, b) => b.value - a.value);
+  }, [breakdownByLineMap]);
+
+  const ytdDonutTotalM3 = useMemo(
+    () => Number(ytdDonutEntries.reduce((s, it) => s + it.value, 0).toFixed(2)),
+    [ytdDonutEntries]
+  );
+
+  const ytdDonutData = useMemo(() => {
+    if (ytdDonutEntries.length === 0) return null;
+    return {
+      labels: ytdDonutEntries.map((it) => (it.source === "live" ? `${it.label} (LIVE)` : it.label)),
+      datasets: [
+        {
+          data: ytdDonutEntries.map((it) => it.value),
+          backgroundColor: ytdDonutEntries.map((it) => it.color),
+          borderColor: isDark ? "#0f172a" : "#ffffff",
+          borderWidth: 2,
+          hoverOffset: 6
+        }
+      ]
+    };
+  }, [ytdDonutEntries, isDark]);
+
+  const ytdDonutOptions = useMemo<ChartOptions<"doughnut">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: "62%",
+      plugins: {
+        legend: {
+          position: "right",
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            usePointStyle: true,
+            pointStyle: "circle",
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 10.5, weight: "bold" },
+            padding: 8
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          callbacks: {
+            title: (items) => {
+              const idx = items[0]?.dataIndex ?? -1;
+              const it = idx >= 0 ? ytdDonutEntries[idx] : null;
+              if (!it) return "";
+              const scopeLbl = breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelShort;
+              return `${it.label} (${scopeLbl})`;
+            },
+            label: (ctx) => {
+              const idx = ctx.dataIndex;
+              const it = ytdDonutEntries[idx];
+              if (!it) return "";
+              const pct = ytdDonutTotalM3 > 0 ? (it.value / ytdDonutTotalM3) * 100 : 0;
+              return `${formatIdNum(it.value, it.source === "live" ? 2 : 1)} m³ (${formatIdNum(pct, 1)}%)`;
+            },
+            afterBody: (items) => {
+              const idx = items[0]?.dataIndex ?? -1;
+              const it = idx >= 0 ? ytdDonutEntries[idx] : null;
+              if (!it) return [];
+              return [
+                it.source === "live"
+                  ? isEn
+                    ? "Source: LIVE RWU3 API"
+                    : "Sumber: LIVE API RWU3"
+                  : isEn
+                    ? "Source: Manual Report Input"
+                    : "Sumber: Input Manual Laporan"
+              ];
+            }
+          }
+        }
+      }
+    }),
+    [isDark, externalTooltipHandler, ytdDonutEntries, ytdDonutTotalM3, breakdownScope, selectedYear, selectedMonthLabelShort, isEn]
+  );
+
   const yearOptions = useMemo(() => {
     const cur = Number(getWibYearStr());
-    return [String(cur), String(cur - 1), String(cur - 2)];
+    return [String(cur), String(cur - 1), String(cur - 2), String(cur - 3)];
   }, []);
 
   // ── Water Distribution Flow Diagram (LIVE DW-3 / Factory-2 Tank-1&2 / Flowmeter; NO DUMMY VALUES!) ──
@@ -1106,8 +1484,8 @@ export default function WaterDistribution() {
           <div className="mt-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             {hasYearRawDb
               ? isEn
-                ? `Cumulative YTD ${selectedYear} (DB)`
-                : `Akumulasi YTD ${selectedYear} (DB)`
+                ? `Cumulative YTD ${currentYearStr} (DB)`
+                : `Akumulasi YTD ${currentYearStr} (DB)`
               : isEn
                 ? "No data recorded yet"
                 : "Belum ada data"}
@@ -1341,11 +1719,19 @@ export default function WaterDistribution() {
                 className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono font-bold text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
               />
               {trendMode === "byLine" ? (
-                <StaticApiBadge compact />
+                perLineDailyTrendData ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-extrabold uppercase whitespace-nowrap">
+                    LIVE + Manual
+                  </span>
+                ) : (
+                  <ManualDataBadge compact />
+                )
               ) : (
                 <WaterLiveBadge online={hasMonthlyDailyDb} compact />
               )}
-              {dailyTrendData && <ZoomExpandButton onClick={() => setZoomView("trend")} />}
+              {(trendMode === "byLine" ? perLineDailyTrendData : dailyTrendData) && (
+                <ZoomExpandButton onClick={() => setZoomView("trend")} />
+              )}
             </div>
           </div>
 
@@ -1383,14 +1769,20 @@ export default function WaterDistribution() {
 
             <div className="flex-1 min-h-[340px] w-full flex flex-col justify-center">
               {trendMode === "byLine" ? (
-                <WaterNoApiEmptyState
-                  title={isEn ? "Sub-Line Flowmeter API Disconnected" : "API Flowmeter Per Jalur Tidak Tersambung"}
-                  description={
-                    isEn
-                      ? "Individual flowmeter APIs for the 15 distribution sub-lines (incl. RW-1.3 & RW-2) are not connected yet — no telemetry data."
-                      : "API flowmeter untuk 15 jalur sub-distribusi (termasuk RW-1.3 & RW-2) belum tersambung — tidak ada data telemetri."
-                  }
-                />
+                perLineDailyTrendData ? (
+                  <div className="h-[340px] w-full">
+                    <Line data={perLineDailyTrendData} options={dailyTrendOptions} />
+                  </div>
+                ) : (
+                  <WaterNoApiEmptyState
+                    title={isEn ? `No Per-Line Data (${selectedMonth})` : `Belum Ada Data Per Jalur (${selectedMonth})`}
+                    description={
+                      isEn
+                        ? "Enter daily sub-line readings in Water Report (/air/laporan) to plot per-line trends alongside LIVE WFIU3."
+                        : "Isi catatan konsumsi harian di halaman Laporan Air (/air/laporan) untuk menampilkan tren per jalur bersama WFIU3 LIVE."
+                    }
+                  />
+                )
               ) : dailyTrendData ? (
                 <div className="h-[340px] w-full">
                   <Line data={dailyTrendData} options={dailyTrendOptions} />
@@ -1414,19 +1806,100 @@ export default function WaterDistribution() {
         </div>
       </section>
 
-      {/* ═══════════ ROW 4: TOTAL CONSUMPTION (REAL YTD — MONTHLY PER YEAR) ═══════════ */}
+      {/* ═══════════ ROW 4: TOTAL CONSUMPTION (FILTERABLE: YTD DEFAULT OR MONTHLY) ═══════════ */}
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-slate-100 truncate">
-              {isEn ? `Total Consumption (YTD ${selectedYear})` : `Total Konsumsi (YTD ${selectedYear})`}
+              {breakdownScope === "ytd"
+                ? isEn
+                  ? `Total Consumption (YTD ${selectedYear})`
+                  : `Total Konsumsi (YTD ${selectedYear})`
+                : isEn
+                  ? `Total Consumption (${selectedMonthLabelFull})`
+                  : `Total Konsumsi (${selectedMonthLabelFull})`}
             </h3>
             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 whitespace-nowrap">
-              {isEn ? "Monthly • Yearly Range (YTD)" : "Per Bulan • Range 1 Tahun (YTD)"}
+              {breakdownScope === "ytd"
+                ? isEn
+                  ? "Monthly • Yearly Range (YTD)"
+                  : "Per Bulan • Range 1 Tahun (YTD)"
+                : isEn
+                  ? `Daily • ${selectedMonthLabelShort}`
+                  : `Per Hari • ${selectedMonthLabelShort}`}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Period Filter: YTD (default) vs Bulanan */}
+            <div className="inline-flex rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 text-[10.5px] font-bold">
+              <button
+                type="button"
+                onClick={() => setBreakdownScope("ytd")}
+                className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
+                  breakdownScope === "ytd"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
+                }`}
+                title={isEn ? "Show full-year YTD consumption (default)" : "Tampilkan akumulasi 1 tahun penuh YTD (default)"}
+              >
+                YTD
+              </button>
+              <button
+                type="button"
+                onClick={() => setBreakdownScope("month")}
+                className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
+                  breakdownScope === "month"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
+                }`}
+                title={isEn ? "Filter consumption by a specific month" : "Filter konsumsi per bulan dan pilih bulan secara bebas"}
+              >
+                {isEn ? "Monthly" : "Bulanan"}
+              </button>
+            </div>
+
+            {/* Dynamic Period Picker: Month + Year when Monthly, Year only when YTD */}
+            {breakdownScope === "month" && (
+              <select
+                aria-label={isEn ? "Select Month" : "Pilih Bulan"}
+                value={selectedMonthNumStr}
+                onChange={(e) => {
+                  const mm = e.target.value;
+                  if (/^(0[1-9]|1[0-2])$/.test(mm)) {
+                    setSelectedMonth(`${selectedYear}-${mm}`);
+                  }
+                }}
+                className="rounded-lg border border-indigo-300/90 dark:border-indigo-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-900 dark:text-white focus:border-indigo-500 focus:outline-none cursor-pointer"
+              >
+                {(isEn ? MONTH_FULL_EN : MONTH_FULL_ID).map((label, idx) => {
+                  const mm = String(idx + 1).padStart(2, "0");
+                  return (
+                    <option key={mm} value={mm}>
+                      {label}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+            <select
+              aria-label={isEn ? "Select Year" : "Pilih Tahun"}
+              value={selectedYear}
+              onChange={(e) => {
+                const yr = e.target.value;
+                setSelectedYear(yr);
+                setSelectedMonth(`${yr}-${selectedMonthNumStr}`);
+              }}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-mono font-extrabold text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none cursor-pointer"
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {breakdownScope === "ytd" ? `YTD ${yr}` : yr}
+                </option>
+              ))}
+            </select>
+
+            {/* Chart Mode Toggle: Bar vs Line Donut */}
             <div className="inline-flex rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 text-[10.5px] font-bold">
               <button
                 type="button"
@@ -1437,7 +1910,13 @@ export default function WaterDistribution() {
                     : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
                 }`}
               >
-                {isEn ? "Monthly Bar (Jan–Dec)" : "Bar Bulanan (Jan–Des)"}
+                {breakdownScope === "ytd"
+                  ? isEn
+                    ? "Monthly Bar (Jan–Dec)"
+                    : "Bar Bulanan (Jan–Des)"
+                  : isEn
+                    ? `Daily Bar (01–${daysInSelectedMonth})`
+                    : `Bar Harian (01–${daysInSelectedMonth})`}
               </button>
               <button
                 type="button"
@@ -1448,63 +1927,105 @@ export default function WaterDistribution() {
                     : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
                 }`}
               >
-                {isEn ? "Line Donut (YTD)" : "Donut Jalur (YTD)"}
+                {isEn ? "Line Donut" : "Donut Jalur"}
               </button>
             </div>
-            <select
-              value={selectedYear}
-              onChange={(e) => {
-                const yr = e.target.value;
-                setSelectedYear(yr);
-                if (!selectedMonth.startsWith(yr)) {
-                  setSelectedMonth(`${yr}-${selectedMonth.slice(5, 7)}`);
-                }
-              }}
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-mono font-extrabold text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
-            >
-              {yearOptions.map((yr) => (
-                <option key={yr} value={yr}>
-                  YTD {yr}
-                </option>
-              ))}
-            </select>
-            <WaterLiveBadge online={hasYtdMonthlyDb} compact />
-            {ytdMonthlyBarData && <ZoomExpandButton onClick={() => setZoomView("ytd")} />}
+
+            <WaterLiveBadge online={breakdownScope === "ytd" ? hasYtdMonthlyDb : hasMonthlyDailyDb} compact />
+            {(ytdChartMode === "donut"
+              ? ytdDonutData
+              : breakdownScope === "ytd"
+                ? ytdMonthlyBarData
+                : monthlyDailyBarData) && <ZoomExpandButton onClick={() => setZoomView("ytd")} />}
           </div>
         </div>
 
         <div className="p-4 space-y-4">
+          {/* 4 Summary KPI Cards — ALL follow the active filter (YTD vs Selected Month) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3.5 py-2.5">
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                {isEn ? `Selected Month (${selectedMonth})` : `Konsumsi Bulan (${selectedMonth})`}
-              </div>
-              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white">
-                {selectedMonthTotalM3 !== null ? `${formatIdNum(selectedMonthTotalM3, 2)} m³` : "—"}
-              </div>
-            </div>
             <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/60 dark:bg-indigo-950/30 px-3.5 py-2.5">
               <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400">
-                Total YTD ({selectedYear})
+                {breakdownScope === "ytd"
+                  ? `Total YTD (${selectedYear})`
+                  : isEn
+                    ? `Total Month (${selectedMonthLabelShort})`
+                    : `Total Bulan (${selectedMonthLabelShort})`}
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-indigo-900 dark:text-indigo-200">
-                {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.totalYtdM3, 2)} m³` : "—"}
+                {breakdownScope === "ytd"
+                  ? hasYtdMonthlyDb
+                    ? `${formatIdNum(rawOverview!.ytdMonthly.totalYtdM3, 2)} m³`
+                    : "—"
+                  : selectedMonthTotalM3 !== null
+                    ? `${formatIdNum(selectedMonthTotalM3, 2)} m³`
+                    : "—"}
               </div>
             </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                <span className="truncate">
+                  {breakdownScope === "ytd"
+                    ? isEn
+                      ? `Monthly Avg (${selectedYear})`
+                      : `Rata-Rata / Bulan (${selectedYear})`
+                    : isEn
+                      ? `Daily Avg (${selectedMonthLabelShort})`
+                      : `Rata-Rata / Hari (${selectedMonthLabelShort})`}
+                </span>
+                {breakdownScope === "ytd" && activeMonthsInYear > 0 && (
+                  <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                    {activeMonthsInYear}/12 {isEn ? "mo" : "bln"}
+                  </span>
+                )}
+                {breakdownScope === "month" && activeDaysInMonth > 0 && (
+                  <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                    {activeDaysInMonth}/{daysInSelectedMonth} {isEn ? "d" : "hr"}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white">
+                {breakdownScope === "ytd"
+                  ? ytdMonthlyAvgM3 !== null
+                    ? `${formatIdNum(ytdMonthlyAvgM3, 2)} m³/${isEn ? "mo" : "bln"}`
+                    : "—"
+                  : dailyAvgM3 !== null
+                    ? `${formatIdNum(dailyAvgM3, 2)} m³/${isEn ? "day" : "hari"}`
+                    : "—"}
+              </div>
+            </div>
+
             <div className="rounded-xl border border-sky-200/80 dark:border-sky-800/60 bg-sky-50/60 dark:bg-sky-950/30 px-3.5 py-2.5">
               <div className="text-[11px] font-bold text-sky-700 dark:text-sky-400">
-                Factory 2 YTD (DW3_RW_F2)
+                {breakdownScope === "ytd"
+                  ? "Factory 2 YTD (DW3_RW_F2)"
+                  : `Factory 2 — ${selectedMonthLabelShort} (DW3_RW_F2)`}
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-sky-200">
-                {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory2YtdM3, 2)} m³` : "—"}
+                {breakdownScope === "ytd"
+                  ? hasYtdMonthlyDb
+                    ? `${formatIdNum(rawOverview!.ytdMonthly.factory2YtdM3, 2)} m³`
+                    : "—"
+                  : selectedMonthF2M3 !== null
+                    ? `${formatIdNum(selectedMonthF2M3, 2)} m³`
+                    : "—"}
               </div>
             </div>
+
             <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 px-3.5 py-2.5">
               <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                WFIU3 / Fact-1 YTD (RWU3)
+                {breakdownScope === "ytd"
+                  ? "WFIU3 / Fact-1 YTD (RWU3)"
+                  : `WFIU3 / Fact-1 — ${selectedMonthLabelShort} (RWU3)`}
               </div>
               <div className="mt-0.5 text-base sm:text-lg font-extrabold font-mono text-emerald-800 dark:text-emerald-200">
-                {hasYtdMonthlyDb ? `${formatIdNum(rawOverview!.ytdMonthly.factory1YtdM3, 2)} m³` : "—"}
+                {breakdownScope === "ytd"
+                  ? hasYtdMonthlyDb
+                    ? `${formatIdNum(rawOverview!.ytdMonthly.factory1YtdM3, 2)} m³`
+                    : "—"
+                  : wfiu3SelectedMonthM3 !== null
+                    ? `${formatIdNum(wfiu3SelectedMonthM3, 2)} m³`
+                    : "—"}
               </div>
             </div>
           </div>
@@ -1512,94 +2033,174 @@ export default function WaterDistribution() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
             <div className="lg:col-span-6">
               {ytdChartMode === "donut" ? (
-                <WaterNoApiEmptyState
-                  title={isEn ? "Sub-Line YTD API Disconnected" : "API Konsumsi YTD Per Jalur Tidak Tersambung"}
-                  description={
-                    isEn
-                      ? "Flowmeter APIs for the 15 sub-distribution lines (incl. RW-1.3 & RW-2) are not connected yet."
-                      : "API flowmeter untuk 15 jalur sub-distribusi (termasuk RW-1.3 & RW-2) belum tersambung."
-                  }
-                />
-              ) : ytdMonthlyBarData ? (
+                ytdDonutData ? (
+                  <div className="h-[290px] w-full">
+                    <Doughnut data={ytdDonutData} options={ytdDonutOptions} />
+                  </div>
+                ) : (
+                  <WaterNoApiEmptyState
+                    title={
+                      isEn
+                        ? `No Per-Line Data (${breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelFull})`
+                        : `Belum Ada Data Jalur (${breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelFull})`
+                    }
+                    description={
+                      isEn
+                        ? "Enter manual consumption readings in Water Report (/air/laporan) to visualize the line share donut."
+                        : "Isi input konsumsi harian di Laporan Air (/air/laporan) untuk menampilkan proporsi donut per jalur."
+                    }
+                  />
+                )
+              ) : breakdownScope === "ytd" ? (
+                ytdMonthlyBarData ? (
+                  <div className="h-[290px] w-full">
+                    <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
+                  </div>
+                ) : (
+                  <WaterNoApiEmptyState
+                    title={isEn ? `No YTD Data (${selectedYear})` : `Tidak Ada Data YTD (${selectedYear})`}
+                    description={
+                      isEn
+                        ? "No monthly raw water totals recorded in PostgreSQL for this year."
+                        : "Belum ada total bulanan air baku yang terekam di PostgreSQL untuk tahun ini."
+                    }
+                  />
+                )
+              ) : monthlyDailyBarData ? (
                 <div className="h-[290px] w-full">
-                  <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
+                  <Bar data={monthlyDailyBarData} options={monthlyDailyBarOptions} />
                 </div>
               ) : (
                 <WaterNoApiEmptyState
-                  title={isEn ? `No YTD Data (${selectedYear})` : `Tidak Ada Data YTD (${selectedYear})`}
+                  title={isEn ? `No Data for ${selectedMonthLabelFull}` : `Tidak Ada Data (${selectedMonthLabelFull})`}
                   description={
                     isEn
-                      ? "No monthly raw water totals recorded in PostgreSQL for this year."
-                      : "Belum ada total bulanan air baku yang terekam di PostgreSQL untuk tahun ini."
+                      ? "No daily raw water totals recorded in PostgreSQL for the selected month."
+                      : "Belum ada total harian air baku yang terekam di PostgreSQL untuk bulan yang dipilih."
                   }
                 />
               )}
             </div>
 
-            {/* 15-Line Breakdown Lists (No Sub-Line Flowmeter API -> All show "—" + Disconnected Badge) */}
-            <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
-                <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
-                    Factory 2 (8 {isEn ? "Lines" : "Jalur"})
-                  </span>
-                  <StaticApiBadge compact label="No API" />
-                </div>
-                <div className="space-y-1.5 text-[11px]">
-                  {factory2TableEntries.map((item) => (
-                    <div key={item.lineKey} className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                        <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
-                      </div>
-                      <span className="font-mono font-bold text-slate-400 whitespace-nowrap">—</span>
-                    </div>
-                  ))}
-                </div>
+            {/* 15-Line Breakdown Lists (LIVE WFIU3 + Manual Report Accumulation for YTD or Selected Month) */}
+            <div className="lg:col-span-6 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                <span>
+                  {breakdownScope === "ytd"
+                    ? isEn
+                      ? `Per-Line Accumulation: YTD ${selectedYear} (Jan–Dec)`
+                      : `Akumulasi Per Jalur: YTD ${selectedYear} (Jan–Des)`
+                    : isEn
+                      ? `Per-Line Accumulation: ${selectedMonthLabelFull}`
+                      : `Akumulasi Per Jalur: ${selectedMonthLabelFull}`}
+                </span>
+                <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                  {isEn ? "WFIU3 = LIVE API • Other lines = Manual Report" : "WFIU3 = LIVE API • Jalur lain = Input Manual"}
+                </span>
               </div>
-
-              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3">
-                <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-emerald-200/70 dark:border-emerald-900/60">
-                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                    Factory 1 (7 {isEn ? "Lines" : "Jalur"})
-                  </span>
-                  {hasYtdMonthlyDb ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-extrabold uppercase">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      1/7 LIVE
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-slate-200/80 dark:border-slate-800">
+                    <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                      Factory 2 (8 {isEn ? "Lines" : "Jalur"})
                     </span>
-                  ) : (
-                    <StaticApiBadge compact label="No API" />
-                  )}
-                </div>
-                <div className="space-y-1.5 text-[11px]">
-                  {factory1TableEntries.map((item) => {
-                    const isLiveWfiu3 = item.lineKey === "f1_wfiu3";
-                    return (
-                      <div key={item.lineKey} className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
-                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
-                          {isLiveWfiu3 && (
-                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[8.5px] font-extrabold uppercase shrink-0">
-                              LIVE
-                            </span>
-                          )}
+                    {breakdownCounts.f2Manual > 0 ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9.5px] font-extrabold uppercase whitespace-nowrap">
+                        {breakdownCounts.f2Manual}/8 Manual
+                      </span>
+                    ) : (
+                      <StaticApiBadge compact label={isEn ? "No Input" : "Belum Input"} />
+                    )}
+                  </div>
+                  <div className="space-y-1.5 text-[11px]">
+                    {factory2TableEntries.map((item) => {
+                      const rec = breakdownByLineMap.get(item.lineKey);
+                      const hasVal = rec && rec.totalM3 !== null;
+                      return (
+                        <div key={item.lineKey} className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
+                            <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
+                            {hasVal && (
+                              <span
+                                title={isEn ? "Accumulated from manual Water Report" : "Akumulasi dari input manual Laporan Air"}
+                                className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[8px] font-extrabold uppercase shrink-0"
+                              >
+                                Manual
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`font-mono font-bold whitespace-nowrap ${
+                              hasVal ? "text-slate-900 dark:text-slate-100" : "text-slate-400"
+                            }`}
+                          >
+                            {hasVal ? `${formatIdNum(rec.totalM3!, 1)} m³` : "—"}
+                          </span>
                         </div>
-                        <span
-                          className={`font-mono font-bold whitespace-nowrap ${
-                            isLiveWfiu3 && hasYtdMonthlyDb
-                              ? "text-emerald-700 dark:text-emerald-300"
-                              : "text-slate-400"
-                          }`}
-                        >
-                          {isLiveWfiu3 && hasYtdMonthlyDb
-                            ? `${formatIdNum(rawOverview!.ytdMonthly.factory1YtdM3, 2)} m³`
-                            : "—"}
-                        </span>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-emerald-200/70 dark:border-emerald-900/60">
+                    <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      Factory 1 (7 {isEn ? "Lines" : "Jalur"})
+                    </span>
+                    {breakdownCounts.f1Live > 0 || breakdownCounts.f1Manual > 0 ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-extrabold uppercase whitespace-nowrap">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        {breakdownCounts.f1Live > 0 && breakdownCounts.f1Manual > 0
+                          ? `1 LIVE + ${breakdownCounts.f1Manual} Manual`
+                          : breakdownCounts.f1Live > 0
+                            ? "1/7 LIVE"
+                            : `${breakdownCounts.f1Manual}/7 Manual`}
+                      </span>
+                    ) : (
+                      <StaticApiBadge compact label={isEn ? "No Input" : "Belum Input"} />
+                    )}
+                  </div>
+                  <div className="space-y-1.5 text-[11px]">
+                    {factory1TableEntries.map((item) => {
+                      const rec = breakdownByLineMap.get(item.lineKey);
+                      const hasVal = rec && rec.totalM3 !== null;
+                      const isLiveVal = rec?.source === "live";
+                      return (
+                        <div key={item.lineKey} className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: item.color }} />
+                            <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.label}</span>
+                            {item.lineKey === "f1_wfiu3" ? (
+                              <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[8.5px] font-extrabold uppercase shrink-0">
+                                LIVE
+                              </span>
+                            ) : (
+                              hasVal && (
+                                <span
+                                  title={isEn ? "Accumulated from manual Water Report" : "Akumulasi dari input manual Laporan Air"}
+                                  className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[8px] font-extrabold uppercase shrink-0"
+                                >
+                                  Manual
+                                </span>
+                              )
+                            )}
+                          </div>
+                          <span
+                            className={`font-mono font-bold whitespace-nowrap ${
+                              hasVal
+                                ? isLiveVal
+                                  ? "text-emerald-700 dark:text-emerald-300"
+                                  : "text-slate-900 dark:text-slate-100"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {hasVal ? `${formatIdNum(rec.totalM3!, isLiveVal ? 2 : 1)} m³` : "—"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1617,12 +2218,20 @@ export default function WaterDistribution() {
               ? "live"
               : "static"
             : zoomView === "trend"
-              ? hasMonthlyDailyDb
+              ? hasMonthlyDailyDb || Boolean(perLineDailyTrendData)
                 ? "live"
                 : "static"
-              : hasYtdMonthlyDb
-                ? "live"
-                : "static"
+              : ytdChartMode === "donut"
+                ? ytdDonutData
+                  ? "live"
+                  : "static"
+                : breakdownScope === "ytd"
+                  ? hasYtdMonthlyDb
+                    ? "live"
+                    : "static"
+                  : hasMonthlyDailyDb
+                    ? "live"
+                    : "static"
         }
         title={
           zoomView === "diagram"
@@ -1630,23 +2239,47 @@ export default function WaterDistribution() {
               ? "Water Distribution Flow Diagram"
               : "Flow Diagram Distribusi Air"
             : zoomView === "trend"
-              ? isEn
-                ? `Daily Distribution Flow Trend (${selectedMonth})`
-                : `Trend Distribusi Air Per Hari (${selectedMonth})`
-              : isEn
-                ? `Total Water Consumption (YTD ${selectedYear})`
-                : `Total Konsumsi Air (YTD ${selectedYear})`
+              ? trendMode === "byLine"
+                ? isEn
+                  ? `Per-Line Daily Trend (${selectedMonthLabelFull})`
+                  : `Trend Harian Per Jalur (${selectedMonthLabelFull})`
+                : isEn
+                  ? `Daily Distribution Flow Trend (${selectedMonthLabelFull})`
+                  : `Trend Distribusi Air Per Hari (${selectedMonthLabelFull})`
+              : ytdChartMode === "donut"
+                ? isEn
+                  ? `Line Consumption Share (${breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelFull})`
+                  : `Proporsi Konsumsi Per Jalur (${breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelFull})`
+                : breakdownScope === "ytd"
+                  ? isEn
+                    ? `Total Water Consumption (YTD ${selectedYear})`
+                    : `Total Konsumsi Air (YTD ${selectedYear})`
+                  : isEn
+                    ? `Total Water Consumption (${selectedMonthLabelFull})`
+                    : `Total Konsumsi Air (${selectedMonthLabelFull})`
         }
         subtitle={
           zoomView === "diagram"
             ? "DW-3 → Tank-1 & Tank-2 (Fact-2) → 8 Main Lines (+ RW-1.3) & Factory-1 Pipeline → Factory-1 Tank (Tank-3) → Flowmeter → 7 Sub-Lines (+ RW-2)"
             : zoomView === "trend"
-              ? isEn
-                ? "Real daily raw water volumes from PostgreSQL"
-                : "Volume harian air baku real dari PostgreSQL"
-              : isEn
-                ? "Real monthly raw water accumulation (Jan–Dec)"
-                : "Akumulasi bulanan air baku real (Jan–Des)"
+              ? trendMode === "byLine"
+                ? isEn
+                  ? "LIVE WFIU3 (RWU3) + daily manual inputs from Water Report"
+                  : "WFIU3 LIVE (RWU3) + input harian manual dari Laporan Air"
+                : isEn
+                  ? "Real daily raw water volumes from PostgreSQL"
+                  : "Volume harian air baku real dari PostgreSQL"
+              : ytdChartMode === "donut"
+                ? isEn
+                  ? `WFIU3 LIVE API + accumulated manual Water Report entries (${breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelFull})`
+                  : `WFIU3 LIVE API + akumulasi input manual Laporan Air (${breakdownScope === "ytd" ? `YTD ${selectedYear}` : selectedMonthLabelFull})`
+                : breakdownScope === "ytd"
+                  ? isEn
+                    ? `Real monthly raw water accumulation (Jan–Dec ${selectedYear})`
+                    : `Akumulasi bulanan air baku real (Jan–Des ${selectedYear})`
+                  : isEn
+                    ? `Real daily raw water accumulation (${selectedMonthLabelFull})`
+                    : `Akumulasi harian air baku real (${selectedMonthLabelFull})`
         }
         headerExtra={
           zoomView === "diagram" ? (
@@ -1670,14 +2303,29 @@ export default function WaterDistribution() {
         }
       >
         {zoomView === "diagram" && renderFlowDiagramGrid(diagramZoom)}
-        {zoomView === "trend" && dailyTrendData && (
+        {zoomView === "trend" && trendMode === "summary" && dailyTrendData && (
           <div className="h-[62vh] min-h-[380px] w-full">
             <Line data={dailyTrendData} options={dailyTrendOptions} />
           </div>
         )}
-        {zoomView === "ytd" && ytdMonthlyBarData && (
+        {zoomView === "trend" && trendMode === "byLine" && perLineDailyTrendData && (
+          <div className="h-[62vh] min-h-[380px] w-full">
+            <Line data={perLineDailyTrendData} options={dailyTrendOptions} />
+          </div>
+        )}
+        {zoomView === "ytd" && ytdChartMode === "monthlyBar" && breakdownScope === "ytd" && ytdMonthlyBarData && (
           <div className="h-[62vh] min-h-[380px] w-full">
             <Bar data={ytdMonthlyBarData} options={ytdMonthlyBarOptions} />
+          </div>
+        )}
+        {zoomView === "ytd" && ytdChartMode === "monthlyBar" && breakdownScope === "month" && monthlyDailyBarData && (
+          <div className="h-[62vh] min-h-[380px] w-full">
+            <Bar data={monthlyDailyBarData} options={monthlyDailyBarOptions} />
+          </div>
+        )}
+        {zoomView === "ytd" && ytdChartMode === "donut" && ytdDonutData && (
+          <div className="h-[62vh] min-h-[380px] w-full max-w-3xl mx-auto">
+            <Doughnut data={ytdDonutData} options={ytdDonutOptions} />
           </div>
         )}
       </WaterZoomModal>

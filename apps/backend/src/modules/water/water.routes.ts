@@ -187,12 +187,13 @@ waterRouter.get("/water/energy/live", authenticate, (_req, res) => {
 });
 
 /**
- * GET /api/v1/water/energy/overview
- * Returns full live + 24h minute/hourly analytics & WBP/LWBP costs for DW-3 Power Meter (PM293).
+ * GET /api/v1/water/energy/overview?month=YYYY-MM
+ * Returns full live + 24h minute/hourly analytics, WBP/LWBP costs, and monthly daily run hours for DW-3 Power Meter (PM293).
  */
-waterRouter.get("/water/energy/overview", authenticate, async (_req, res, next) => {
+waterRouter.get("/water/energy/overview", authenticate, async (req, res, next) => {
   try {
-    const data = await getWaterEnergyOverview();
+    const monthIso = isValidYearMonth(req.query.month) ? req.query.month.trim() : undefined;
+    const data = await getWaterEnergyOverview(monthIso);
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, data });
   } catch (err) {

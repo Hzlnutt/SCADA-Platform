@@ -233,6 +233,21 @@ export const ensurePostgresTables = async () => {
       );
       CREATE INDEX IF NOT EXISTS idx_raw_water_hourly_ts
         ON raw_water_telemetry (t_stamp DESC);
+
+      -- DEEP WELL PUMP RUN HOURS (Event-sourced ON->OFF sessions triggered by PM293 live status)
+      CREATE TABLE IF NOT EXISTS water_pump_run_sessions (
+        id SERIAL PRIMARY KEY,
+        pump_id VARCHAR(40) NOT NULL DEFAULT 'DW-3',
+        started_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+        ended_at TIMESTAMP WITHOUT TIME ZONE,
+        duration_seconds NUMERIC(12,2) NOT NULL DEFAULT 0,
+        source VARCHAR(20) NOT NULL DEFAULT 'live_1s',
+        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_water_pump_sessions_pump_start
+        ON water_pump_run_sessions (pump_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_water_pump_sessions_pump_end
+        ON water_pump_run_sessions (pump_id, ended_at DESC);
     `);
 
     // Idempotent migration: align existing raw_water tables to pure 5 raw endpoint parameters (no derived/updated_at columns)

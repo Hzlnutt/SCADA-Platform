@@ -73,6 +73,7 @@ export interface WaterDistributionSummaryPayload {
     hasAnyData: boolean;
     totalMonthM3: number | null;
     days: WaterMonthlyDailyTrendPoint[];
+    byLine?: WaterYtdLineBreakdown[];
   };
   ytd: {
     year: string;
@@ -235,6 +236,43 @@ export interface RawWaterMonthlyBucket {
   hasData: boolean;
 }
 
+export interface WaterPm293RunHoursLive {
+  todaySeconds: number;
+  todayHours: number;
+  monthSeconds: number;
+  monthHours: number;
+  totalSeconds: number;
+  totalHours: number;
+  currentSessionSeconds: number;
+  todayCycles: number;
+  lastStartedAt: string | null;
+  lastStoppedAt: string | null;
+}
+
+export interface WaterPm293DailyRunHoursPoint {
+  date: string;
+  dayLabel: string;
+  fullLabel: string;
+  runHours: number | null;
+  runSeconds: number;
+  cycles: number;
+  energyKwh: number | null;
+  isToday: boolean;
+  hasData: boolean;
+}
+
+export interface WaterPm293MonthlyRunHours {
+  month: string;
+  daysInMonth: number;
+  days: WaterPm293DailyRunHoursPoint[];
+  totalMonthHours: number;
+  totalMonthSeconds: number;
+  totalMonthCycles: number;
+  avgDailyHours: number | null;
+  activeDaysCount: number;
+  hasData: boolean;
+}
+
 export interface WaterPm293LivePayload {
   pmId: string;
   groupId: string;
@@ -242,6 +280,7 @@ export interface WaterPm293LivePayload {
   ts: number;
   wibTimestamp: string;
   pumpRunning: boolean;
+  runHours?: WaterPm293RunHoursLive;
   voltAb: number | null;
   voltBc: number | null;
   voltCa: number | null;
@@ -360,6 +399,7 @@ export interface WaterEnergyOverviewPayload {
   };
   minute24h: WaterPm293MinutePoint[];
   hourly24h: WaterPm293HourlyBarPoint[];
+  dailyRunHours?: WaterPm293MonthlyRunHours;
   currentWibDate: string;
   currentWibHour: number;
 }
@@ -422,9 +462,12 @@ export async function fetchRawWaterOverview(params?: {
   return res.data;
 }
 
-export async function fetchWaterEnergyOverview(): Promise<WaterEnergyOverviewPayload> {
+export async function fetchWaterEnergyOverview(monthIso?: string): Promise<WaterEnergyOverviewPayload> {
+  const q = new URLSearchParams();
+  if (monthIso) q.set("month", monthIso);
+  q.set("_t", String(Date.now()));
   const res = await getJson<{ success: boolean; data: WaterEnergyOverviewPayload }>(
-    `/water/energy/overview?_t=${Date.now()}`
+    `/water/energy/overview?${q.toString()}`
   );
   return res.data;
 }

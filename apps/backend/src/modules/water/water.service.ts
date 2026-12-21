@@ -295,6 +295,7 @@ export interface WaterDistributionSummaryPayload {
     hasAnyData: boolean;
     totalMonthM3: number | null;
     days: MonthlyDailyTrendPoint[];
+    byLine: YtdLineBreakdown[];
   };
   ytd: {
     year: string;
@@ -365,6 +366,7 @@ export async function getWaterDistributionSummary(params: {
 
   let monthTotalSum = 0;
   let monthHasAnyData = false;
+  const monthLineMap = new Map<string, number>();
 
   for (const r of monthRowsRes.rows) {
     const dayNum = Number(r.day_num);
@@ -376,6 +378,7 @@ export async function getWaterDistributionSummary(params: {
 
     monthHasAnyData = true;
     monthTotalSum += val;
+    monthLineMap.set(lineKey, (monthLineMap.get(lineKey) ?? 0) + val);
 
     let bucket = dayMap.get(dayNum);
     if (!bucket) {
@@ -479,6 +482,20 @@ export async function getWaterDistributionSummary(params: {
     };
   });
 
+  const monthlyByLine: YtdLineBreakdown[] = WATER_DIST_LINES.map((meta) => {
+    const val = monthLineMap.has(meta.lineKey) ? Number(monthLineMap.get(meta.lineKey)!.toFixed(3)) : null;
+    const sharePct =
+      val !== null && monthTotalSum > 0 ? Number(((val / monthTotalSum) * 100).toFixed(2)) : null;
+    return {
+      lineKey: meta.lineKey,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      group: meta.group,
+      totalM3: val,
+      sharePct
+    };
+  });
+
   return {
     date: dateIso,
     month: monthIso,
@@ -489,7 +506,8 @@ export async function getWaterDistributionSummary(params: {
       daysInMonth,
       hasAnyData: monthHasAnyData,
       totalMonthM3: monthHasAnyData ? Number(monthTotalSum.toFixed(3)) : null,
-      days
+      days,
+      byLine: monthlyByLine
     },
     ytd: {
       year: yearStr,

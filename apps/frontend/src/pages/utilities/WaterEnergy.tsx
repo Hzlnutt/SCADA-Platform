@@ -5,7 +5,9 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { WaterSubNav } from "../../components/water/WaterShared";
 import {
   fetchWaterEnergyOverview,
+  getWibMonthIso,
   type WaterEnergyOverviewPayload,
+  type WaterPm293DailyRunHoursPoint,
   type WaterPm293LivePayload
 } from "../../services/water.service";
 import Warehouse7ChartZoomModal from "../../components/warehouse/Warehouse7ChartZoomModal";
@@ -18,6 +20,9 @@ import Warehouse7RealtimeKwChart, {
 import Warehouse7EnergyBarChart, {
   type Wh7HourlyEnergyBarPoint
 } from "../../components/warehouse/Warehouse7EnergyBarChart";
+import WaterPumpRunHoursChart, {
+  formatRunSecondsHms
+} from "../../components/water/WaterPumpRunHoursChart";
 
 // =============================================================================
 // Water Energy & Power Quality Page — LIVE 1-Second PM293 (F2 DW-3 on EW22)
@@ -28,7 +33,7 @@ import Warehouse7EnergyBarChart, {
 // =============================================================================
 
 type RealtimeWindowKey = "1h" | "6h" | "24h";
-type ExpandedChartKey = "voltage" | "realtime_kw" | "energy_bar" | null;
+type ExpandedChartKey = "voltage" | "realtime_kw" | "energy_bar" | "run_hours" | null;
 
 const WINDOW_HOURS_MAP: Record<RealtimeWindowKey, number> = {
   "1h": 1,
@@ -124,6 +129,7 @@ export default function WaterEnergy() {
   const [chartVoltMode, setChartVoltMode] = useState<"ll" | "ln">("ll");
   const [rtWindow, setRtWindow] = useState<RealtimeWindowKey>("1h");
   const [energyBarMode, setEnergyBarMode] = useState<"hourly" | "cumulative">("hourly");
+  const [runHoursMonth, setRunHoursMonth] = useState<string>(() => getWibMonthIso());
   const [expandedChart, setExpandedChart] = useState<ExpandedChartKey>(null);
 
   const [wibClock, setWibClock] = useState<string>(() =>
@@ -180,7 +186,7 @@ export default function WaterEnergy() {
 
   const loadOverview = useCallback(async () => {
     try {
-      const data = await fetchWaterEnergyOverview();
+      const data = await fetchWaterEnergyOverview(runHoursMonth);
       setOverview(data);
       if (data?.live) {
         setLive(data.live);
@@ -193,7 +199,7 @@ export default function WaterEnergy() {
     } finally {
       setLoaded(true);
     }
-  }, [appendLiveKwPoint]);
+  }, [appendLiveKwPoint, runHoursMonth]);
 
   useEffect(() => {
     void loadOverview();
@@ -557,6 +563,57 @@ export default function WaterEnergy() {
       isCurrentHour: h.isCurrentHour
     }));
   }, [overview?.hourly24h]);
+
+  // Chart 4: Daily Run Hours (1-Month Range, live 1s Socket.IO overlay on today's bar)
+  const dailyRunHoursModel = useMemo(() => {
+    const base = overview?.dailyRunHours;
+    if (!base) {
+      return {
+        points: [] as WaterPm293DailyRunHoursPoint[],
+        totalMonthHours: 0,
+        avgDailyHours: null as number | null,
+        totalMonthCycles: 0
+      };
+    }
+    const liveRh = live?.runHours;
+    let totalSec = 0;
+    let totalCycles = 0;
+    let activeDays = 0;
+
+    const points = base.days.map((d) => {
+      if (d.isToday && liveRh) {
+        const liveSec = liveRh.todaySeconds;
+        const liveHrs = liveRh.todayHours;
+        totalSec += liveSec;
+        totalCycles += liveRh.todayCycles;
+        activeDays += 1;
+        return {
+          ...d,
+          runSeconds: liveSec,
+          runHours: liveHrs,
+          cycles: liveRh.todayCycles,
+          hasData: true
+        };
+      }
+      if (d.hasData && d.runHours !== null) {
+        totalSec += d.runSeconds;
+        totalCycles += d.cycles;
+        activeDays += 1;
+      }
+      return d;
+    });
+
+    const totalMonthHours = Number((totalSec / 3600).toFixed(2));
+    const avgDailyHours = activeDays > 0 ? Number((totalMonthHours / activeDays).toFixed(2)) : null;
+    return {
+      points,
+      totalMonthHours,
+      avgDailyHours,
+      totalMonthCycles: totalCycles
+    };
+  }, [overview?.dailyRunHours, live?.runHours]);
+
+  const liveRunHours = live?.runHours ?? overview?.live?.runHours ?? null;
 
   const pfVal = live?.powerFactor ?? null;
   const pfStandby = Boolean(live && !live.pumpRunning && pfVal === 0);
@@ -1052,8 +1109,8 @@ export default function WaterEnergy() {
         </div>
       </div>
 
-      {/* Row 3: 3 Live Charts (Voltage 24h | Realtime kW Line | Energy 24h Bar) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      {/* Row 3: 4 Live Charts in 2x2 Grid (Top: Voltage 24h | Realtime kW • Bottom: Energy 24h | Daily Run Hours 1M) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Chart 1: Voltage Trend (24h) */}
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
@@ -1124,6 +1181,63 @@ export default function WaterEnergy() {
               isDark={isDark}
               loading={!loaded}
               language={language}
+            />
+          </div>
+        </div>
+
+        {/* Chart 4: Daily Run Hours (1-Month Range, Real-Time 1s Accumulation) */}
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  live?.pumpRunning ? "bg-emerald-500 animate-pulse" : isOnline ? "bg-teal-500" : "bg-slate-400"
+                }`}
+              />
+              <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                {isEn ? "Run Hours per Day (1 Month)" : "Run Hours per Hari (1 Bulan)"}
+              </h3>
+              {liveRunHours && (
+                <span
+                  title={
+                    isEn
+                      ? `Today: ${formatRunSecondsHms(liveRunHours.todaySeconds, true)} (${liveRunHours.todayCycles} cycles)`
+                      : `Hari ini: ${formatRunSecondsHms(liveRunHours.todaySeconds, false)} (${liveRunHours.todayCycles} siklus)`
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono font-extrabold border shrink-0 ${
+                    live?.pumpRunning
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                      : "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30"
+                  }`}
+                >
+                  {isEn ? "Today" : "Hari Ini"}: {formatNum(liveRunHours.todayHours, 2)} {isEn ? "h" : "jam"}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <input
+                type="month"
+                value={runHoursMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (/^\d{4}-\d{2}$/.test(val)) setRunHoursMonth(val);
+                }}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-0.5 text-[10.5px] font-mono font-bold text-slate-900 dark:text-white focus:border-teal-500 focus:outline-none"
+              />
+              {renderExpandButton("run_hours")}
+            </div>
+          </div>
+          <div className="p-3.5 flex-1">
+            <WaterPumpRunHoursChart
+              points={dailyRunHoursModel.points}
+              monthIso={runHoursMonth}
+              pumpRunning={Boolean(live?.pumpRunning)}
+              isDark={isDark}
+              loading={!loaded}
+              language={language}
+              totalMonthHours={dailyRunHoursModel.totalMonthHours}
+              avgDailyHours={dailyRunHoursModel.avgDailyHours}
+              totalMonthCycles={dailyRunHoursModel.totalMonthCycles}
             />
           </div>
         </div>
@@ -1202,6 +1316,50 @@ export default function WaterEnergy() {
           isDark={isDark}
           loading={!loaded}
           language={language}
+          fillHeight
+        />
+      </Warehouse7ChartZoomModal>
+
+      <Warehouse7ChartZoomModal
+        open={expandedChart === "run_hours"}
+        onClose={() => setExpandedChart(null)}
+        title={isEn ? "DW-3 Pump Run Hours per Day (1 Month)" : "Run Hours Pompa DW-3 per Hari (1 Bulan)"}
+        badge={
+          live?.pumpRunning
+            ? "DW-3 • LIVE RUN"
+            : liveRunHours
+              ? `Total ${formatNum(dailyRunHoursModel.totalMonthHours, 2)} ${isEn ? "h" : "jam"}`
+              : "DW-3 • PM293"
+        }
+        rangeLabel={`${isEn ? "Month" : "Bulan"}: ${runHoursMonth} (WIB)`}
+        metaText={
+          liveRunHours
+            ? `${isEn ? "Today" : "Hari Ini"}: ${formatNum(liveRunHours.todayHours, 2)} ${isEn ? "h" : "jam"} (${formatRunSecondsHms(liveRunHours.todaySeconds, isEn)}) • ${dailyRunHoursModel.totalMonthCycles} ${isEn ? "cycles/mo" : "siklus/bln"}`
+            : undefined
+        }
+        headerExtra={
+          <input
+            type="month"
+            value={runHoursMonth}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (/^\d{4}-\d{2}$/.test(val)) setRunHoursMonth(val);
+            }}
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-mono font-bold text-slate-900 dark:text-white focus:border-teal-500 focus:outline-none"
+          />
+        }
+        language={language}
+      >
+        <WaterPumpRunHoursChart
+          points={dailyRunHoursModel.points}
+          monthIso={runHoursMonth}
+          pumpRunning={Boolean(live?.pumpRunning)}
+          isDark={isDark}
+          loading={!loaded}
+          language={language}
+          totalMonthHours={dailyRunHoursModel.totalMonthHours}
+          avgDailyHours={dailyRunHoursModel.avgDailyHours}
+          totalMonthCycles={dailyRunHoursModel.totalMonthCycles}
           fillHeight
         />
       </Warehouse7ChartZoomModal>

@@ -128,6 +128,23 @@ export default function WaterOverview() {
     pm293Online && pm293Live?.currentAvg !== null && pm293Live?.currentAvg !== undefined
       ? pm293Live.currentAvg
       : null;
+  const dw3RunHours = pm293Live?.runHours ?? rawOverview?.pm293?.live?.runHours ?? null;
+
+  const formatHm = (totalSeconds: number) => {
+    const s = Math.max(0, Math.round(totalSeconds));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return isEn ? `${hrs}h ${mins}m` : `${hrs}j ${mins}m`;
+  };
+
+  const formatMmSs = (totalSeconds: number) => {
+    const s = Math.max(0, Math.round(totalSeconds));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  };
   const pmPowerFactor =
     pm293Online && pm293Live?.powerFactor !== null && pm293Live?.powerFactor !== undefined
       ? pm293Live.powerFactor
@@ -850,10 +867,45 @@ export default function WaterOverview() {
                         {pmCurrentAvg !== null ? `${formatIdNum(pmCurrentAvg, 1)} A` : "—"}
                       </td>
                       <td
-                        className="py-2.5 px-2 text-right font-mono font-bold text-slate-400 whitespace-nowrap"
-                        title={isEn ? "Run hour API not connected" : "API run hour belum tersambung"}
+                        className="py-2.5 px-2 text-right font-mono whitespace-nowrap"
+                        title={
+                          dw3RunHours
+                            ? isEn
+                              ? `Total Accumulated: ${formatIdNum(dw3RunHours.totalHours, 2)} h (${formatHm(dw3RunHours.totalSeconds)}) • This Month: ${formatIdNum(dw3RunHours.monthHours, 2)} h • Today: ${formatIdNum(dw3RunHours.todayHours, 2)} h (${dw3RunHours.todayCycles} cycles)`
+                              : `Total Akumulasi: ${formatIdNum(dw3RunHours.totalHours, 2)} jam (${formatHm(dw3RunHours.totalSeconds)}) • Bulan Ini: ${formatIdNum(dw3RunHours.monthHours, 2)} jam • Hari Ini: ${formatIdNum(dw3RunHours.todayHours, 2)} jam (${dw3RunHours.todayCycles} siklus)`
+                            : isEn
+                              ? "Waiting for pump run hour telemetry"
+                              : "Menunggu telemetri run hour pompa"
+                        }
                       >
-                        —
+                        {dw3RunHours ? (
+                          <div className="flex flex-col items-end leading-tight">
+                            <span
+                              className={`font-extrabold ${
+                                dw3Status === "RUN"
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-slate-900 dark:text-slate-100"
+                              }`}
+                            >
+                              {formatIdNum(dw3RunHours.totalHours, 2)} {isEn ? "h" : "jam"}
+                            </span>
+                            <span className="mt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              {dw3Status === "RUN" ? (
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  {isEn ? "Today" : "Hari ini"} {formatHm(dw3RunHours.todaySeconds)} •{" "}
+                                  +{formatMmSs(dw3RunHours.currentSessionSeconds)}
+                                </span>
+                              ) : (
+                                <>
+                                  {isEn ? "Today" : "Hari ini"} {formatHm(dw3RunHours.todaySeconds)} (
+                                  {dw3RunHours.todayCycles}×)
+                                </>
+                              )}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="font-bold text-slate-400">—</span>
+                        )}
                       </td>
                     </tr>
                   </tbody>
@@ -862,11 +914,11 @@ export default function WaterOverview() {
               <p className="mt-2 text-[10px] font-medium text-slate-500 dark:text-slate-400">
                 {pm293Online
                   ? isEn
-                    ? "* Current (A) live from PM293 (EW22) • Pump Run Hour sensor API not connected yet."
-                    : "* Arus (A) live 1 detik dari PM293 (EW22) • API sensor Run Hour belum tersambung."
+                    ? "* Current (A) & Run Hour tracked live (1s) from PM293 (EW22) ON/OFF status accumulation."
+                    : "* Arus (A) & Run Hour dihitung real-time 1 detik dari trigger status ON/OFF PM293 (EW22)."
                   : isEn
-                    ? "* Waiting for PM293 (EW22) current stream • Run Hour API not connected yet."
-                    : "* Menunggu koneksi arus PM293 (EW22) • API sensor Run Hour belum tersambung."}
+                    ? "* Waiting for PM293 (EW22) stream • Run Hour accumulates automatically while pump status is RUN."
+                    : "* Menunggu koneksi PM293 (EW22) • Run Hour otomatis terakumulasi saat status pompa RUN."}
               </p>
             </div>
           </div>
