@@ -551,7 +551,7 @@ const buildGasFormulaPayload = (storedGasConfig: any) => {
       pbBar: GAS_PB_BAR,
       tbC: GAS_TB_C,
       kCoeff: GAS_K_COEFF,
-      kFormula: "1 + (0.002 × P)",
+      kFormula: "1.005 (Konstan)",
       m3ToScf: GAS_M3_TO_SCF,
       defaultGhvBtuScf: DEFAULT_GAS_GHV
     },
