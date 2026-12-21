@@ -1983,6 +1983,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
       factor: number | null;
       steamFlowB5: number | null;
       pressSteamB5: number | null;
+      steamFlowST4: number | null;
+      steamFlowST5: number | null;
+      steamFlowWT: number | null;
+      steamFlowHotLoop: number | null;
+      headerPressure: number | null;
+      tempSteamB5: number | null;
       burnerTrouble: boolean;
     }
 
@@ -2002,15 +2008,25 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
             AVG(gas_correction_factor) AS gas_correction_factor,
             AVG(flow_steam_b5) AS flow_steam_b5,
             AVG(press_steam_b5) AS press_steam_b5,
+            AVG(flow_st4) AS flow_st4,
+            AVG(flow_st5) AS flow_st5,
+            AVG(flow_wt) AS flow_wt,
+            AVG(flow_hot_loop) AS flow_hot_loop,
+            AVG(header_pressure) AS header_pressure,
+            AVG(temp_steam_b5) AS temp_steam_b5,
             BOOL_AND(COALESCE(burner_trouble, false)) AS burner_trouble
           FROM (
             SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5,
-                   gas_correction_factor, flow_steam_b5, press_steam_b5, burner_trouble
+                   gas_correction_factor, flow_steam_b5, press_steam_b5,
+                   flow_st4, flow_st5, flow_wt, flow_hot_loop, header_pressure, temp_steam_b5,
+                   burner_trouble
             FROM boiler5_telemetry
             WHERE t_stamp >= $1::timestamp
             UNION ALL
             SELECT t_stamp, flowmeter_gas, flowmeter_gas_4, pressure_gas_5, temp_gas_5,
-                   gas_correction_factor, flow_steam_b5, press_steam_b5, burner_trouble
+                   gas_correction_factor, flow_steam_b5, press_steam_b5,
+                   flow_st4, flow_st5, flow_wt, flow_hot_loop, header_pressure, temp_steam_b5,
+                   burner_trouble
             FROM boiler5_telemetry_minute
             WHERE t_stamp >= $1::timestamp
           ) combined
@@ -2032,6 +2048,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
           factor: toFiniteNum(r.gas_correction_factor),
           steamFlowB5: toFiniteNum(r.flow_steam_b5),
           pressSteamB5: toFiniteNum(r.press_steam_b5),
+          steamFlowST4: toFiniteNum(r.flow_st4),
+          steamFlowST5: toFiniteNum(r.flow_st5),
+          steamFlowWT: toFiniteNum(r.flow_wt),
+          steamFlowHotLoop: toFiniteNum(r.flow_hot_loop),
+          headerPressure: toFiniteNum(r.header_pressure),
+          tempSteamB5: toFiniteNum(r.temp_steam_b5),
           burnerTrouble: Boolean(r.burner_trouble)
         });
       }
@@ -2047,6 +2069,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
             gas_correction_factor,
             flow_steam_b5,
             press_steam_b5,
+            flow_st4,
+            flow_st5,
+            flow_wt,
+            flow_hot_loop,
+            header_pressure,
+            temp_steam_b5,
             burner_trouble
           FROM boiler5_telemetry_minute
           WHERE t_stamp >= $1::timestamp
@@ -2066,6 +2094,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
         const fac = toFiniteNum(r.gas_correction_factor);
         const sf = toFiniteNum(r.flow_steam_b5);
         const ps = toFiniteNum(r.press_steam_b5);
+        const st4 = toFiniteNum(r.flow_st4);
+        const st5 = toFiniteNum(r.flow_st5);
+        const wt = toFiniteNum(r.flow_wt);
+        const hl = toFiniteNum(r.flow_hot_loop);
+        const hp = toFiniteNum(r.header_pressure);
+        const tsB5 = toFiniteNum(r.temp_steam_b5);
         const bt = Boolean(r.burner_trouble);
 
         const existing = bucketsMap.get(bTs);
@@ -2079,6 +2113,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
             factor: fac,
             steamFlowB5: sf,
             pressSteamB5: ps,
+            steamFlowST4: st4,
+            steamFlowST5: st5,
+            steamFlowWT: wt,
+            steamFlowHotLoop: hl,
+            headerPressure: hp,
+            tempSteamB5: tsB5,
             burnerTrouble: bt
           });
         } else {
@@ -2089,6 +2129,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
           if (fac !== null) existing.factor = fac;
           if (sf !== null) existing.steamFlowB5 = sf;
           if (ps !== null) existing.pressSteamB5 = ps;
+          if (st4 !== null) existing.steamFlowST4 = st4;
+          if (st5 !== null) existing.steamFlowST5 = st5;
+          if (wt !== null) existing.steamFlowWT = wt;
+          if (hl !== null) existing.steamFlowHotLoop = hl;
+          if (hp !== null) existing.headerPressure = hp;
+          if (tsB5 !== null) existing.tempSteamB5 = tsB5;
           existing.burnerTrouble = bt;
         }
       }
@@ -2105,6 +2151,12 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
       gasCorrectionFactor: number;
       steamFlowB5: number;
       pressSteamB5: number | null;
+      steamFlowST4: number;
+      steamFlowST5: number;
+      steamFlowWT: number;
+      steamFlowHotLoop: number;
+      headerPressure: number | null;
+      tempSteamB5: number | null;
     }[] = [];
 
     for (let i = 0; i < sortedBuckets.length; i++) {
@@ -2151,7 +2203,13 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
         tempGas: curr.tGas !== null ? Number(curr.tGas.toFixed(1)) : null,
         gasCorrectionFactor: Number(factor.toFixed(4)),
         steamFlowB5: curr.steamFlowB5 !== null ? Number(curr.steamFlowB5.toFixed(1)) : 0,
-        pressSteamB5: curr.pressSteamB5 !== null ? Number(curr.pressSteamB5.toFixed(2)) : null
+        pressSteamB5: curr.pressSteamB5 !== null ? Number(curr.pressSteamB5.toFixed(2)) : null,
+        steamFlowST4: curr.steamFlowST4 !== null ? Number(curr.steamFlowST4.toFixed(1)) : 0,
+        steamFlowST5: curr.steamFlowST5 !== null ? Number(curr.steamFlowST5.toFixed(1)) : 0,
+        steamFlowWT: curr.steamFlowWT !== null ? Number(curr.steamFlowWT.toFixed(1)) : 0,
+        steamFlowHotLoop: curr.steamFlowHotLoop !== null ? Number(curr.steamFlowHotLoop.toFixed(1)) : 0,
+        headerPressure: curr.headerPressure !== null ? Number(curr.headerPressure.toFixed(2)) : null,
+        tempSteamB5: curr.tempSteamB5 !== null ? Number(curr.tempSteamB5.toFixed(1)) : null
       });
     }
 
@@ -2166,6 +2224,8 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
         const r4 = typeof live.boiler4GasRateNm3h === "number" ? Number(live.boiler4GasRateNm3h.toFixed(1)) : 0;
         const sFlow = d.flowSteamB5_5 ?? d.flowSteamB5;
         const sPress = d.pressSteamB5_5 ?? d.pressSteamB5;
+        const sTemp = d.tempSteamB5_5 ?? d.tempSteamB5;
+        const hPress = d.headerPressure_5 ?? d.headerPressure;
         points.push({
           ts: liveTs,
           boiler5VbRate: r5,
@@ -2175,7 +2235,13 @@ export const getBoilerTrendHandler = async (req: Request, res: Response) => {
           tempGas: typeof live.tempGas === "number" ? Number(live.tempGas.toFixed(1)) : null,
           gasCorrectionFactor: Number((live.gasCorrectionFactor || 1).toFixed(4)),
           steamFlowB5: typeof sFlow === "number" ? Number(sFlow.toFixed(1)) : 0,
-          pressSteamB5: typeof sPress === "number" ? Number(sPress.toFixed(2)) : null
+          pressSteamB5: typeof sPress === "number" ? Number(sPress.toFixed(2)) : null,
+          steamFlowST4: typeof d.flowST4_5 === "number" ? Number(d.flowST4_5.toFixed(1)) : 0,
+          steamFlowST5: typeof d.flowST5_5 === "number" ? Number(d.flowST5_5.toFixed(1)) : 0,
+          steamFlowWT: typeof d.flowWT_5 === "number" ? Number(d.flowWT_5.toFixed(1)) : 0,
+          steamFlowHotLoop: typeof d.flowHotLoop_5 === "number" ? Number(d.flowHotLoop_5.toFixed(1)) : 0,
+          headerPressure: typeof hPress === "number" ? Number(hPress.toFixed(2)) : null,
+          tempSteamB5: typeof sTemp === "number" ? Number(sTemp.toFixed(1)) : null
         });
       }
     }
