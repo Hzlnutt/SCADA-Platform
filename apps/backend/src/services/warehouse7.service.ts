@@ -87,9 +87,11 @@ export interface Warehouse7OverviewState {
   activeAlarms: Warehouse7ActiveAlarm[];
 }
 
-const MIN_POLL_INTERVAL_MS = 10_000;
-const DEFAULT_POLL_INTERVAL_MS = 15_000;
-const STATUS_META_REFRESH_MS = 180_000; // 3 minutes for /devices/status, /telemetry metadata & /summary
+const MIN_POLL_INTERVAL_MS = 600_000; // 10 minutes
+const DEFAULT_POLL_INTERVAL_MS = 600_000; // 10 minutes
+const TREND_CACHE_TTL_MS = 300_000; // 5 minutes in-memory trend cache (API-direct, zero DB storage)
+const TREND_CACHE_MAX_ENTRIES = 40;
+const MONTH_SHORT_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const DEFAULT_CONFIG: Warehouse7Config = {
   baseUrl: process.env.WAREHOUSE_API_URL || "http://172.16.4.122:8002",
@@ -122,27 +124,35 @@ let cachedConfig: { cfg: Warehouse7Config; fetchedAt: number } | null = null;
 let pollingTimer: NodeJS.Timeout | null = null;
 let pollingStarted = false;
 let isPollInFlight = false;
-let lastDbHourlyKeyByDevice = new Map<string, string>();
 let lastBackoffErrorAt = 0;
 let rateLimitUntilMs = 0;
 let consecutiveRateLimits = 0;
 let autoEncryptInFlight = false;
 let lastDecryptWarnAt = 0;
 
-// Lightweight in-memory caches for External API v1 enrichment & rate-limit-friendly throttling
+// Pure in-memory caches for External API v1 (ZERO PostgreSQL telemetry storage)
 const deviceMetaCache = new Map<string, CachedDeviceEnrichment>();
 let cachedStatusList: any[] = [];
-let lastStatusRefreshAt = 0;
-let dbDeviceMetaSeeded = false;
-let lastMetaRefreshAt = 0;
 let summaryCache: CachedSummaryState = {
   avgTempToday: null,
   avgHumiToday: null,
   deltaFromPrevious: null,
   fetchedAt: 0
 };
-const lastExtSyncAtByRange = new Map<string, number>();
-const inFlightExtSyncByRange = new Map<string, Promise<number>>();
+interface ApiHourlyRow {
+  device_id: string;
+  device_label: string;
+  location_label: string;
+  t_stamp_str: string;
+  t_stamp_iso: string;
+  label: string;
+  suhu: number;
+  humi: number | null;
+  baterai: number | null;
+  is_online: boolean | null;
+}
+const trendApiCache = new Map<string, { rows: ApiHourlyRow[]; fetchedAt: number }>();
+const inFlightTrendApiFetches = new Map<string, Promise<ApiHourlyRow[]>>();
 
 let liveState: Warehouse7OverviewState = {
   unitId: WAREHOUSE7_UNIT_ID,
@@ -165,10 +175,8 @@ let liveState: Warehouse7OverviewState = {
 
 export function invalidateWarehouse7ConfigCache() {
   cachedConfig = null;
-  lastMetaRefreshAt = 0;
-  lastStatusRefreshAt = 0;
   summaryCache.fetchedAt = 0;
-  lastExtSyncAtByRange.clear();
+  trendApiCache.clear();
   rateLimitUntilMs = 0;
   consecutiveRateLimits = 0;
 }
@@ -178,7 +186,7 @@ function normalizeSafePollInterval(raw: unknown): number {
   if (!Number.isFinite(n) || n < MIN_POLL_INTERVAL_MS) {
     return DEFAULT_POLL_INTERVAL_MS;
   }
-  return Math.min(300_000, Math.round(n));
+  return Math.min(3_600_000, Math.round(n));
 }
 
 export async function getWarehouse7Config(): Promise<Warehouse7Config> {
@@ -526,45 +534,13 @@ function isMatchingWarehouse7(item: any, cfg: Warehouse7Config, scopedNmGudang?:
   return true;
 }
 
-async function seedDeviceMetaCacheFromDb(): Promise<void> {
-  if (dbDeviceMetaSeeded) return;
-  dbDeviceMetaSeeded = true;
-  try {
-    const pool = getPostgresPool();
-    const res = await pool.query(
-      `SELECT DISTINCT ON (device_id)
-         device_id,
-         id_wh,
-         baterai,
-         raw_payload->>'sensorTag' AS sensor_tag
-       FROM warehouse_telemetry
-       WHERE unit_id = $1
-       ORDER BY device_id, t_stamp DESC`,
-      [WAREHOUSE7_UNIT_ID]
-    );
-    for (const r of res.rows) {
-      const devId = String(r.device_id || "").trim();
-      if (!devId) continue;
-      const existing = deviceMetaCache.get(devId);
-      deviceMetaCache.set(devId, {
-        idWh: existing?.idWh ?? (r.id_wh !== null && r.id_wh !== undefined ? Number(r.id_wh) : null),
-        baterai: existing?.baterai ?? (r.baterai !== null && r.baterai !== undefined ? Number(r.baterai) : null),
-        sensorTag: existing?.sensorTag || String(r.sensor_tag || "").trim()
-      });
-    }
-  } catch {
-    // Non-fatal startup cache seed
-  }
-}
-
 /**
  * Refreshes per-device battery/id_wh from `/api/ext/v1/telemetry` and warehouse summary delta
- * from `/api/ext/v1/summary` at most once every 3 minutes, sequentially (zero request bursts).
+ * from `/api/ext/v1/summary` once per 10-minute poll cycle (pure in-memory, zero DB writes).
  */
-async function refreshExtMetadataAndSummaryIfStale(cfg: Warehouse7Config, activeDeviceIds: string[]): Promise<void> {
+async function refreshExtMetadataAndSummary(cfg: Warehouse7Config, activeDeviceIds: string[]): Promise<void> {
   const now = Date.now();
-  if (now - lastMetaRefreshAt < STATUS_META_REFRESH_MS || now < rateLimitUntilMs) return;
-  lastMetaRefreshAt = now;
+  if (now < rateLimitUntilMs) return;
 
   try {
     const syncedNow = getSyncedNow();
@@ -699,55 +675,6 @@ function mapRawDevice(raw: any, cfg: Warehouse7Config, metaById?: Map<string, an
   };
 }
 
-async function persistHourlyWarehouseTelemetry(devices: Warehouse7DeviceSnapshot[], cfg: Warehouse7Config) {
-  if (devices.length === 0) return;
-  const pool = getPostgresPool();
-  const syncedNow = getSyncedNow();
-  const wib = getWibDateTime(syncedNow);
-  // Hour bucket timestamp: YYYY-MM-DD HH:00:00 WIB
-  const hourTsStr = `${wib.dateStr} ${String(wib.hour).padStart(2, "0")}:00:00`;
-
-  for (const dev of devices) {
-    if (!dev.deviceId) continue;
-    const key = `${dev.deviceId}_${hourTsStr}`;
-    // Write once per hour (or update within :00 minute so top-of-hour stays accurate)
-    if (lastDbHourlyKeyByDevice.get(dev.deviceId) === key && wib.minute > 0) continue;
-
-    try {
-      await pool.query(
-        `INSERT INTO warehouse_telemetry (
-           unit_id, id_wh, nm_gudang, device_id, device_label, location_label,
-           t_stamp, suhu, humi, baterai, is_online, raw_payload
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamp, $8, $9, $10, $11, $12::jsonb)
-         ON CONFLICT (unit_id, device_id, t_stamp) DO UPDATE SET
-           id_wh = COALESCE(EXCLUDED.id_wh, warehouse_telemetry.id_wh),
-           suhu = COALESCE(EXCLUDED.suhu, warehouse_telemetry.suhu),
-           humi = COALESCE(EXCLUDED.humi, warehouse_telemetry.humi),
-           baterai = COALESCE(EXCLUDED.baterai, warehouse_telemetry.baterai),
-           is_online = EXCLUDED.is_online,
-           location_label = COALESCE(NULLIF(EXCLUDED.location_label, ''), warehouse_telemetry.location_label)`,
-        [
-          WAREHOUSE7_UNIT_ID,
-          dev.idWh ?? cfg.idWh,
-          dev.nmGudang || cfg.nmGudang,
-          dev.deviceId,
-          dev.sensorTag ? `${dev.shortLocation} (${dev.deviceId} - ${dev.sensorTag})` : `${dev.shortLocation} (${dev.deviceId})`,
-          dev.fullLocation,
-          hourTsStr,
-          dev.suhu,
-          dev.humi,
-          dev.baterai,
-          dev.isOnline,
-          JSON.stringify(dev)
-        ]
-      );
-      lastDbHourlyKeyByDevice.set(dev.deviceId, key);
-    } catch (err: any) {
-      logger.warn({ err: err.message, deviceId: dev.deviceId }, "Failed to persist warehouse hourly telemetry");
-    }
-  }
-}
-
 async function syncWarehouseAlarms(devices: Warehouse7DeviceSnapshot[], cfg: Warehouse7Config) {
   const nowIso = new Date().toISOString();
   const activeAlarms: Warehouse7ActiveAlarm[] = [];
@@ -857,100 +784,52 @@ async function syncWarehouseAlarms(devices: Warehouse7DeviceSnapshot[], cfg: War
   }
 }
 
-interface HourlyTelemetryPointInput {
-  idWh: number | null;
-  nmGudang: string;
-  deviceId: string;
-  deviceLabel: string;
-  locationLabel: string;
-  tStampStr: string;
-  suhu: number;
-  humi: number | null;
-  baterai: number | null;
-  isOnline: boolean | null;
-}
-
-async function upsertWarehouseTelemetryPoints(items: HourlyTelemetryPointInput[]): Promise<number> {
-  if (items.length === 0) return 0;
-  const dedup = new Map<string, HourlyTelemetryPointInput>();
-  for (const item of items) {
-    if (!item.deviceId || !item.tStampStr) continue;
-    dedup.set(`${item.deviceId}_${item.tStampStr}`, item);
-  }
-  const uniqueRows = Array.from(dedup.values());
-  if (uniqueRows.length === 0) return 0;
-
-  const pool = getPostgresPool();
-  const chunkSize = 250;
-  let inserted = 0;
-
-  for (let i = 0; i < uniqueRows.length; i += chunkSize) {
-    const chunk = uniqueRows.slice(i, i + chunkSize);
-    const valuesSql: string[] = [];
-    const params: any[] = [];
-    let p = 1;
-
-    for (const r of chunk) {
-      valuesSql.push(
-        `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::timestamp, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::jsonb)`
-      );
-      params.push(
-        WAREHOUSE7_UNIT_ID,
-        r.idWh,
-        r.nmGudang,
-        r.deviceId,
-        r.deviceLabel,
-        r.locationLabel,
-        r.tStampStr,
-        r.suhu,
-        r.humi,
-        r.baterai,
-        r.isOnline,
-        JSON.stringify({ source: "ext_v1_sync" })
-      );
-    }
-
-    await pool.query(
-      `INSERT INTO warehouse_telemetry (
-         unit_id, id_wh, nm_gudang, device_id, device_label, location_label,
-         t_stamp, suhu, humi, baterai, is_online, raw_payload
-       ) VALUES ${valuesSql.join(", ")}
-       ON CONFLICT (unit_id, device_id, t_stamp) DO UPDATE SET
-         id_wh = COALESCE(EXCLUDED.id_wh, warehouse_telemetry.id_wh),
-         device_label = COALESCE(NULLIF(warehouse_telemetry.device_label, ''), EXCLUDED.device_label),
-         location_label = COALESCE(NULLIF(warehouse_telemetry.location_label, ''), EXCLUDED.location_label),
-         suhu = COALESCE(EXCLUDED.suhu, warehouse_telemetry.suhu),
-         humi = COALESCE(EXCLUDED.humi, warehouse_telemetry.humi),
-         baterai = COALESCE(EXCLUDED.baterai, warehouse_telemetry.baterai),
-         is_online = COALESCE(EXCLUDED.is_online, warehouse_telemetry.is_online)`,
-      params
-    );
-    inserted += chunk.length;
-  }
-
-  return inserted;
+function formatHourlyLabelFromStamp(hourStr: string): { iso: string; label: string } {
+  // hourStr is "YYYY-MM-DD HH:00:00"
+  const datePart = hourStr.slice(0, 10);
+  const timePart = hourStr.slice(11, 19);
+  const dd = datePart.slice(8, 10);
+  const moIdx = Math.max(0, Math.min(11, Number(datePart.slice(5, 7)) - 1));
+  const hhmm = timePart.slice(0, 5);
+  return {
+    iso: `${datePart}T${timePart}+07:00`,
+    label: `${dd} ${MONTH_SHORT_EN[moIdx]} ${hhmm}`
+  };
 }
 
 /**
- * Syncs historical hourly points from External API v1 `/api/ext/v1/telemetry` in 7-day chunks
- * (preventing the 1,000-row cap from truncating 30-day or custom ranges).
+ * Fetches historical hourly telemetry strictly from External API v1 `/api/ext/v1/telemetry`
+ * in sequential 7-day chunks (ZERO PostgreSQL reads or writes), with 5-min in-memory cache & dedup.
  */
-async function syncExtTelemetryRangeToDb(
+async function fetchExtTelemetryHourlyFromApi(
   cfg: Warehouse7Config,
-  rangeKey: string,
   startMs: number,
   endMs: number,
-  knownDevices?: Warehouse7DeviceSnapshot[]
-): Promise<number> {
-  if (!cfg.apiKey || Date.now() < rateLimitUntilMs) return 0;
-  const inflight = inFlightExtSyncByRange.get(rangeKey);
+  fromStr: string,
+  toStr: string
+): Promise<ApiHourlyRow[]> {
+  const cacheKey = `${cfg.nmGudang}|${fromStr.slice(0, 13)}|${toStr.slice(0, 13)}`;
+  const cached = trendApiCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < TREND_CACHE_TTL_MS) {
+    return cached.rows;
+  }
+
+  if (!cfg.apiKey || Date.now() < rateLimitUntilMs) {
+    return cached?.rows || [];
+  }
+
+  const inflight = inFlightTrendApiFetches.get(cacheKey);
   if (inflight) return inflight;
 
-  const task = (async () => {
+  const task = (async (): Promise<ApiHourlyRow[]> => {
     try {
-      const devList = knownDevices && knownDevices.length > 0 ? knownDevices : liveState.devices;
+      // Ensure device labels are populated if trend endpoint was called right after startup
+      if (liveState.devices.length === 0 && !isPollInFlight) {
+        await pollWarehouse7Once().catch(() => {});
+      }
+      const devList = liveState.devices;
       const chunkSpanMs = 7 * 24 * 3600 * 1000;
-      const toUpsert: HourlyTelemetryPointInput[] = [];
+      const dedupByDevHour = new Map<string, ApiHourlyRow>();
 
       let cursor = startMs;
       while (cursor < endMs) {
@@ -965,13 +844,14 @@ async function syncExtTelemetryRangeToDb(
         ).catch(() => []);
 
         if (Array.isArray(extRows) && extRows.length > 0) {
-          // Process oldest -> newest so latest sample in each hour wins during dedup
+          // Process oldest -> newest so latest reading inside each hour wins
           const ordered = [...extRows].reverse();
           for (const r of ordered) {
             if (!r?.id_device || r.suhu === null || r.suhu === undefined || !r.recorded_at) continue;
             const suhuNum = Number(r.suhu);
             const hourStr = normalizeHourlyStampStr(r.recorded_at);
             if (!Number.isFinite(suhuNum) || !hourStr) continue;
+            if (hourStr < fromStr || hourStr > toStr) continue;
 
             const devId = String(r.id_device).trim();
             const liveMatch = devList.find((d) => d.deviceId === devId);
@@ -981,36 +861,52 @@ async function syncExtTelemetryRangeToDb(
             const devLabel = liveMatch
               ? `${shortLoc} (${devId}${tag ? ` - ${tag}` : ""})`
               : devId;
+            const locLabel = liveMatch?.fullLocation || devId;
+            const { iso, label } = formatHourlyLabelFromStamp(hourStr);
 
-            toUpsert.push({
-              idWh: liveMatch?.idWh ?? (r.id_wh !== undefined && r.id_wh !== null ? Number(r.id_wh) : cfg.idWh),
-              nmGudang: cfg.nmGudang,
-              deviceId: devId,
-              deviceLabel: devLabel,
-              locationLabel: liveMatch?.fullLocation || devId,
-              tStampStr: hourStr,
+            dedupByDevHour.set(`${devId}_${hourStr}`, {
+              device_id: devId,
+              device_label: devLabel,
+              location_label: locLabel,
+              t_stamp_str: hourStr,
+              t_stamp_iso: iso,
+              label,
               suhu: Number(suhuNum.toFixed(2)),
-              humi: r.humi !== null && r.humi !== undefined && Number.isFinite(Number(r.humi)) ? Number(Number(r.humi).toFixed(2)) : null,
-              baterai: r.baterai !== null && r.baterai !== undefined && Number.isFinite(Number(r.baterai)) ? Math.round(Number(r.baterai)) : null,
-              isOnline: true
+              humi:
+                r.humi !== null && r.humi !== undefined && Number.isFinite(Number(r.humi))
+                  ? Number(Number(r.humi).toFixed(2))
+                  : null,
+              baterai:
+                r.baterai !== null && r.baterai !== undefined && Number.isFinite(Number(r.baterai))
+                  ? Math.round(Number(r.baterai))
+                  : null,
+              is_online: true
             });
           }
         }
         cursor = chunkEnd + 1000;
       }
 
-      const count = await upsertWarehouseTelemetryPoints(toUpsert);
-      lastExtSyncAtByRange.set(rangeKey, Date.now());
-      return count;
+      const rows = Array.from(dedupByDevHour.values()).sort(
+        (a, b) => a.t_stamp_str.localeCompare(b.t_stamp_str) || a.device_id.localeCompare(b.device_id)
+      );
+
+      // Keep cache bounded
+      if (trendApiCache.size >= TREND_CACHE_MAX_ENTRIES) {
+        const oldestKey = trendApiCache.keys().next().value;
+        if (oldestKey) trendApiCache.delete(oldestKey);
+      }
+      trendApiCache.set(cacheKey, { rows, fetchedAt: Date.now() });
+      return rows;
     } catch (err: any) {
-      logger.warn({ err: err?.message, rangeKey }, "Warehouse 7 External API v1 history sync skipped");
-      return 0;
+      logger.warn({ err: err?.message, cacheKey }, "Warehouse 7 External API v1 direct trend fetch error");
+      return cached?.rows || [];
     } finally {
-      inFlightExtSyncByRange.delete(rangeKey);
+      inFlightTrendApiFetches.delete(cacheKey);
     }
   })();
 
-  inFlightExtSyncByRange.set(rangeKey, task);
+  inFlightTrendApiFetches.set(cacheKey, task);
   return task;
 }
 
@@ -1019,7 +915,6 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
   isPollInFlight = true;
 
   try {
-    await seedDeviceMetaCacheFromDb();
     const cfg = await getWarehouse7Config();
 
     if (!cfg.apiKey) {
@@ -1038,14 +933,11 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
     }
 
     const whNameEnc = encodeURIComponent(cfg.nmGudang);
-    // Rate-limit-friendly polling: 1 single lightweight request per poll cycle (/telemetry/latest);
-    // refresh full /devices/status catalog only every 3 minutes to stay well under remote rate limits.
+    // 10-minute poll directly from External API v1 (ZERO PostgreSQL telemetry storage)
     const latestRaw = await callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${whNameEnc}`);
     const latestList = Array.isArray(latestRaw) ? latestRaw : [];
 
-    const nowMs = Date.now();
-    if (nowMs - lastStatusRefreshAt >= STATUS_META_REFRESH_MS && nowMs >= rateLimitUntilMs) {
-      lastStatusRefreshAt = nowMs;
+    if (Date.now() >= rateLimitUntilMs) {
       const statusRaw = await callWarehouseApi(cfg, "/api/ext/v1/devices/status").catch(() => null);
       if (Array.isArray(statusRaw)) {
         cachedStatusList = statusRaw.filter((d: any) => isMatchingWarehouse7(d, cfg));
@@ -1067,8 +959,8 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
     const rawDevices = Array.from(metaById.values());
     const activeIds = rawDevices.map((d) => String(d.id_device || "").trim()).filter(Boolean);
 
-    // Refresh baterai, id_wh, and today-vs-yesterday summary at most once every 60s
-    await refreshExtMetadataAndSummaryIfStale(cfg, activeIds);
+    // Refresh baterai, id_wh, and today-vs-yesterday summary once per 10-min cycle
+    await refreshExtMetadataAndSummary(cfg, activeIds);
 
     const devices = rawDevices
       .map((r) => mapRawDevice(r, cfg, metaById))
@@ -1105,15 +997,10 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
       activeAlarms: liveState.activeAlarms
     };
 
-    await persistHourlyWarehouseTelemetry(devices, cfg);
     await syncWarehouseAlarms(devices, cfg);
 
-    // Background-sync last 48 hours of readings via External API v1 every 10 minutes
-    const lastBgSync = lastExtSyncAtByRange.get("bg_48h") || 0;
-    if (Date.now() - lastBgSync > 10 * 60 * 1000) {
-      const syncedNowMs = getSyncedNow().getTime();
-      syncExtTelemetryRangeToDb(cfg, "bg_48h", syncedNowMs - 48 * 3600 * 1000, syncedNowMs, devices).catch(() => {});
-    }
+    // Clear stale trend cache on fresh 10-min cycle so dashboard/charts pick up latest reading
+    trendApiCache.clear();
 
     const io = getSocketServer();
     if (io) {
@@ -1167,7 +1054,7 @@ export function startWarehouse7Polling() {
   void scheduleNext();
   logger.info(
     { defaultPollMs: DEFAULT_POLL_INTERVAL_MS, minPollMs: MIN_POLL_INTERVAL_MS },
-    "Warehouse 7 rate-limit-safe poller started (DB global_configs AES-256-GCM X-Api-Key mode)"
+    "Warehouse 7 10-minute API-direct poller started (DB global_configs AES-256-GCM X-Api-Key, zero DB telemetry storage)"
   );
 }
 
@@ -1223,29 +1110,6 @@ export async function testWarehouse7Connection(overrideCfg?: Partial<Warehouse7C
   };
 }
 
-async function queryWarehouse7DbRows(fromStr: string, toStr: string) {
-  const pool = getPostgresPool();
-  return pool.query(
-    `SELECT
-       device_id,
-       COALESCE(NULLIF(device_label, ''), device_id) as device_label,
-       COALESCE(NULLIF(location_label, ''), device_id) as location_label,
-       to_char(t_stamp, 'YYYY-MM-DD"T"HH24:MI:SS"+07:00"') as t_stamp_iso,
-       to_char(t_stamp, 'DD Mon HH24:MI') as label,
-       suhu::float as suhu,
-       humi::float as humi,
-       baterai,
-       is_online
-     FROM warehouse_telemetry
-     WHERE unit_id = $1
-       AND t_stamp >= $2::timestamp
-       AND t_stamp <= $3::timestamp
-       AND suhu IS NOT NULL
-     ORDER BY t_stamp ASC, device_id ASC`,
-    [WAREHOUSE7_UNIT_ID, fromStr, toStr]
-  );
-}
-
 export async function getWarehouse7Trend(params: {
   filter: "1d" | "7d" | "1m" | "custom";
   start?: string;
@@ -1276,23 +1140,8 @@ export async function getWarehouse7Trend(params: {
       : `${wFrom.dateStr} ${String(wFrom.hour).padStart(2, "0")}:00:00`;
   const toStr = getWibDateTime(new Date(endMs)).tStampStr;
 
-  let dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-
-  // Sync missing historical hours cleanly from External API v1 (/api/ext/v1/telemetry) using X-Api-Key
-  if (cfg.apiKey) {
-    const rangeKey = params.filter === "custom" ? `custom:${params.start}_${params.end}` : params.filter;
-    const expectedMinRows = params.filter === "1d" ? 12 : params.filter === "7d" ? 96 : params.filter === "1m" ? 300 : 4;
-    const ageMs = Date.now() - (lastExtSyncAtByRange.get(rangeKey) || 0);
-
-    if (dbRes.rows.length < expectedMinRows) {
-      const upserted = await syncExtTelemetryRangeToDb(cfg, rangeKey, startMs, endMs);
-      if (upserted > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-    } else if (ageMs > 300_000 && Date.now() >= rateLimitUntilMs) {
-      // Background refresh recent hours without blocking chart response (throttled >= 5 min)
-      const refreshStart = params.filter === "custom" ? startMs : Math.max(startMs, endMs - 48 * 3600 * 1000);
-      syncExtTelemetryRangeToDb(cfg, rangeKey, refreshStart, endMs).catch(() => {});
-    }
-  }
+  // Fetch historical trend directly from External API v1 (ZERO PostgreSQL warehouse_telemetry reads/writes)
+  const apiRows = await fetchExtTelemetryHourlyFromApi(cfg, startMs, endMs, fromStr, toStr);
 
   type Point = { ts: string; label: string; suhu: number; humi: number | null; baterai?: number | null };
   const seriesMap = new Map<string, { deviceId: string; deviceLabel: string; locationLabel: string; points: Point[] }>();
@@ -1308,7 +1157,7 @@ export async function getWarehouse7Trend(params: {
     isOnline: boolean | null;
   }> = [];
 
-  for (const row of dbRes.rows) {
+  for (const row of apiRows) {
     if (!seriesMap.has(row.device_id)) {
       seriesMap.set(row.device_id, {
         deviceId: row.device_id,
