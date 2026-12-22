@@ -39,6 +39,11 @@ import {
   getAllEquipmentRunningHoursMap,
   getEquipmentTotalRunningHours
 } from "../telemetry/running-hours.service";
+import {
+  WEBDEV_API_TOKEN_PAIRS,
+  buildWebdevRequest,
+  isWebdevUnauthorizedResponse
+} from "../../config/webdev-tokens.config";
 
 // Zod schemas for validation
 const machinePayloadSchema = z.object({
@@ -1626,16 +1631,7 @@ export const testApiSourceHandler = async (req: Request, res: Response, next: Ne
     }
 
     const CORE_ENDPOINT_URLS: Record<string, string> = {
-      "electric_pln": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_pln",
-      "electric_wf1": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_wf1",
-      "electric_wf2": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_wf2",
-      "electric_plts": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_plts",
-      "electric_ew21": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_ew21",
-      "electric_ew22": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_ew22",
-      "electric_ew23": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_ew23",
-      "hvac_retain_plc1": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc1",
-      "hvac_retain_plc2_2": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_2",
-      "hvac_retain_plc2_3": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_3",
+      ...Object.fromEntries(WEBDEV_API_TOKEN_PAIRS.map((pair) => [pair.api, pair.url])),
       "boiler_gas_consumption": "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/boiler"
     };
 
@@ -1705,21 +1701,28 @@ export const testApiSourceHandler = async (req: Request, res: Response, next: Ne
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 2500);
 
+        const webdevReq = buildWebdevRequest(candUrl, {
+          extraHeaders: customHeaders || {}
+        });
+
         const fetchOptions: RequestInit = {
           method: reqMethod,
-          headers: {
-            "Cache-Control": "no-cache",
-            "Pragma": "no-cache",
-            ...(customHeaders || {})
-          },
+          headers: webdevReq.headers,
           signal: controller.signal
         };
 
-        const apiRes = await fetch(candUrl, fetchOptions);
+        const apiRes = await fetch(webdevReq.url, fetchOptions);
         clearTimeout(timeoutId);
 
         if (apiRes.ok) {
-          data = await apiRes.json();
+          const parsed = await apiRes.json();
+          if (isWebdevUnauthorizedResponse(apiRes.status, parsed)) {
+            apiStatus = 401;
+            apiStatusText = typeof parsed?.message === "string" ? parsed.message : "Unauthorized";
+            lastErr = new Error(apiStatusText);
+            continue;
+          }
+          data = parsed;
           apiStatus = apiRes.status;
           apiStatusText = apiRes.statusText;
           break;
@@ -1871,14 +1874,16 @@ export const streamBoiler5SseHandler = async (req: Request, res: Response) => {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 2500);
-        const apiRes = await fetch(candUrl, {
+        const webdevReq = buildWebdevRequest(candUrl);
+        const apiRes = await fetch(webdevReq.url, {
           method: "GET",
-          headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" },
+          headers: webdevReq.headers,
           signal: controller.signal
         });
         clearTimeout(timeoutId);
         if (apiRes.ok) {
           const data = await apiRes.json();
+          if (isWebdevUnauthorizedResponse(apiRes.status, data)) continue;
           latestRawApiData["boiler5"] = { data, ts: Date.now() };
           latestRawApiData["boiler5_gas_consumption"] = { data, ts: Date.now() };
           return data;
@@ -4470,9 +4475,10 @@ const fetchLiveEndpointPayload = async (endpointOrUrl: string): Promise<{ ok: bo
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
-      const fetchRes = await fetch(url, {
+      const webdevReq = buildWebdevRequest(url);
+      const fetchRes = await fetch(webdevReq.url, {
         method: "GET",
-        headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" },
+        headers: webdevReq.headers,
         signal: controller.signal
       });
       clearTimeout(timeoutId);
@@ -4481,6 +4487,10 @@ const fetchLiveEndpointPayload = async (endpointOrUrl: string): Promise<{ ok: bo
         continue;
       }
       const data = await fetchRes.json();
+      if (isWebdevUnauthorizedResponse(fetchRes.status, data)) {
+        lastError = `Unauthorized: ${typeof data?.message === "string" ? data.message : "Token tidak valid atau belum diisi"}`;
+        continue;
+      }
       return { ok: true, data, resolvedUrl: url };
     } catch (err: any) {
       clearTimeout(timeoutId);

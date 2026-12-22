@@ -2,6 +2,7 @@ import { getMongoDb } from "../../database/mongo";
 import { getPostgresPool } from "../../database/postgres";
 import { ELECTRICITY_RAW_COLLECTION, ELECTRICITY_1M_COLLECTION, ELECTRICITY_1H_COLLECTION, GLOBAL_CONFIG_COLLECTION } from "../../database/collections";
 import { env } from "../../config/env.config";
+import { buildWebdevRequest, isWebdevUnauthorizedResponse } from "../../config/webdev-tokens.config";
 import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getWibDateTime, IncomingTrend5sPoint } from "../../core/scheduler";
 import { getSolarAnalytics } from "./solar.analytics";
 
@@ -95,9 +96,10 @@ export async function fetchPowerFactor(): Promise<number | null> {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
-    
-    const res = await fetch(fetchUrl, {
-      headers,
+    const webdevReq = buildWebdevRequest(fetchUrl, { extraHeaders: headers });
+
+    const res = await fetch(webdevReq.url, {
+      headers: webdevReq.headers,
       signal: controller.signal
     });
     clearTimeout(timeoutId);
@@ -106,6 +108,10 @@ export async function fetchPowerFactor(): Promise<number | null> {
       const text = await res.text();
       try {
         const data = JSON.parse(text);
+        if (isWebdevUnauthorizedResponse(res.status, data)) {
+          console.warn("Power Factor API unauthorized");
+          return null;
+        }
         return parsePowerFactor(data);
       } catch {
         const parsed = parseFloat(text);

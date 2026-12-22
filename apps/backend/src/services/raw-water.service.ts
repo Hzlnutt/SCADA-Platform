@@ -6,6 +6,10 @@ import {
   getWaterPm293AnalyticsBundle,
   type WaterPm293Summary
 } from "./water-pm293.service";
+import {
+  buildWebdevRequest,
+  isWebdevUnauthorizedResponse
+} from "../config/webdev-tokens.config";
 
 // =============================================================================
 // Live Ignition Raw Water Poller (Stable 1-Second Cadence) & Pure-Raw Telemetry
@@ -280,13 +284,20 @@ async function fetchRawWaterEndpoint(): Promise<{ data: any; url: string } | nul
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1200);
     try {
-      const res = await fetch(url, {
+      const req = buildWebdevRequest(url, {
+        extraHeaders: { Accept: "application/json" }
+      });
+      const res = await fetch(req.url, {
         signal: controller.signal,
-        headers: { Accept: "application/json" }
+        headers: req.headers
       });
       clearTimeout(timeout);
       if (!res.ok) continue;
       const json = await res.json();
+      if (isWebdevUnauthorizedResponse(res.status, json)) {
+        logger.warn(`Raw water API unauthorized for ${url}`);
+        continue;
+      }
       if (json && typeof json === "object") {
         cachedWorkingUrl = url;
         return { data: json, url };

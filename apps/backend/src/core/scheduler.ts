@@ -1,4 +1,5 @@
 import { env } from "../config/env.config";
+import { buildWebdevRequest, isWebdevUnauthorizedResponse } from "../config/webdev-tokens.config";
 import { logger } from "../config/logger.config";
 import {
   rollupHistorianHour,
@@ -385,8 +386,9 @@ export const calibrateServerClockOffset = async (): Promise<void> => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2000);
       const t0 = Date.now();
-      const res = await fetch(url, { method: "HEAD", signal: controller.signal }).catch(() =>
-        fetch(url, { signal: controller.signal })
+      const req = buildWebdevRequest(url);
+      const res = await fetch(req.url, { method: "HEAD", headers: req.headers, signal: controller.signal }).catch(() =>
+        fetch(req.url, { headers: req.headers, signal: controller.signal })
       );
       const t1 = Date.now();
       clearTimeout(timeoutId);
@@ -1606,11 +1608,16 @@ const broadcastEwLiveTelemetry = (groupId: string, records: ElectricPmRecord[]) 
 const fetchJsonWithTimeout = async (url: string, timeoutMs: number = 2000): Promise<any> => {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const req = buildWebdevRequest(url);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(req.url, { headers: req.headers, signal: controller.signal });
     clearTimeout(timeoutId);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
+    const data = await res.json();
+    if (isWebdevUnauthorizedResponse(res.status, data)) {
+      throw new Error("Unauthorized (WebDev token invalid or missing)");
+    }
+    return data;
   } catch (err) {
     clearTimeout(timeoutId);
     throw err;
@@ -5321,13 +5328,19 @@ export const startCoolingTowerPolling = () => {
           try {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 4000);
-            const fetchRes = await fetch(url, {
-              headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" },
+            const req = buildWebdevRequest(url);
+            const fetchRes = await fetch(req.url, {
+              headers: req.headers,
               signal: controller.signal
             });
             clearTimeout(timeoutId);
             if (fetchRes.ok) {
-              urlDataMap[url] = await fetchRes.json();
+              const json = await fetchRes.json();
+              if (isWebdevUnauthorizedResponse(fetchRes.status, json)) {
+                logger.warn(`Scheduler unauthorized for URL ${url}`);
+              } else {
+                urlDataMap[url] = json;
+              }
             }
           } catch (err) {
             logger.warn(`Scheduler failed to poll URL ${url}: ${err instanceof Error ? err.message : String(err)}`);
