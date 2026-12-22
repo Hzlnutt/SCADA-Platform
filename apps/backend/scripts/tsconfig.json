@@ -6,5 +6,5 @@
     "types": ["node"],
     "typeRoots": ["../node_modules/@types"]
   },
-  "include": ["./test-electric-ew24.ts", "../src/**/*.ts"]
+  "include": ["./test-electric-ew21.ts", "./test-electric-ew24.ts", "../src/**/*.ts"]
 }
