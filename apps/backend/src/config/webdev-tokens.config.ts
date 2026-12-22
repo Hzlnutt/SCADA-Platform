@@ -15,17 +15,17 @@ export const WEBDEV_API_TOKEN_PAIRS: readonly WebdevApiTokenPair[] = [
   {
     api: "electric_wf1",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_wf1",
-    token: ""
+    token: "$wf1$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "electric_wf2",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_wf2",
-    token: ""
+    token: "$wf2$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "electric_plts",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_plts",
-    token: ""
+    token: "$plts$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "electric_ew21",
@@ -40,47 +40,42 @@ export const WEBDEV_API_TOKEN_PAIRS: readonly WebdevApiTokenPair[] = [
   {
     api: "electric_ew23",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_ew23",
-    token: ""
+    token: "$ew23$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "electric_ew24",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/electric_ew24",
-    token: ""
+    token: "$ew24$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "hvac_retain_plc1",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc1",
-    token: ""
+    token: "$plc1$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "hvac_retain_plc2_2",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_2",
-    token: ""
+    token: "$plc2_2$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "hvac_retain_plc2_3",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/hvac_retain_plc2_3",
-    token: ""
+    token: "$plc2_3$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "boiler",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/boiler",
-    token: ""
-  },
-  {
-    api: "boiler5",
-    url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/boiler5",
-    token: ""
+    token: "$boiler$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "cooling3",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3",
-    token: ""
+    token: "$cooling3$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "raw_water",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/raw_water",
-    token: ""
+    token: "$raw_water$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   }
 ];
 
