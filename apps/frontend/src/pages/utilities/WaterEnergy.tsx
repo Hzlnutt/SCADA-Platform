@@ -189,9 +189,10 @@ export default function WaterEnergy() {
       const data = await fetchWaterEnergyOverview(runHoursMonth);
       setOverview(data);
       if (data?.live) {
-        setLive(data.live);
-        if (data.live.online && data.live.activePowerKw !== null) {
-          appendLiveKwPoint(data.live.activePowerKw);
+        const incoming = data.live;
+        setLive((prev) => (!prev || incoming.ts >= prev.ts ? incoming : prev));
+        if (incoming.online && incoming.activePowerKw !== null) {
+          appendLiveKwPoint(incoming.activePowerKw);
         }
       }
     } catch {
@@ -1210,7 +1211,7 @@ export default function WaterEnergy() {
                       : "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30"
                   }`}
                 >
-                  {isEn ? "Today" : "Hari Ini"}: {formatNum(liveRunHours.todayHours, 2)} {isEn ? "h" : "jam"}
+                  {isEn ? "Today" : "Hari Ini"}: {formatRunSecondsHms(liveRunHours.todaySeconds, isEn)}
                 </span>
               )}
             </div>

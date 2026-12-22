@@ -347,6 +347,84 @@ export const ensurePostgresTables = async () => {
       logger.warn({ err: (err as any)?.message }, "equipment_running_hours migration note");
     });
 
+    // Idempotent repair: coalesce any adjacent `water/dw3_pump` live_1s slices separated by <= 2 seconds
+    // (fixes historical 30s watchdog clock-skew splits without touching genuine OFF gaps or open sessions)
+    await pool.query(`
+      DO $$
+      DECLARE
+        has_splits BOOLEAN;
+      BEGIN
+        SELECT EXISTS (
+          SELECT 1
+          FROM (
+            SELECT started_at, LAG(ended_at) OVER (ORDER BY started_at) AS prev_end
+            FROM equipment_run_sessions
+            WHERE tag_id = 'water/dw3_pump' AND source = 'live_1s' AND ended_at IS NOT NULL
+          ) s
+          WHERE prev_end IS NOT NULL
+            AND EXTRACT(EPOCH FROM (started_at - prev_end)) <= 2
+        ) INTO has_splits;
+
+        IF has_splits THEN
+          WITH ordered AS (
+            SELECT
+              id,
+              started_at,
+              ended_at,
+              created_at,
+              CASE
+                WHEN LAG(ended_at) OVER (ORDER BY started_at) IS NOT NULL
+                 AND EXTRACT(EPOCH FROM (started_at - LAG(ended_at) OVER (ORDER BY started_at))) <= 2
+                THEN 0
+                ELSE 1
+              END AS is_new
+            FROM equipment_run_sessions
+            WHERE tag_id = 'water/dw3_pump' AND source = 'live_1s' AND ended_at IS NOT NULL
+          ),
+          grouped AS (
+            SELECT id, started_at, ended_at, created_at, SUM(is_new) OVER (ORDER BY started_at) AS grp
+            FROM ordered
+          ),
+          merged AS (
+            SELECT
+              grp,
+              MIN(id) AS keep_id,
+              MIN(started_at) AS new_start,
+              MAX(ended_at) AS new_end,
+              ROUND(GREATEST(0, EXTRACT(EPOCH FROM (MAX(ended_at) - MIN(started_at))))::numeric, 2) AS new_dur,
+              COUNT(*) AS slice_cnt
+            FROM grouped
+            GROUP BY grp
+            HAVING COUNT(*) > 1
+          ),
+          updated AS (
+            UPDATE equipment_run_sessions e
+            SET started_at = m.new_start, ended_at = m.new_end, duration_seconds = m.new_dur
+            FROM merged m
+            WHERE e.id = m.keep_id
+            RETURNING e.id
+          )
+          DELETE FROM equipment_run_sessions e
+          USING grouped g
+          JOIN merged m ON m.grp = g.grp
+          WHERE e.id = g.id
+            AND e.id <> m.keep_id;
+        END IF;
+      END $$;
+    `).catch((err) => {
+      logger.warn({ err: (err as any)?.message }, "water/dw3_pump session coalesce note");
+    });
+
+    // Idempotent cleanup: remove corrupted multi-million-hour Cooling Tower `legacy_carryover` rows
+    // (caused by the old UTC-vs-WIB +7h/poll bug in legacy `equipment_running_hours`), keeping clean actual `live_poll` sessions
+    await pool.query(`
+      DELETE FROM equipment_run_sessions
+      WHERE tag_id LIKE 'cooling-water/%'
+        AND source = 'legacy_carryover';
+    `).catch((err) => {
+      logger.warn({ err: (err as any)?.message }, "cooling-water legacy_carryover cleanup note");
+    });
+
     // Idempotent migration: align existing raw_water tables to pure 5 raw endpoint parameters (no derived/updated_at columns)
     await pool.query(`
       ALTER TABLE raw_water_telemetry ADD COLUMN IF NOT EXISTS dw3_total_flow_raw NUMERIC(18,3);

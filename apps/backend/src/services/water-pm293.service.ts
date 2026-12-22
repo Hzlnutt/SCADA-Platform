@@ -610,9 +610,10 @@ export function updateAndBroadcastWaterPm293Live(ew22Records: any[], syncedTs: D
 }
 
 export function getLatestWaterPm293Live(): WaterPm293LivePayload {
+  const refDate = latestWaterPm293Live.ts > 0 ? new Date(latestWaterPm293Live.ts) : new Date();
   return {
     ...latestWaterPm293Live,
-    runHours: getEquipmentRunHoursLive(WATER_DW3_TAG_ID, new Date())
+    runHours: getEquipmentRunHoursLive(WATER_DW3_TAG_ID, refDate)
   };
 }
 
@@ -911,9 +912,10 @@ export async function getWaterPm293AnalyticsBundle(targetYearStr?: string): Prom
         [WATER_PM293_ID]
       );
       if (latestDb.rows[0]) {
+        const refDate = latestWaterPm293Live.ts > 0 ? new Date(latestWaterPm293Live.ts) : new Date();
         live = {
-          ...normalizePm293RawRecord(latestDb.rows[0], new Date()),
-          runHours: getEquipmentRunHoursLive(WATER_DW3_TAG_ID, new Date())
+          ...normalizePm293RawRecord(latestDb.rows[0], refDate),
+          runHours: getEquipmentRunHoursLive(WATER_DW3_TAG_ID, refDate)
         };
       }
     } catch {

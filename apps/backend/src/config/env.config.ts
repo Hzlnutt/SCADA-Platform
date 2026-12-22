@@ -30,6 +30,7 @@ const envSchema = z.object({
     .string()
     .min(16)
     .default("change-me-refresh-secret"),
+  CONFIG_ENCRYPTION_KEY: z.string().default(""),
   JWT_EXPIRES_IN: z.string().default("24h"),
   JWT_REFRESH_EXPIRES_IN: z.string().default("7d"),
   GOOGLE_CLIENT_ID: z.string().default(""),
@@ -68,6 +69,7 @@ const parsed = envSchema.parse({
   ROLLUP_HOURLY_LAG_MINUTES: process.env.ROLLUP_HOURLY_LAG_MINUTES,
   JWT_SECRET: process.env.JWT_SECRET,
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,
+  CONFIG_ENCRYPTION_KEY: process.env.CONFIG_ENCRYPTION_KEY,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN,
   JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN,
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
@@ -106,6 +108,7 @@ export const env = {
   rollupHourlyLagMinutes: parsed.ROLLUP_HOURLY_LAG_MINUTES,
   jwtSecret: parsed.JWT_SECRET,
   jwtRefreshSecret: parsed.JWT_REFRESH_SECRET,
+  configEncryptionKey: parsed.CONFIG_ENCRYPTION_KEY,
   jwtExpiresIn: parsed.JWT_EXPIRES_IN,
   jwtRefreshExpiresIn: parsed.JWT_REFRESH_EXPIRES_IN,
   googleClientId: parsed.GOOGLE_CLIENT_ID,

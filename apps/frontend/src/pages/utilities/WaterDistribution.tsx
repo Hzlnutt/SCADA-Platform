@@ -199,8 +199,13 @@ export default function WaterDistribution() {
     fetchRawWaterOverview({ month: selectedMonth, year: selectedYear })
       .then((d) => {
         setRawOverview(d);
-        if (d?.live) setRawLive(d.live);
-        if (d?.pm293?.live) setPm293Live(d.pm293.live);
+        if (d?.live) {
+          setRawLive((prev) => (!prev || d.live.ts >= prev.ts ? d.live : prev));
+        }
+        if (d?.pm293?.live) {
+          const incoming = d.pm293.live;
+          setPm293Live((prev) => (!prev || incoming.ts >= prev.ts ? incoming : prev));
+        }
       })
       .catch(() => {});
   }, [selectedMonth, selectedYear]);

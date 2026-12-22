@@ -4,6 +4,11 @@ import { getSocketServer } from "./socket.manager";
 import { ingestAlarmEvents } from "../modules/alarms/alarms.service";
 import { publishAlarmEvents } from "./alarms.publisher";
 import { getSyncedNow, getWibDateTime } from "../core/scheduler";
+import {
+  decryptConfigSecret,
+  encryptConfigSecret,
+  hashSecretFingerprint
+} from "../utils/secret-crypto";
 
 export const WAREHOUSE7_UNIT_ID = "hvac-wh-7";
 const CONFIG_KEY = "warehouse_wh7_config";
@@ -82,17 +87,22 @@ export interface Warehouse7OverviewState {
   activeAlarms: Warehouse7ActiveAlarm[];
 }
 
+const MIN_POLL_INTERVAL_MS = 10_000;
+const DEFAULT_POLL_INTERVAL_MS = 15_000;
+const STATUS_META_REFRESH_MS = 180_000; // 3 minutes for /devices/status, /telemetry metadata & /summary
+
 const DEFAULT_CONFIG: Warehouse7Config = {
   baseUrl: process.env.WAREHOUSE_API_URL || "http://172.16.4.122:8002",
   authMode: "api_key",
-  apiKey: process.env.WAREHOUSE_API_KEY || "",
+  // Strictly sourced from PostgreSQL `global_configs` row `warehouse_wh7_config` (AES-256-GCM encrypted at rest)
+  apiKey: "",
   username: "",
   password: "",
   idWh: process.env.WAREHOUSE_WH7_ID ? Number(process.env.WAREHOUSE_WH7_ID) : 2689,
   nmGudang: process.env.WAREHOUSE_WH7_NAME || "Gudang 7",
   minTemp: 24,
   maxTemp: 30,
-  pollIntervalMs: 1000
+  pollIntervalMs: DEFAULT_POLL_INTERVAL_MS
 };
 
 interface CachedDeviceEnrichment {
@@ -110,12 +120,19 @@ interface CachedSummaryState {
 
 let cachedConfig: { cfg: Warehouse7Config; fetchedAt: number } | null = null;
 let pollingTimer: NodeJS.Timeout | null = null;
+let pollingStarted = false;
 let isPollInFlight = false;
 let lastDbHourlyKeyByDevice = new Map<string, string>();
 let lastBackoffErrorAt = 0;
+let rateLimitUntilMs = 0;
+let consecutiveRateLimits = 0;
+let autoEncryptInFlight = false;
+let lastDecryptWarnAt = 0;
 
-// Lightweight in-memory caches for External API v1 enrichment & sync throttling
+// Lightweight in-memory caches for External API v1 enrichment & rate-limit-friendly throttling
 const deviceMetaCache = new Map<string, CachedDeviceEnrichment>();
+let cachedStatusList: any[] = [];
+let lastStatusRefreshAt = 0;
 let dbDeviceMetaSeeded = false;
 let lastMetaRefreshAt = 0;
 let summaryCache: CachedSummaryState = {
@@ -149,8 +166,19 @@ let liveState: Warehouse7OverviewState = {
 export function invalidateWarehouse7ConfigCache() {
   cachedConfig = null;
   lastMetaRefreshAt = 0;
+  lastStatusRefreshAt = 0;
   summaryCache.fetchedAt = 0;
   lastExtSyncAtByRange.clear();
+  rateLimitUntilMs = 0;
+  consecutiveRateLimits = 0;
+}
+
+function normalizeSafePollInterval(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < MIN_POLL_INTERVAL_MS) {
+    return DEFAULT_POLL_INTERVAL_MS;
+  }
+  return Math.min(300_000, Math.round(n));
 }
 
 export async function getWarehouse7Config(): Promise<Warehouse7Config> {
@@ -162,20 +190,70 @@ export async function getWarehouse7Config(): Promise<Warehouse7Config> {
   try {
     const res = await pool.query(`SELECT value FROM global_configs WHERE key = $1 LIMIT 1`, [CONFIG_KEY]);
     const dbVal = res.rows[0]?.value && typeof res.rows[0].value === "object" ? res.rows[0].value : {};
-    const dbApiKey = typeof dbVal.apiKey === "string" ? dbVal.apiKey.trim() : "";
+    const dec = decryptConfigSecret(dbVal.apiKey);
+
+    if (dec.decryptFailed && now - lastDecryptWarnAt > 60_000) {
+      lastDecryptWarnAt = now;
+      logger.warn(
+        "Warehouse 7 apiKey in global_configs could not be decrypted with current server secret — re-save via WH-7 Configuration."
+      );
+    }
+
+    const safePollMs = normalizeSafePollInterval(dbVal.pollIntervalMs);
     const merged: Warehouse7Config = {
       baseUrl: String(dbVal.baseUrl || DEFAULT_CONFIG.baseUrl).replace(/\/+$/, ""),
-      // Strictly enforce External API Key mode (never POST /api/auth/login to avoid 429/409 session errors)
+      // Strictly enforce External API Key mode sourced from PostgreSQL global_configs.warehouse_wh7_config
       authMode: "api_key",
-      apiKey: dbApiKey || DEFAULT_CONFIG.apiKey,
+      apiKey: dec.plaintext,
       username: "",
       password: "",
       idWh: dbVal.idWh !== undefined && dbVal.idWh !== null && dbVal.idWh !== "" ? Number(dbVal.idWh) : DEFAULT_CONFIG.idWh,
       nmGudang: String(dbVal.nmGudang || DEFAULT_CONFIG.nmGudang),
       minTemp: dbVal.minTemp !== undefined && !isNaN(Number(dbVal.minTemp)) ? Number(dbVal.minTemp) : DEFAULT_CONFIG.minTemp,
       maxTemp: dbVal.maxTemp !== undefined && !isNaN(Number(dbVal.maxTemp)) ? Number(dbVal.maxTemp) : DEFAULT_CONFIG.maxTemp,
-      pollIntervalMs: Math.max(1000, Number(dbVal.pollIntervalMs || 1000))
+      pollIntervalMs: safePollMs
     };
+
+    // Auto-migrate plaintext DB apiKey (or legacy unsafe pollIntervalMs < 10s) into AES-256-GCM encrypted form at rest
+    const needsEncrypt = Boolean(dec.plaintext && !dec.wasEncrypted);
+    const needsPollFix = res.rows.length > 0 && Number(dbVal.pollIntervalMs) > 0 && Number(dbVal.pollIntervalMs) < MIN_POLL_INTERVAL_MS;
+    if ((needsEncrypt || needsPollFix) && !autoEncryptInFlight) {
+      autoEncryptInFlight = true;
+      const encryptedForDb = {
+        ...dbVal,
+        baseUrl: merged.baseUrl,
+        authMode: "api_key",
+        apiKey: merged.apiKey ? encryptConfigSecret(merged.apiKey) : "",
+        apiKeyFingerprint: merged.apiKey ? hashSecretFingerprint(merged.apiKey) : "",
+        username: "",
+        password: "",
+        idWh: merged.idWh,
+        nmGudang: merged.nmGudang,
+        minTemp: merged.minTemp,
+        maxTemp: merged.maxTemp,
+        pollIntervalMs: safePollMs
+      };
+      pool
+        .query(
+          `INSERT INTO global_configs (key, value, updated_at)
+           VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`,
+          [CONFIG_KEY, JSON.stringify(encryptedForDb)]
+        )
+        .then(() => {
+          logger.info(
+            { encrypted: needsEncrypt, pollIntervalMs: safePollMs },
+            "Warehouse 7 global_configs.warehouse_wh7_config auto-secured (AES-256-GCM + safe poll interval)"
+          );
+        })
+        .catch((err: any) => {
+          logger.warn({ err: err?.message }, "Warehouse 7 config auto-encryption note");
+        })
+        .finally(() => {
+          autoEncryptInFlight = false;
+        });
+    }
+
     cachedConfig = { cfg: merged, fetchedAt: now };
     liveState.limits = { minTemp: merged.minTemp, maxTemp: merged.maxTemp };
     liveState.configured = Boolean(merged.apiKey);
@@ -197,19 +275,26 @@ export async function saveWarehouse7Config(partial: Partial<Warehouse7Config>): 
     nmGudang: partial.nmGudang !== undefined ? String(partial.nmGudang).trim() : current.nmGudang,
     minTemp: partial.minTemp !== undefined && Number.isFinite(Number(partial.minTemp)) ? Number(partial.minTemp) : current.minTemp,
     maxTemp: partial.maxTemp !== undefined && Number.isFinite(Number(partial.maxTemp)) ? Number(partial.maxTemp) : current.maxTemp,
-    pollIntervalMs: Math.max(1000, Number(partial.pollIntervalMs || current.pollIntervalMs || 1000))
+    pollIntervalMs: normalizeSafePollInterval(partial.pollIntervalMs ?? current.pollIntervalMs)
   };
 
   if (next.minTemp >= next.maxTemp) {
     throw new Error("Min Temperature harus lebih kecil daripada Max Temperature.");
   }
 
+  // Encrypt apiKey with AES-256-GCM before persisting to PostgreSQL so DB backups never expose plaintext
+  const persistedPayload = {
+    ...next,
+    apiKey: next.apiKey ? encryptConfigSecret(next.apiKey) : "",
+    apiKeyFingerprint: next.apiKey ? hashSecretFingerprint(next.apiKey) : ""
+  };
+
   const pool = getPostgresPool();
   await pool.query(
     `INSERT INTO global_configs (key, value, updated_at)
      VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`,
-    [CONFIG_KEY, JSON.stringify(next)]
+    [CONFIG_KEY, JSON.stringify(persistedPayload)]
   );
   invalidateWarehouse7ConfigCache();
   liveState.limits = { minTemp: next.minTemp, maxTemp: next.maxTemp };
@@ -264,11 +349,17 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
 }
 
 /**
- * Calls Warehouse External API v1 strictly via X-Api-Key header (never POSTs /api/auth/login).
+ * Calls Warehouse External API v1 strictly via X-Api-Key header (never POSTs /api/auth/login)
+ * with built-in HTTP 429 rate-limit backoff to protect the remote Warehouse server.
  */
-async function callWarehouseApi(cfg: Warehouse7Config, path: string, timeoutMs = 4500): Promise<any> {
+async function callWarehouseApi(cfg: Warehouse7Config, path: string, timeoutMs = 4500, bypassBackoff = false): Promise<any> {
   if (!cfg.apiKey) {
-    throw new Error("X-Api-Key Warehouse 7 belum dikonfigurasi.");
+    throw new Error("X-Api-Key Warehouse 7 belum dikonfigurasi di global_configs (warehouse_wh7_config).");
+  }
+  const now = Date.now();
+  if (!bypassBackoff && now < rateLimitUntilMs) {
+    const waitSec = Math.max(1, Math.ceil((rateLimitUntilMs - now) / 1000));
+    throw new Error(`API Warehouse 7 sedang rate-limit backoff (${waitSec}d tersisa).`);
   }
   const url = `${cfg.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
   const res = await fetchWithTimeout(
@@ -281,10 +372,22 @@ async function callWarehouseApi(cfg: Warehouse7Config, path: string, timeoutMs =
     },
     timeoutMs
   );
+  if (res.status === 429) {
+    consecutiveRateLimits = Math.min(5, consecutiveRateLimits + 1);
+    const retryAfterRaw = Number(res.headers.get("retry-after"));
+    const backoffMs =
+      Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+        ? Math.min(300_000, retryAfterRaw * 1000)
+        : Math.min(300_000, 60_000 * consecutiveRateLimits);
+    rateLimitUntilMs = Date.now() + backoffMs;
+    const txt = await res.text().catch(() => "");
+    throw new Error(`API ${path} HTTP 429 (backoff ${Math.round(backoffMs / 1000)}s): ${txt.slice(0, 120)}`);
+  }
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
     throw new Error(`API ${path} HTTP ${res.status}: ${txt.slice(0, 160)}`);
   }
+  consecutiveRateLimits = 0;
   return res.json();
 }
 
@@ -456,11 +559,11 @@ async function seedDeviceMetaCacheFromDb(): Promise<void> {
 
 /**
  * Refreshes per-device battery/id_wh from `/api/ext/v1/telemetry` and warehouse summary delta
- * from `/api/ext/v1/summary` at most once per 60 seconds (never on every 1s poll).
+ * from `/api/ext/v1/summary` at most once every 3 minutes, sequentially (zero request bursts).
  */
 async function refreshExtMetadataAndSummaryIfStale(cfg: Warehouse7Config, activeDeviceIds: string[]): Promise<void> {
   const now = Date.now();
-  if (now - lastMetaRefreshAt < 60_000) return;
+  if (now - lastMetaRefreshAt < STATUS_META_REFRESH_MS || now < rateLimitUntilMs) return;
   lastMetaRefreshAt = now;
 
   try {
@@ -486,7 +589,6 @@ async function refreshExtMetadataAndSummaryIfStale(cfg: Warehouse7Config, active
         }
         if (!seenBat.has(devId) && r.baterai !== undefined && r.baterai !== null && Number.isFinite(Number(r.baterai))) {
           const batNum = Math.round(Number(r.baterai));
-          // Prefer non-zero battery reading if present; accept 0 only when no prior reading exists
           if (batNum > 0 || prev.baterai === null) {
             prev.baterai = batNum;
             if (batNum > 0) seenBat.add(devId);
@@ -496,7 +598,7 @@ async function refreshExtMetadataAndSummaryIfStale(cfg: Warehouse7Config, active
       }
     }
 
-    // Collect distinct active compartment id_wh values to query /api/ext/v1/summary
+    // Collect distinct active compartment id_wh values to query /api/ext/v1/summary sequentially
     const compIds = new Set<number>();
     for (const devId of activeDeviceIds) {
       const m = deviceMetaCache.get(devId);
@@ -506,12 +608,13 @@ async function refreshExtMetadataAndSummaryIfStale(cfg: Warehouse7Config, active
       compIds.add(cfg.idWh);
     }
 
-    if (compIds.size > 0) {
-      const summaries = await Promise.all(
-        Array.from(compIds)
-          .slice(0, 6)
-          .map((cid) => callWarehouseApi(cfg, `/api/ext/v1/summary?id_wh=${cid}`).catch(() => null))
-      );
+    if (compIds.size > 0 && Date.now() >= rateLimitUntilMs) {
+      const summaries: any[] = [];
+      for (const cid of Array.from(compIds).slice(0, 4)) {
+        if (Date.now() < rateLimitUntilMs) break;
+        const s = await callWarehouseApi(cfg, `/api/ext/v1/summary?id_wh=${cid}`).catch(() => null);
+        if (s) summaries.push(s);
+      }
       const validSums = summaries.filter((s) => s && typeof s === "object" && Number(s.total_readings || 0) > 0);
       if (validSums.length > 0) {
         const avgTodayTemps = validSums
@@ -839,7 +942,7 @@ async function syncExtTelemetryRangeToDb(
   endMs: number,
   knownDevices?: Warehouse7DeviceSnapshot[]
 ): Promise<number> {
-  if (!cfg.apiKey) return 0;
+  if (!cfg.apiKey || Date.now() < rateLimitUntilMs) return 0;
   const inflight = inFlightExtSyncByRange.get(rangeKey);
   if (inflight) return inflight;
 
@@ -851,6 +954,7 @@ async function syncExtTelemetryRangeToDb(
 
       let cursor = startMs;
       while (cursor < endMs) {
+        if (Date.now() < rateLimitUntilMs) break;
         const chunkEnd = Math.min(endMs, cursor + chunkSpanMs);
         const startIso = formatWibIsoLocal(new Date(cursor));
         const endIso = formatWibIsoLocal(new Date(chunkEnd));
@@ -923,28 +1027,31 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
         ...liveState,
         configured: false,
         connected: false,
-        connectionError: "X-Api-Key server Gudang 7 (172.16.4.122:8002) belum dikonfigurasi.",
+        connectionError: "X-Api-Key Warehouse 7 belum dikonfigurasi di tabel global_configs (warehouse_wh7_config).",
         limits: { minTemp: cfg.minTemp, maxTemp: cfg.maxTemp }
       };
       return liveState;
     }
 
-    const whNameEnc = encodeURIComponent(cfg.nmGudang);
-    // Lightweight 1s poll using strictly X-Api-Key endpoints (never /api/auth/login and never 11k-row /warehouses)
-    const [latestRes, statusRes] = await Promise.allSettled([
-      callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${whNameEnc}`),
-      callWarehouseApi(cfg, "/api/ext/v1/devices/status")
-    ]);
-
-    if (latestRes.status === "rejected" && statusRes.status === "rejected") {
-      throw latestRes.reason || statusRes.reason || new Error("Gagal terhubung ke External API v1 Gudang 7.");
+    if (Date.now() < rateLimitUntilMs) {
+      return liveState;
     }
 
-    const latestList = latestRes.status === "fulfilled" && Array.isArray(latestRes.value) ? latestRes.value : [];
-    const statusList =
-      statusRes.status === "fulfilled" && Array.isArray(statusRes.value)
-        ? statusRes.value.filter((d: any) => isMatchingWarehouse7(d, cfg))
-        : [];
+    const whNameEnc = encodeURIComponent(cfg.nmGudang);
+    // Rate-limit-friendly polling: 1 single lightweight request per poll cycle (/telemetry/latest);
+    // refresh full /devices/status catalog only every 3 minutes to stay well under remote rate limits.
+    const latestRaw = await callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${whNameEnc}`);
+    const latestList = Array.isArray(latestRaw) ? latestRaw : [];
+
+    const nowMs = Date.now();
+    if (nowMs - lastStatusRefreshAt >= STATUS_META_REFRESH_MS && nowMs >= rateLimitUntilMs) {
+      lastStatusRefreshAt = nowMs;
+      const statusRaw = await callWarehouseApi(cfg, "/api/ext/v1/devices/status").catch(() => null);
+      if (Array.isArray(statusRaw)) {
+        cachedStatusList = statusRaw.filter((d: any) => isMatchingWarehouse7(d, cfg));
+      }
+    }
+    const statusList = cachedStatusList;
 
     const metaById = new Map<string, any>();
     for (const s of statusList) {
@@ -1032,12 +1139,36 @@ export async function pollWarehouse7Once(): Promise<Warehouse7OverviewState> {
 }
 
 export function startWarehouse7Polling() {
-  if (pollingTimer) return;
-  pollWarehouse7Once().catch(() => {});
-  pollingTimer = setInterval(() => {
-    pollWarehouse7Once().catch(() => {});
-  }, 1000);
-  logger.info("Warehouse 7 real-time 1s poller started (External API v1 X-Api-Key mode)");
+  if (pollingStarted) return;
+  pollingStarted = true;
+
+  const scheduleNext = async () => {
+    try {
+      await pollWarehouse7Once();
+    } catch {
+      // handled internally
+    }
+    if (!pollingStarted) return;
+    let delayMs = DEFAULT_POLL_INTERVAL_MS;
+    try {
+      const cfg = await getWarehouse7Config();
+      delayMs = normalizeSafePollInterval(cfg.pollIntervalMs);
+    } catch {
+      delayMs = DEFAULT_POLL_INTERVAL_MS;
+    }
+    if (Date.now() < rateLimitUntilMs) {
+      delayMs = Math.max(delayMs, rateLimitUntilMs - Date.now() + 1000);
+    }
+    pollingTimer = setTimeout(() => {
+      void scheduleNext();
+    }, delayMs);
+  };
+
+  void scheduleNext();
+  logger.info(
+    { defaultPollMs: DEFAULT_POLL_INTERVAL_MS, minPollMs: MIN_POLL_INTERVAL_MS },
+    "Warehouse 7 rate-limit-safe poller started (DB global_configs AES-256-GCM X-Api-Key mode)"
+  );
 }
 
 export function getWarehouse7LiveOverview(): Promise<Warehouse7OverviewState> {
@@ -1062,9 +1193,9 @@ export async function testWarehouse7Connection(overrideCfg?: Partial<Warehouse7C
 
   // Use lightweight /api/ext/v1/standards (24 rows, unique warehouses) + /devices/status + /telemetry/latest
   const [standards, status, latestWh] = await Promise.all([
-    callWarehouseApi(cfg, "/api/ext/v1/standards"),
-    callWarehouseApi(cfg, "/api/ext/v1/devices/status").catch(() => []),
-    callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${encodeURIComponent(cfg.nmGudang)}`).catch(() => [])
+    callWarehouseApi(cfg, "/api/ext/v1/standards", 4500, true),
+    callWarehouseApi(cfg, "/api/ext/v1/devices/status", 4500, true).catch(() => []),
+    callWarehouseApi(cfg, `/api/ext/v1/telemetry/latest?nm_gudang=${encodeURIComponent(cfg.nmGudang)}`, 4500, true).catch(() => [])
   ]);
 
   const whMap = new Map<string, { id_wh: number; nm_gudang: string }>();
@@ -1156,8 +1287,8 @@ export async function getWarehouse7Trend(params: {
     if (dbRes.rows.length < expectedMinRows) {
       const upserted = await syncExtTelemetryRangeToDb(cfg, rangeKey, startMs, endMs);
       if (upserted > 0) dbRes = await queryWarehouse7DbRows(fromStr, toStr);
-    } else if (ageMs > 120_000) {
-      // Background refresh recent hours without blocking chart response
+    } else if (ageMs > 300_000 && Date.now() >= rateLimitUntilMs) {
+      // Background refresh recent hours without blocking chart response (throttled >= 5 min)
       const refreshStart = params.filter === "custom" ? startMs : Math.max(startMs, endMs - 48 * 3600 * 1000);
       syncExtTelemetryRangeToDb(cfg, rangeKey, refreshStart, endMs).catch(() => {});
     }

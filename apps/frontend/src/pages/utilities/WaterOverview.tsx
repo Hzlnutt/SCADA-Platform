@@ -59,8 +59,13 @@ export default function WaterOverview() {
     fetchRawWaterOverview()
       .then((data) => {
         setRawOverview(data);
-        if (data?.live) setRawLive(data.live);
-        if (data?.pm293?.live) setPm293Live(data.pm293.live);
+        if (data?.live) {
+          setRawLive((prev) => (!prev || data.live.ts >= prev.ts ? data.live : prev));
+        }
+        if (data?.pm293?.live) {
+          const incoming = data.pm293.live;
+          setPm293Live((prev) => (!prev || incoming.ts >= prev.ts ? incoming : prev));
+        }
       })
       .catch(() => {});
   }, []);
@@ -130,20 +135,12 @@ export default function WaterOverview() {
       : null;
   const dw3RunHours = pm293Live?.runHours ?? rawOverview?.pm293?.live?.runHours ?? null;
 
-  const formatHm = (totalSeconds: number) => {
-    const s = Math.max(0, Math.round(totalSeconds));
-    const hrs = Math.floor(s / 3600);
-    const mins = Math.floor((s % 3600) / 60);
-    return isEn ? `${hrs}h ${mins}m` : `${hrs}j ${mins}m`;
-  };
-
-  const formatMmSs = (totalSeconds: number) => {
+  const formatHms = (totalSeconds: number) => {
     const s = Math.max(0, Math.round(totalSeconds));
     const hrs = Math.floor(s / 3600);
     const mins = Math.floor((s % 3600) / 60);
     const secs = s % 60;
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+    return isEn ? `${hrs}h ${mins}m ${secs}s` : `${hrs}j ${mins}m ${secs}d`;
   };
   const pmPowerFactor =
     pm293Online && pm293Live?.powerFactor !== null && pm293Live?.powerFactor !== undefined
@@ -871,8 +868,8 @@ export default function WaterOverview() {
                         title={
                           dw3RunHours
                             ? isEn
-                              ? `Total Accumulated: ${formatIdNum(dw3RunHours.totalHours, 2)} h (${formatHm(dw3RunHours.totalSeconds)}) • This Month: ${formatIdNum(dw3RunHours.monthHours, 2)} h • Today: ${formatIdNum(dw3RunHours.todayHours, 2)} h (${dw3RunHours.todayCycles} cycles)`
-                              : `Total Akumulasi: ${formatIdNum(dw3RunHours.totalHours, 2)} jam (${formatHm(dw3RunHours.totalSeconds)}) • Bulan Ini: ${formatIdNum(dw3RunHours.monthHours, 2)} jam • Hari Ini: ${formatIdNum(dw3RunHours.todayHours, 2)} jam (${dw3RunHours.todayCycles} siklus)`
+                              ? `Total Accumulated: ${formatIdNum(dw3RunHours.totalHours, 2)} h (${formatHms(dw3RunHours.totalSeconds)}) • This Month: ${formatIdNum(dw3RunHours.monthHours, 2)} h • Today: ${formatHms(dw3RunHours.todaySeconds)} (${dw3RunHours.todayCycles} cycles)`
+                              : `Total Akumulasi: ${formatIdNum(dw3RunHours.totalHours, 2)} jam (${formatHms(dw3RunHours.totalSeconds)}) • Bulan Ini: ${formatIdNum(dw3RunHours.monthHours, 2)} jam • Hari Ini: ${formatHms(dw3RunHours.todaySeconds)} (${dw3RunHours.todayCycles} siklus)`
                             : isEn
                               ? "Waiting for pump run hour telemetry"
                               : "Menunggu telemetri run hour pompa"
@@ -889,18 +886,15 @@ export default function WaterOverview() {
                             >
                               {formatIdNum(dw3RunHours.totalHours, 2)} {isEn ? "h" : "jam"}
                             </span>
-                            <span className="mt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                              {dw3Status === "RUN" ? (
-                                <span className="text-emerald-600 dark:text-emerald-400">
-                                  {isEn ? "Today" : "Hari ini"} {formatHm(dw3RunHours.todaySeconds)} •{" "}
-                                  +{formatMmSs(dw3RunHours.currentSessionSeconds)}
-                                </span>
-                              ) : (
-                                <>
-                                  {isEn ? "Today" : "Hari ini"} {formatHm(dw3RunHours.todaySeconds)} (
-                                  {dw3RunHours.todayCycles}×)
-                                </>
-                              )}
+                            <span
+                              className={`mt-0.5 text-[10px] font-semibold ${
+                                dw3Status === "RUN"
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }`}
+                            >
+                              {isEn ? "Today" : "Hari ini"} {formatHms(dw3RunHours.todaySeconds)} (
+                              {dw3RunHours.todayCycles}×)
                             </span>
                           </div>
                         ) : (

@@ -69,7 +69,10 @@ interface ActiveSession {
   dbId: number | null;
   startedAtMs: number;
   startedAtStr: string;
+  /** Latest confirmed online running timestamp in caller's clock domain (e.g. getSyncedNow()). */
   lastOnlineRunMs: number;
+  /** Local wall-clock timestamp (Date.now()) of latest confirmed online running tick — immune to NTP/clock skew. */
+  lastHeartbeatWallMs: number;
   lastTickOnline: boolean;
   lastCheckpointAtMs: number;
   offlineGraceMs: number;
@@ -83,6 +86,7 @@ interface PendingResumeSession {
   startedAtMs: number;
   startedAtStr: string;
   lastCheckpointMs: number;
+  createdWallMs: number;
   durationSec: number;
   source: string;
 }
@@ -106,8 +110,8 @@ interface EquipmentTagState {
 }
 
 const CHECKPOINT_INTERVAL_MS = 15_000;
-const RESUME_INIT_WINDOW_MS = 120_000;
-const RESUME_TICK_WINDOW_MS = 180_000;
+const RESUME_INIT_WINDOW_MS = 180_000;
+const RESUME_TICK_WINDOW_MS = 240_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
 
 const tagStates = new Map<string, EquipmentTagState>();
@@ -237,10 +241,16 @@ function getOrCreateTagState(tagId: string, unitId?: string, category?: string):
   return state;
 }
 
-function getActiveEffectiveEndMs(session: ActiveSession, nowMs: number): number {
-  // Freeze display at lastOnlineRunMs while inside a brief offline grace window
-  const rawEnd = session.lastTickOnline ? nowMs : session.lastOnlineRunMs;
-  return Math.max(session.startedAtMs, rawEnd);
+function getActiveEffectiveEndMs(session: ActiveSession): number {
+  // Freeze display at lastOnlineRunMs while inside a brief offline grace window.
+  // When online, advance smoothly using pure local wall-clock delta (Date.now() - lastHeartbeatWallMs)
+  // so clock offsets between server Date.now() and NTP-calibrated getSyncedNow() never cause jumps.
+  if (!session.lastTickOnline) {
+    return Math.max(session.startedAtMs, session.lastOnlineRunMs);
+  }
+  const sinceLastTickWallMs = Math.max(0, Date.now() - session.lastHeartbeatWallMs);
+  const cappedExtraMs = Math.min(sinceLastTickWallMs, session.maxTickGapMs);
+  return Math.max(session.startedAtMs, session.lastOnlineRunMs + cappedExtraMs);
 }
 
 // =============================================================================
@@ -448,6 +458,7 @@ function startActiveSession(
     startedAtMs: nowMs,
     startedAtStr,
     lastOnlineRunMs: nowMs,
+    lastHeartbeatWallMs: Date.now(),
     lastTickOnline: true,
     lastCheckpointAtMs: nowMs,
     offlineGraceMs,
@@ -536,21 +547,23 @@ function closeActiveSessionNow(state: EquipmentTagState, endMsRaw: number, synce
 }
 
 function sweepStaleOpenSessions(): void {
-  const nowMs = Date.now();
-  const nowDate = new Date(nowMs);
+  const nowWallMs = Date.now();
+  const nowDate = new Date(nowWallMs);
   for (const state of tagStates.values()) {
-    if (state.pendingResume && nowMs - state.pendingResume.lastCheckpointMs > RESUME_TICK_WINDOW_MS) {
+    if (state.pendingResume && nowWallMs - state.pendingResume.createdWallMs > RESUME_TICK_WINDOW_MS) {
       const pending = state.pendingResume;
       state.pendingResume = null;
       closePendingResumeInDb(state, pending);
     }
     if (state.activeSession) {
+      // Compare strictly in local wall-clock domain (Date.now() - lastHeartbeatWallMs)
+      // so NTP/clock offset between Date.now() and getSyncedNow() NEVER falsely splits active sessions!
       const maxSilentMs = Math.max(
         state.activeSession.offlineGraceMs,
         state.activeSession.maxTickGapMs,
         15_000
       );
-      if (nowMs - state.activeSession.lastOnlineRunMs > maxSilentMs) {
+      if (nowWallMs - state.activeSession.lastHeartbeatWallMs > maxSilentMs) {
         const lastConfirmedMs = state.activeSession.lastOnlineRunMs;
         closeActiveSessionNow(state, lastConfirmedMs, new Date(lastConfirmedMs));
       }
@@ -602,12 +615,13 @@ export async function initEquipmentRunHoursTracker(): Promise<void> {
         const isNewestForTag = !seenOpenByTag.has(tagId);
         seenOpenByTag.add(tagId);
 
-        if (isNewestForTag && Number.isFinite(startedAtMs) && nowMs - lastCheckpointMs <= RESUME_INIT_WINDOW_MS) {
+        if (isNewestForTag && Number.isFinite(startedAtMs) && Math.abs(nowMs - lastCheckpointMs) <= RESUME_INIT_WINDOW_MS) {
           state.pendingResume = {
             dbId: Number(row.id),
             startedAtMs,
             startedAtStr: String(row.started_str),
             lastCheckpointMs,
+            createdWallMs: nowMs,
             durationSec: durSec,
             source: String(row.source || "live")
           };
@@ -675,12 +689,13 @@ export function recordEquipmentRunTick(opts: EquipmentRunTickOptions): void {
   if (state.pendingResume && opts.isOnline) {
     const pending = state.pendingResume;
     state.pendingResume = null;
-    if (opts.isRunning && nowMs - pending.lastCheckpointMs <= RESUME_TICK_WINDOW_MS) {
+    if (opts.isRunning && Math.abs(nowMs - pending.lastCheckpointMs) <= RESUME_TICK_WINDOW_MS) {
       state.activeSession = {
         dbId: pending.dbId,
         startedAtMs: pending.startedAtMs,
         startedAtStr: pending.startedAtStr,
         lastOnlineRunMs: nowMs,
+        lastHeartbeatWallMs: Date.now(),
         lastTickOnline: true,
         lastCheckpointAtMs: nowMs,
         offlineGraceMs,
@@ -700,24 +715,45 @@ export function recordEquipmentRunTick(opts: EquipmentRunTickOptions): void {
       // Rising edge: STOP -> RUN
       startActiveSession(state, nowMs, syncedTs, source, offlineGraceMs, maxTickGapMs);
     } else {
-      const gapMs = nowMs - state.activeSession.lastOnlineRunMs;
-      if (gapMs > maxTickGapMs) {
-        // Unobserved silence exceeded threshold -> close previous session at last confirmed online tick, open fresh session now
+      const nowWallMs = Date.now();
+      const wallDeltaMs = Math.max(0, nowWallMs - state.activeSession.lastHeartbeatWallMs);
+      const tsDeltaMs = nowMs - state.activeSession.lastOnlineRunMs;
+
+      // Detect genuine silence gap vs mid-session NTP/clock recalibration shift:
+      // - If wall-clock silence exceeded maxTickGapMs, it's a real gap -> split cleanly at lastOnlineRunMs.
+      // - If wall-clock ticked normally (200ms..maxTickGapMs) while syncedTs jumped backward or > maxTickGapMs
+      //   (due to periodic NTP recalibration), advance smoothly by wallDeltaMs so the session never jumps or resets!
+      const isGenuineGap =
+        wallDeltaMs > maxTickGapMs || (wallDeltaMs < 200 && tsDeltaMs > maxTickGapMs);
+
+      if (isGenuineGap) {
         const lastConfirmedMs = state.activeSession.lastOnlineRunMs;
         closeActiveSessionNow(state, lastConfirmedMs, new Date(lastConfirmedMs));
         startActiveSession(state, nowMs, syncedTs, source, offlineGraceMs, maxTickGapMs);
         return;
       }
 
-      // Ongoing confirmed RUN: advance lastOnlineRunMs & checkpoint every 15s
-      state.activeSession.lastOnlineRunMs = nowMs;
+      const isClockStep =
+        tsDeltaMs < 0 || (wallDeltaMs >= 200 && Math.abs(tsDeltaMs - wallDeltaMs) > 5_000);
+      const effectiveNowMs = isClockStep
+        ? state.activeSession.lastOnlineRunMs + wallDeltaMs
+        : nowMs;
+
+      // Ongoing confirmed RUN: advance monotonically & checkpoint every 15s
+      state.activeSession.lastOnlineRunMs = Math.max(state.activeSession.lastOnlineRunMs, effectiveNowMs);
+      state.activeSession.lastHeartbeatWallMs = nowWallMs;
       state.activeSession.lastTickOnline = true;
       state.activeSession.offlineGraceMs = offlineGraceMs;
       state.activeSession.maxTickGapMs = maxTickGapMs;
 
-      if (state.activeSession.dbId !== null && nowMs - state.activeSession.lastCheckpointAtMs >= CHECKPOINT_INTERVAL_MS) {
-        state.activeSession.lastCheckpointAtMs = nowMs;
-        const durSec = Number(Math.max(0, (nowMs - state.activeSession.startedAtMs) / 1000).toFixed(2));
+      if (
+        state.activeSession.dbId !== null &&
+        state.activeSession.lastOnlineRunMs - state.activeSession.lastCheckpointAtMs >= CHECKPOINT_INTERVAL_MS
+      ) {
+        state.activeSession.lastCheckpointAtMs = state.activeSession.lastOnlineRunMs;
+        const durSec = Number(
+          Math.max(0, (state.activeSession.lastOnlineRunMs - state.activeSession.startedAtMs) / 1000).toFixed(2)
+        );
         const sid = state.activeSession.dbId;
         getPostgresPool()
           .query(
@@ -730,9 +766,17 @@ export function recordEquipmentRunTick(opts: EquipmentRunTickOptions): void {
       }
     }
   } else if (opts.isOnline && !opts.isRunning) {
-    // Confirmed falling edge: RUN -> STOP
+    // Confirmed falling edge: RUN -> STOP (clamp endMs smoothly if clock stepped backward mid-session)
     if (state.activeSession) {
-      closeActiveSessionNow(state, nowMs, syncedTs);
+      const nowWallMs = Date.now();
+      const wallDeltaMs = Math.max(0, nowWallMs - state.activeSession.lastHeartbeatWallMs);
+      const tsDeltaMs = nowMs - state.activeSession.lastOnlineRunMs;
+      const isClockStep =
+        tsDeltaMs < 0 || (wallDeltaMs >= 200 && Math.abs(tsDeltaMs - wallDeltaMs) > 5_000);
+      const stopEndMs = isClockStep
+        ? state.activeSession.lastOnlineRunMs + Math.min(wallDeltaMs, state.activeSession.maxTickGapMs)
+        : Math.max(state.activeSession.lastOnlineRunMs, nowMs);
+      closeActiveSessionNow(state, stopEndMs, new Date(stopEndMs));
     }
   } else {
     // Offline / bad quality reading: NEVER count offline time as runtime!
@@ -795,7 +839,7 @@ export function getEquipmentRunHoursLive(tagId: string, nowDate: Date = new Date
   }
 
   const active = state.activeSession;
-  const activeEndMs = active ? getActiveEffectiveEndMs(active, nowMs) : 0;
+  const activeEndMs = active ? getActiveEffectiveEndMs(active) : 0;
 
   const currentSessionSec = active ? Math.max(0, (activeEndMs - active.startedAtMs) / 1000) : 0;
   const activeTodaySec = active ? Math.max(0, (activeEndMs - Math.max(active.startedAtMs, todayStartMs)) / 1000) : 0;
@@ -810,13 +854,13 @@ export function getEquipmentRunHoursLive(tagId: string, nowDate: Date = new Date
   const totalSec = Math.max(0, state.completedTotalSeconds + currentSessionSec);
 
   return {
-    todaySeconds: Math.round(todaySec),
+    todaySeconds: Math.floor(todaySec),
     todayHours: Number((todaySec / 3600).toFixed(2)),
-    monthSeconds: Math.round(monthSec),
+    monthSeconds: Math.floor(monthSec),
     monthHours: Number((monthSec / 3600).toFixed(2)),
-    totalSeconds: Math.round(totalSec),
+    totalSeconds: Math.floor(totalSec),
     totalHours: Number((totalSec / 3600).toFixed(2)),
-    currentSessionSeconds: Math.round(currentSessionSec),
+    currentSessionSeconds: Math.floor(currentSessionSec),
     todayCycles: baseTodayCycles + (active ? 1 : 0),
     lastStartedAt: active ? active.startedAtStr : state.lastKnownStartedAt,
     lastStoppedAt: state.lastKnownStoppedAt
@@ -863,7 +907,7 @@ export async function getAllEquipmentRunningHoursMap(nowDate: Date = new Date())
       : (secondsByTag.get(tagId) ?? state.completedTotalSeconds);
     let activeSec = 0;
     if (state.activeSession) {
-      const endMs = getActiveEffectiveEndMs(state.activeSession, nowMs);
+      const endMs = getActiveEffectiveEndMs(state.activeSession);
       activeSec = Math.max(0, (endMs - state.activeSession.startedAtMs) / 1000);
     }
     secondsByTag.set(tagId, Math.max(0, baseSec + activeSec));
@@ -985,7 +1029,7 @@ export async function queryEquipmentMonthlyRunHours(
   }
 
   if (active) {
-    accumulateSegment(active.startedAtMs, getActiveEffectiveEndMs(active, nowMs));
+    accumulateSegment(active.startedAtMs, getActiveEffectiveEndMs(active));
   }
 
   const monthNamesId = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
