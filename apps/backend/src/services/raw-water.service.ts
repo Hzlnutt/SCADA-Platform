@@ -67,6 +67,12 @@ export interface RawWaterLivePayload {
   rwu3FlowLpm: number | null;
   dw3TotalFlowRaw: number | null;
   rwu3TotalFlowRaw: number | null;
+  /** Exact 1-second accumulated Factory 2 volume today (m³) from Σ(Q_i * Δt_i / 3600) */
+  todayFactory2M3?: number | null;
+  /** Exact 1-second accumulated WFIU3 / Factory 1 volume today (m³) from Σ(Q_i * Δt_i / 3600) */
+  todayFactory1M3?: number | null;
+  /** Exact 1-second accumulated total DW-3 volume today (Factory 2 + WFIU3, m³) */
+  todayTotalM3?: number | null;
 }
 
 export interface RawWaterPeriodTotals {
@@ -186,6 +192,16 @@ let lastPollSuccessMs = 0;
 let lastKnownWibHour = -1;
 let currentMinuteAcc: InMemoryMinuteAccumulator | null = null;
 
+// Continuous per-second integration state across minute boundaries (zero lost edge seconds, zero offline drift)
+let lastFlowSampleWallMs = 0;
+let lastDw3FlowM3h = 0;
+let lastRwu3FlowM3h = 0;
+let todayCompletedF2M3 = 0;
+let todayCompletedRwu3M3 = 0;
+let todayBaseDateIso = "";
+let todayBaseInitDone = false;
+let todayBaseInitPromise: Promise<void> | null = null;
+
 let latestLivePayload: RawWaterLivePayload = {
   online: false,
   ts: Date.now(),
@@ -202,7 +218,10 @@ let latestLivePayload: RawWaterLivePayload = {
   rwu3FlowM3h: null,
   rwu3FlowLpm: null,
   dw3TotalFlowRaw: null,
-  rwu3TotalFlowRaw: null
+  rwu3TotalFlowRaw: null,
+  todayFactory2M3: null,
+  todayFactory1M3: null,
+  todayTotalM3: null
 };
 
 function toNum(v: unknown): number | null {
@@ -309,12 +328,70 @@ async function fetchRawWaterEndpoint(): Promise<{ data: any; url: string } | nul
   return null;
 }
 
-async function persistMinuteAccumulator(acc: InMemoryMinuteAccumulator): Promise<void> {
-  if (acc.levelCnt === 0 && acc.dw3FlowCnt === 0 && acc.rwu3FlowCnt === 0) return;
+async function refreshTodayCompletedVolumeFromDb(
+  dateIso: string,
+  currentBucket: string,
+  seedCurrentMinuteIfMissing = false
+): Promise<{ curMinF2M3: number; curMinRwu3M3: number }> {
+  let curMinF2M3 = 0;
+  let curMinRwu3M3 = 0;
+  try {
+    const pool = getPostgresPool();
+    const [sumRes, curRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COALESCE(SUM(COALESCE(dw3_flow_m3h, 0) / 60.0), 0)::float AS f2_m3,
+           COALESCE(SUM(COALESCE(rwu3_flow_m3h, 0) / 60.0), 0)::float AS rwu3_m3
+         FROM raw_water_telemetry_minute
+         WHERE t_stamp >= $1::timestamp
+           AND t_stamp < $2::timestamp`,
+        [`${dateIso} 00:00:00`, currentBucket]
+      ),
+      seedCurrentMinuteIfMissing
+        ? pool.query(
+            `SELECT dw3_flow_m3h::float AS dw3_flow_m3h, rwu3_flow_m3h::float AS rwu3_flow_m3h
+             FROM raw_water_telemetry_minute
+             WHERE t_stamp = $1::timestamp
+             LIMIT 1`,
+            [currentBucket]
+          )
+        : Promise.resolve({ rows: [] as any[] })
+    ]);
+
+    // Guard against stale async DB reads overwriting a newer minute that already rolled over
+    if (currentMinuteAcc && currentMinuteAcc.bucket !== currentBucket) {
+      return { curMinF2M3: 0, curMinRwu3M3: 0 };
+    }
+
+    todayCompletedF2M3 = Math.max(0, Number(sumRes.rows[0]?.f2_m3 ?? 0));
+    todayCompletedRwu3M3 = Math.max(0, Number(sumRes.rows[0]?.rwu3_m3 ?? 0));
+    todayBaseDateIso = dateIso;
+    todayBaseInitDone = true;
+
+    if (seedCurrentMinuteIfMissing && curRes.rows[0]) {
+      curMinF2M3 = Math.max(0, Number(curRes.rows[0].dw3_flow_m3h ?? 0) / 60.0);
+      curMinRwu3M3 = Math.max(0, Number(curRes.rows[0].rwu3_flow_m3h ?? 0) / 60.0);
+    }
+  } catch {
+    // Non-fatal: keep last known in-memory base
+  }
+  return { curMinF2M3, curMinRwu3M3 };
+}
+
+async function persistMinuteAccumulator(acc: InMemoryMinuteAccumulator): Promise<boolean> {
+  const hasDw3 = acc.dw3FlowCnt > 0 || acc.dw3PartialM3 > 0;
+  const hasRwu3 = acc.rwu3FlowCnt > 0 || acc.rwu3PartialM3 > 0;
+  if (acc.levelCnt === 0 && !hasDw3 && !hasRwu3) return false;
 
   const avgLevel = acc.levelCnt > 0 ? Number((acc.levelSum / acc.levelCnt).toFixed(2)) : null;
-  const avgDw3Flow = acc.dw3FlowCnt > 0 ? Number((acc.dw3FlowSum / acc.dw3FlowCnt).toFixed(3)) : null;
-  const avgRwu3Flow = acc.rwu3FlowCnt > 0 ? Number((acc.rwu3FlowSum / acc.rwu3FlowCnt).toFixed(3)) : null;
+  // Store exact per-second integrated volume expressed on a 60-minute m³/h basis:
+  //   dw3_flow_m3h = (Σ Q_i * Δt_i / 3600) * 60 = Σ Q_i * Δt_i / 60
+  // This guarantees:
+  //   1) For full 60s minutes, dw3_flow_m3h === exact time-weighted average flow rate in m³/h
+  //   2) For ANY minute (full OR partial after restart/outage), SQL (dw3_flow_m3h / 60.0) === EXACT Σ(Q_i * Δt_i / 3600) m³
+  //      with ZERO doubling/inflation and ZERO drift!
+  const effectiveDw3Flow = hasDw3 ? Number(Math.max(0, acc.dw3PartialM3 * 60).toFixed(3)) : null;
+  const effectiveRwu3Flow = hasRwu3 ? Number(Math.max(0, acc.rwu3PartialM3 * 60).toFixed(3)) : null;
 
   try {
     const pool = getPostgresPool();
@@ -338,14 +415,16 @@ async function persistMinuteAccumulator(acc: InMemoryMinuteAccumulator): Promise
       [
         acc.bucket,
         avgLevel,
-        avgDw3Flow,
-        avgRwu3Flow,
+        effectiveDw3Flow,
+        effectiveRwu3Flow,
         acc.dw3TotalRaw,
         acc.rwu3TotalRaw
       ]
     );
+    return true;
   } catch (dbErr: any) {
     logger.warn({ err: dbErr?.message }, "raw_water minute upsert skipped");
+    return false;
   }
 }
 
@@ -373,6 +452,8 @@ async function pollRawWaterOnce(): Promise<void> {
     if (!fetched) {
       // Anti-jitter: tolerate transient <3.5s single-packet drop before flipping offline
       if (wallMs - lastPollSuccessMs > 3500) {
+        // Reset continuous sample clock so offline outages NEVER fabricate phantom volume on reconnect
+        lastFlowSampleWallMs = 0;
         latestLivePayload = {
           ...latestLivePayload,
           online: false,
@@ -417,6 +498,162 @@ async function pollRawWaterOnce(): Promise<void> {
 
     lastPollSuccessMs = wallMs;
 
+    // Seed completed today base + any pre-restart volume for the current minute on first boot
+    let seededCurrentMin = { curMinF2M3: 0, curMinRwu3M3: 0 };
+    if (!todayBaseInitDone) {
+      if (!todayBaseInitPromise) {
+        const shouldSeedCurrentMin = !currentMinuteAcc;
+        todayBaseInitPromise = refreshTodayCompletedVolumeFromDb(
+          minInfo.dateIso,
+          minInfo.bucket,
+          shouldSeedCurrentMin
+        )
+          .then((res) => {
+            seededCurrentMin = res;
+          })
+          .finally(() => {
+            todayBaseInitPromise = null;
+          });
+      }
+      await todayBaseInitPromise;
+    }
+
+    // Continuous elapsed seconds since last valid flow sample.
+    // On the initial anchor sample (lastFlowSampleWallMs === 0) or after an outage gap (> 5s),
+    // dtSec = 0 so we establish the anchor timestamp without inventing phantom pre-start volume.
+    const rawDtSec = lastFlowSampleWallMs > 0 ? (wallMs - lastFlowSampleWallMs) / 1000 : 0;
+    const dtSec = rawDtSec > 0 && rawDtSec <= 5.0 ? rawDtSec : 0;
+    const prevDw3 = lastFlowSampleWallMs > 0 && rawDtSec <= 5.0 ? lastDw3FlowM3h : (dw3FlowM3h ?? 0);
+    const prevRwu3 = lastFlowSampleWallMs > 0 && rawDtSec <= 5.0 ? lastRwu3FlowM3h : (rwu3FlowM3h ?? 0);
+
+    // Update in-memory 1-minute accumulator using exact trapezoidal integration:
+    //   ΔV = ((Q_prev + Q_curr) / 2) × Δt / 3600  (m³)
+    // Across a minute rollover (:00.000), linearly interpolate Q_boundary so:
+    //   prevPart + newPart === exact trapezoidal integral over the full Δt with zero lost seconds.
+    let finishedMinuteToFlush: InMemoryMinuteAccumulator | null = null;
+    if (!currentMinuteAcc) {
+      currentMinuteAcc = {
+        bucket: minInfo.bucket,
+        dateIso: minInfo.dateIso,
+        hour: minInfo.hour,
+        minute: minInfo.minute,
+        levelSum: 0,
+        levelCnt: 0,
+        dw3FlowSum: 0,
+        dw3FlowCnt: 0,
+        rwu3FlowSum: 0,
+        rwu3FlowCnt: 0,
+        dw3TotalRaw: dw3TotalFlowRaw,
+        rwu3TotalRaw: rwu3TotalFlowRaw,
+        dw3PartialM3: seededCurrentMin.curMinF2M3,
+        rwu3PartialM3: seededCurrentMin.curMinRwu3M3,
+        lastSampleMs: wallMs,
+        lastFlushedMs: 0
+      };
+      if (levelPct !== null) {
+        currentMinuteAcc.levelSum += levelPct;
+        currentMinuteAcc.levelCnt += 1;
+      }
+      if (dw3FlowM3h !== null) {
+        currentMinuteAcc.dw3FlowSum += dw3FlowM3h;
+        currentMinuteAcc.dw3FlowCnt += 1;
+        if (dtSec > 0) currentMinuteAcc.dw3PartialM3 += (((prevDw3 + dw3FlowM3h) / 2) * dtSec) / 3600;
+      }
+      if (rwu3FlowM3h !== null) {
+        currentMinuteAcc.rwu3FlowSum += rwu3FlowM3h;
+        currentMinuteAcc.rwu3FlowCnt += 1;
+        if (dtSec > 0) currentMinuteAcc.rwu3PartialM3 += (((prevRwu3 + rwu3FlowM3h) / 2) * dtSec) / 3600;
+      }
+    } else if (currentMinuteAcc.bucket !== minInfo.bucket) {
+      // Split elapsed dtSec cleanly across the exact :00 minute boundary (exact conservation of volume)
+      const secIntoNewMinute = dtSec > 0 ? Math.min(dtSec, Math.max(0, (nowMs % 60_000) / 1000)) : 0;
+      const secInPrevMinute = dtSec > 0 ? Math.max(0, dtSec - secIntoNewMinute) : 0;
+      const fracPrev = dtSec > 0 ? secInPrevMinute / dtSec : 0;
+
+      let newMinDw3M3 = 0;
+      let newMinRwu3M3 = 0;
+      if (dtSec > 0) {
+        const currDw3 = dw3FlowM3h ?? 0;
+        const currRwu3 = rwu3FlowM3h ?? 0;
+        const boundaryDw3 = prevDw3 + (currDw3 - prevDw3) * fracPrev;
+        const boundaryRwu3 = prevRwu3 + (currRwu3 - prevRwu3) * fracPrev;
+        if (secInPrevMinute > 0) {
+          currentMinuteAcc.dw3PartialM3 += (((prevDw3 + boundaryDw3) / 2) * secInPrevMinute) / 3600;
+          currentMinuteAcc.rwu3PartialM3 += (((prevRwu3 + boundaryRwu3) / 2) * secInPrevMinute) / 3600;
+        }
+        if (secIntoNewMinute > 0) {
+          newMinDw3M3 = (((boundaryDw3 + currDw3) / 2) * secIntoNewMinute) / 3600;
+          newMinRwu3M3 = (((boundaryRwu3 + currRwu3) / 2) * secIntoNewMinute) / 3600;
+        }
+      }
+
+      finishedMinuteToFlush = currentMinuteAcc;
+
+      // Fold completed minute seamlessly into in-memory today totals (or reset on WIB midnight rollover)
+      if (todayBaseDateIso === minInfo.dateIso && finishedMinuteToFlush.dateIso === minInfo.dateIso) {
+        todayCompletedF2M3 += Math.max(0, finishedMinuteToFlush.dw3PartialM3);
+        todayCompletedRwu3M3 += Math.max(0, finishedMinuteToFlush.rwu3PartialM3);
+      } else if (todayBaseDateIso !== minInfo.dateIso) {
+        todayCompletedF2M3 = 0;
+        todayCompletedRwu3M3 = 0;
+        todayBaseDateIso = minInfo.dateIso;
+      }
+
+      currentMinuteAcc = {
+        bucket: minInfo.bucket,
+        dateIso: minInfo.dateIso,
+        hour: minInfo.hour,
+        minute: minInfo.minute,
+        levelSum: levelPct !== null ? levelPct : 0,
+        levelCnt: levelPct !== null ? 1 : 0,
+        dw3FlowSum: dw3FlowM3h !== null ? dw3FlowM3h : 0,
+        dw3FlowCnt: dw3FlowM3h !== null ? 1 : 0,
+        rwu3FlowSum: rwu3FlowM3h !== null ? rwu3FlowM3h : 0,
+        rwu3FlowCnt: rwu3FlowM3h !== null ? 1 : 0,
+        dw3TotalRaw: dw3TotalFlowRaw,
+        rwu3TotalRaw: rwu3TotalFlowRaw,
+        dw3PartialM3: newMinDw3M3,
+        rwu3PartialM3: newMinRwu3M3,
+        lastSampleMs: wallMs,
+        lastFlushedMs: 0
+      };
+    } else {
+      // Same minute: exact per-second trapezoidal accumulation ΔV = ((Q_prev + Q_curr)/2) × Δt / 3600
+      currentMinuteAcc.lastSampleMs = wallMs;
+      if (levelPct !== null) {
+        currentMinuteAcc.levelSum += levelPct;
+        currentMinuteAcc.levelCnt += 1;
+      }
+      if (dw3FlowM3h !== null) {
+        currentMinuteAcc.dw3FlowSum += dw3FlowM3h;
+        currentMinuteAcc.dw3FlowCnt += 1;
+        if (dtSec > 0) currentMinuteAcc.dw3PartialM3 += (((prevDw3 + dw3FlowM3h) / 2) * dtSec) / 3600;
+      }
+      if (rwu3FlowM3h !== null) {
+        currentMinuteAcc.rwu3FlowSum += rwu3FlowM3h;
+        currentMinuteAcc.rwu3FlowCnt += 1;
+        if (dtSec > 0) currentMinuteAcc.rwu3PartialM3 += (((prevRwu3 + rwu3FlowM3h) / 2) * dtSec) / 3600;
+      }
+      if (dw3TotalFlowRaw !== null) currentMinuteAcc.dw3TotalRaw = dw3TotalFlowRaw;
+      if (rwu3TotalFlowRaw !== null) currentMinuteAcc.rwu3TotalRaw = rwu3TotalFlowRaw;
+    }
+
+    lastFlowSampleWallMs = wallMs;
+    lastDw3FlowM3h = dw3FlowM3h ?? 0;
+    lastRwu3FlowM3h = rwu3FlowM3h ?? 0;
+
+    // Live 1-second accumulated volumes today (exact sum of completed minutes + live per-second partial minute)
+    const liveF2Today = todayBaseInitDone
+      ? Number(Math.max(0, todayCompletedF2M3 + currentMinuteAcc.dw3PartialM3).toFixed(2))
+      : null;
+    const liveF1Today = todayBaseInitDone
+      ? Number(Math.max(0, todayCompletedRwu3M3 + currentMinuteAcc.rwu3PartialM3).toFixed(2))
+      : null;
+    const liveTotalToday =
+      liveF2Today !== null && liveF1Today !== null
+        ? Number((liveF2Today + liveF1Today).toFixed(2))
+        : null;
+
     latestLivePayload = {
       online: true,
       ts: nowMs,
@@ -433,61 +670,24 @@ async function pollRawWaterOnce(): Promise<void> {
       rwu3FlowM3h,
       rwu3FlowLpm,
       dw3TotalFlowRaw,
-      rwu3TotalFlowRaw
+      rwu3TotalFlowRaw,
+      todayFactory2M3: liveF2Today,
+      todayFactory1M3: liveF1Today,
+      todayTotalM3: liveTotalToday
     };
 
-    // Emit crisp 1-second live telemetry to all subscribed clients immediately
+    // Emit crisp 1-second live telemetry + live per-second accumulated volume to all subscribed clients
     getSocketServer()?.emit("water:raw_live", latestLivePayload);
 
-    // Update in-memory 1-minute accumulator; flush finalized previous minute on rollover
-    let finishedMinuteToFlush: InMemoryMinuteAccumulator | null = null;
-    if (!currentMinuteAcc || currentMinuteAcc.bucket !== minInfo.bucket) {
-      if (currentMinuteAcc) {
-        finishedMinuteToFlush = currentMinuteAcc;
-      }
-      currentMinuteAcc = {
-        bucket: minInfo.bucket,
-        dateIso: minInfo.dateIso,
-        hour: minInfo.hour,
-        minute: minInfo.minute,
-        levelSum: 0,
-        levelCnt: 0,
-        dw3FlowSum: 0,
-        dw3FlowCnt: 0,
-        rwu3FlowSum: 0,
-        rwu3FlowCnt: 0,
-        dw3TotalRaw: dw3TotalFlowRaw,
-        rwu3TotalRaw: rwu3TotalFlowRaw,
-        dw3PartialM3: 0,
-        rwu3PartialM3: 0,
-        lastSampleMs: wallMs,
-        lastFlushedMs: 0
-      };
-    }
-
-    const dtSec = Math.min(5, Math.max(0.2, (wallMs - currentMinuteAcc.lastSampleMs) / 1000));
-    currentMinuteAcc.lastSampleMs = wallMs;
-
-    if (levelPct !== null) {
-      currentMinuteAcc.levelSum += levelPct;
-      currentMinuteAcc.levelCnt += 1;
-    }
-    if (dw3FlowM3h !== null) {
-      currentMinuteAcc.dw3FlowSum += dw3FlowM3h;
-      currentMinuteAcc.dw3FlowCnt += 1;
-      currentMinuteAcc.dw3PartialM3 += (dw3FlowM3h * dtSec) / 3600;
-    }
-    if (rwu3FlowM3h !== null) {
-      currentMinuteAcc.rwu3FlowSum += rwu3FlowM3h;
-      currentMinuteAcc.rwu3FlowCnt += 1;
-      currentMinuteAcc.rwu3PartialM3 += (rwu3FlowM3h * dtSec) / 3600;
-    }
-    if (dw3TotalFlowRaw !== null) currentMinuteAcc.dw3TotalRaw = dw3TotalFlowRaw;
-    if (rwu3TotalFlowRaw !== null) currentMinuteAcc.rwu3TotalRaw = rwu3TotalFlowRaw;
-
-    // Non-blocking DB persistence: finalize finished minute immediately, checkpoint live minute every 15s
+    // Non-blocking DB persistence: finalize finished minute immediately & reconcile today base from DB
     if (finishedMinuteToFlush) {
-      void persistMinuteAccumulator(finishedMinuteToFlush);
+      const targetDate = minInfo.dateIso;
+      const targetBucket = minInfo.bucket;
+      void persistMinuteAccumulator(finishedMinuteToFlush).then((ok) => {
+        if (ok && currentMinuteAcc?.bucket === targetBucket) {
+          void refreshTodayCompletedVolumeFromDb(targetDate, targetBucket, false);
+        }
+      });
     }
     if (currentMinuteAcc.lastFlushedMs === 0 || wallMs - currentMinuteAcc.lastFlushedMs >= MINUTE_LIVE_CHECKPOINT_MS) {
       currentMinuteAcc.lastFlushedMs = wallMs;
@@ -654,7 +854,12 @@ export async function getRawWaterOverviewAnalytics(
 
   // Exact in-memory partial volume for the current in-progress minute (prevents 1-minute overshoot while ticking live)
   const liveAccMatchesCurrent =
-    currentMinuteAcc && currentMinuteAcc.bucket === minInfo.bucket && currentMinuteAcc.dw3FlowCnt > 0;
+    currentMinuteAcc &&
+    currentMinuteAcc.bucket === minInfo.bucket &&
+    (currentMinuteAcc.dw3FlowCnt > 0 ||
+      currentMinuteAcc.rwu3FlowCnt > 0 ||
+      currentMinuteAcc.dw3PartialM3 > 0 ||
+      currentMinuteAcc.rwu3PartialM3 > 0);
   const livePartialDw3 = liveAccMatchesCurrent ? Math.max(0, currentMinuteAcc!.dw3PartialM3) : 0;
   const livePartialRwu3 = liveAccMatchesCurrent ? Math.max(0, currentMinuteAcc!.rwu3PartialM3) : 0;
   const livePartialHasRow = Boolean(liveAccMatchesCurrent);
@@ -911,7 +1116,8 @@ export async function getRawWaterOverviewAnalytics(
     const prevF1Flow = factory1FlowM3h[currentWibHour] ?? 0;
     const prevF2Vol = factory2VolumeM3[currentWibHour] ?? 0;
     const prevF1Vol = factory1VolumeM3[currentWibHour] ?? 0;
-    const curMinF2Flow = currentMinuteAcc!.dw3FlowSum / currentMinuteAcc!.dw3FlowCnt;
+    const curMinF2Flow =
+      currentMinuteAcc!.dw3FlowCnt > 0 ? currentMinuteAcc!.dw3FlowSum / currentMinuteAcc!.dw3FlowCnt : 0;
     const curMinF1Flow =
       currentMinuteAcc!.rwu3FlowCnt > 0 ? currentMinuteAcc!.rwu3FlowSum / currentMinuteAcc!.rwu3FlowCnt : 0;
     const nextF2Flow = (prevF2Flow * prevMins + curMinF2Flow) / (prevMins + 1);

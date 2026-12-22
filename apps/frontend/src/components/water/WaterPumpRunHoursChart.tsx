@@ -1,7 +1,11 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { Bar } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../warehouse/chartjs_bridge";
+import {
+  createPltsExternalTooltipHandler,
+  destroyPltsExternalTooltip
+} from "../electricity/pltsWeatherChart";
 import type { WaterPm293DailyRunHoursPoint } from "../../services/water.service";
 
 interface WaterPumpRunHoursChartProps {
@@ -32,6 +36,18 @@ export function formatRunSecondsHms(totalSec: number, isEn = false): string {
   return `${secs}d`;
 }
 
+export function formatRunSecondsHm(totalSec: number, isEn = false): string {
+  const s = Math.max(0, Math.round(totalSec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (isEn) {
+    if (hrs > 0) return `${hrs}h ${mins}m`;
+    return `${mins}m`;
+  }
+  if (hrs > 0) return `${hrs}j ${mins}m`;
+  return `${mins}m`;
+}
+
 function WaterPumpRunHoursChart({
   points,
   monthIso,
@@ -45,6 +61,10 @@ function WaterPumpRunHoursChart({
   totalMonthCycles
 }: WaterPumpRunHoursChartProps) {
   const isEn = language === "en";
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+  const externalTooltipHandler = useMemo(() => createPltsExternalTooltipHandler(isDarkRef), []);
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
 
   const validCount = useMemo(
     () => points.filter((p) => p.runHours !== null && Number.isFinite(p.runHours)).length,
@@ -109,12 +129,9 @@ function WaterPumpRunHoursChart({
           }
         },
         tooltip: {
-          backgroundColor: isDark ? "rgba(15, 23, 42, 0.96)" : "rgba(255, 255, 255, 0.98)",
-          titleColor: isDark ? "#2dd4bf" : "#0f766e",
-          bodyColor: isDark ? "#e2e8f0" : "#334155",
-          borderColor: isDark ? "rgba(45, 212, 191, 0.35)" : "rgba(13, 148, 136, 0.3)",
-          borderWidth: 1.2,
-          padding: 10,
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
           callbacks: {
             title: (items) => {
               const idx = items?.[0]?.dataIndex ?? -1;
@@ -122,9 +139,7 @@ function WaterPumpRunHoursChart({
               if (!pt) return items?.[0]?.label || "";
               const tag = pt.isToday
                 ? pumpRunning
-                  ? isEn
-                    ? " · LIVE RUN"
-                    : " · LIVE RUN"
+                  ? " · LIVE RUN"
                   : isEn
                     ? " · Today"
                     : " · Hari Ini"
@@ -136,20 +151,22 @@ function WaterPumpRunHoursChart({
               const pt = points[idx];
               const v = ctx.parsed.y;
               if (v === null || v === undefined || !pt) return "";
-              const hStr = v.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-              return ` ${isEn ? "Run Hours" : "Durasi Operasi"}: ${hStr} ${isEn ? "h" : "jam"} (${formatRunSecondsHms(pt.runSeconds, isEn)})`;
+              const durationText = pt.isToday
+                ? formatRunSecondsHms(pt.runSeconds, isEn)
+                : formatRunSecondsHm(pt.runSeconds, isEn);
+              return `${isEn ? "Run Duration" : "Durasi Operasi"}: ${durationText}`;
             },
             afterBody: (items) => {
               const idx = items?.[0]?.dataIndex ?? -1;
               const pt = idx >= 0 ? points[idx] : null;
-              if (!pt || !pt.hasData) return "";
+              if (!pt || !pt.hasData) return [];
               const lines: string[] = [];
               lines.push(
-                ` ${isEn ? "ON/OFF Cycles" : "Siklus ON/OFF"}: ${pt.cycles} ${isEn ? "cycles" : "siklus"}`
+                `${isEn ? "ON/OFF Cycles" : "Siklus ON/OFF"}: ${pt.cycles} ${isEn ? "cycles" : "siklus"}`
               );
               if (pt.energyKwh !== null && Number.isFinite(pt.energyKwh)) {
                 lines.push(
-                  ` ${isEn ? "Daily Energy" : "Energi Harian"}: ${pt.energyKwh.toLocaleString("id-ID", {
+                  `${isEn ? "Daily Energy" : "Energi Harian"}: ${pt.energyKwh.toLocaleString("id-ID", {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2
                   })} kWh`
@@ -202,7 +219,7 @@ function WaterPumpRunHoursChart({
         }
       }
     }),
-    [isDark, points, pumpRunning, isEn, fillHeight]
+    [isDark, points, pumpRunning, isEn, fillHeight, externalTooltipHandler]
   );
 
   const heightCls = fillHeight ? "flex-1 min-h-[340px]" : "h-[215px]";
@@ -237,8 +254,7 @@ function WaterPumpRunHoursChart({
           <span>
             {isEn ? `Month (${monthIso})` : `Total Bulan (${monthIso})`}:{" "}
             <strong className="font-mono text-teal-700 dark:text-teal-300">
-              {(totalMonthHours ?? 0).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{" "}
-              {isEn ? "h" : "jam"}
+              {formatRunSecondsHm((totalMonthHours ?? 0) * 3600, isEn)}
             </strong>
           </span>
           <div className="flex flex-wrap items-center gap-3">
@@ -246,8 +262,7 @@ function WaterPumpRunHoursChart({
               <span>
                 {isEn ? "Avg/Day" : "Rata-rata"}:{" "}
                 <strong className="font-mono text-slate-700 dark:text-slate-200">
-                  {avgDailyHours.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{" "}
-                  {isEn ? "h" : "jam"}
+                  {formatRunSecondsHm(avgDailyHours * 3600, isEn)}/{isEn ? "day" : "hari"}
                 </strong>
               </span>
             )}

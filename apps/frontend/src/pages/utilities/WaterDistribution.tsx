@@ -245,10 +245,34 @@ export default function WaterDistribution() {
 
   // Strictly real values from Ignition /raw_water + PM293 + PostgreSQL (ZERO dummy fallbacks)
   // Physical mapping: Factory 2 = DW3_FlowRate_RW_F2, WFIU3 (Factory 1 partial) = RWU3_Flow_Rate, Total = Fact-2 + WFIU3
-  const dw3TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.dw3M3 : null;
-  const factory1TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory1M3 : null;
-  const factory2TodayM3 = hasTodayRawDb ? rawOverview!.periods.today.factory2M3 : null;
-  const yearlyTotalM3 = hasYearRawDb ? rawOverview!.periods.thisYear.dw3M3 : null;
+  // Prefer live 1-second per-second integrated today volume from Socket.IO `water:raw_live` (fallback to DB overview)
+  const dw3TodayM3 =
+    rawLive?.todayTotalM3 !== null && rawLive?.todayTotalM3 !== undefined
+      ? rawLive.todayTotalM3
+      : hasTodayRawDb
+        ? rawOverview!.periods.today.dw3M3
+        : null;
+  const factory1TodayM3 =
+    rawLive?.todayFactory1M3 !== null && rawLive?.todayFactory1M3 !== undefined
+      ? rawLive.todayFactory1M3
+      : hasTodayRawDb
+        ? rawOverview!.periods.today.factory1M3
+        : null;
+  const factory2TodayM3 =
+    rawLive?.todayFactory2M3 !== null && rawLive?.todayFactory2M3 !== undefined
+      ? rawLive.todayFactory2M3
+      : hasTodayRawDb
+        ? rawOverview!.periods.today.factory2M3
+        : null;
+  const liveDeltaTotal =
+    rawLive?.todayTotalM3 != null &&
+    hasTodayRawDb &&
+    rawLive.todayTotalM3 >= rawOverview!.periods.today.dw3M3
+      ? rawLive.todayTotalM3 - rawOverview!.periods.today.dw3M3
+      : 0;
+  const yearlyTotalM3 = hasYearRawDb
+    ? Number((rawOverview!.periods.thisYear.dw3M3 + liveDeltaTotal).toFixed(2))
+    : null;
 
   // LevelTank_RW belongs to Factory 2 raw water storage (Tank-1 & Tank-2, 2 × 50.000 L = 100.000 L)
   const factory2TankLevelPct =

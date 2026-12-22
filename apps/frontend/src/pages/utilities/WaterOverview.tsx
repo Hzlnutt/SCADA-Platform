@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Line } from "react-chartjs-2";
 import type { ChartOptions } from "chart.js";
 import "../../components/charts/chartjs";
@@ -49,11 +50,26 @@ export default function WaterOverview() {
   const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
   const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
   const [pm293Live, setPm293Live] = useState<WaterPm293LivePayload | null>(null);
+  const [pumpTooltip, setPumpTooltip] = useState<{
+    kind: "current" | "runHours";
+    x: number;
+    y: number;
+  } | null>(null);
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
 
   const externalTooltipHandler = useMemo(() => createPltsExternalTooltipHandler(isDarkRef), []);
   useEffect(() => () => destroyPltsExternalTooltip(), []);
+  useEffect(() => {
+    if (!pumpTooltip) return;
+    const hide = () => setPumpTooltip(null);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("blur", hide);
+    };
+  }, [pumpTooltip]);
 
   const loadRawWater = useCallback(() => {
     fetchRawWaterOverview()
@@ -135,6 +151,12 @@ export default function WaterOverview() {
       : null;
   const dw3RunHours = pm293Live?.runHours ?? rawOverview?.pm293?.live?.runHours ?? null;
 
+  const formatHm = (totalSeconds: number) => {
+    const s = Math.max(0, Math.round(totalSeconds));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return isEn ? `${hrs}h ${mins}m` : `${hrs}j ${mins}m`;
+  };
   const formatHms = (totalSeconds: number) => {
     const s = Math.max(0, Math.round(totalSeconds));
     const hrs = Math.floor(s / 3600);
@@ -167,12 +189,43 @@ export default function WaterOverview() {
       ? (rawLive?.tank2VolumeL ?? Math.round((factory2TankLevelPct / 100) * WATER_TANKS_STATIC.tank2.capacityL))
       : null;
 
-  const dw3TodayM3 = hasTodayDb ? rawOverview!.periods.today.dw3M3 : null;
-  const factory1TodayM3 = hasTodayDb ? rawOverview!.periods.today.factory1M3 : null;
-  const factory2TodayM3 = hasTodayDb ? rawOverview!.periods.today.factory2M3 : null;
+  // Prefer live 1-second per-second integrated today volume from Socket.IO `water:raw_live` (fallback to DB overview)
+  const factory1TodayM3 =
+    rawLive?.todayFactory1M3 !== null && rawLive?.todayFactory1M3 !== undefined
+      ? rawLive.todayFactory1M3
+      : hasTodayDb
+        ? rawOverview!.periods.today.factory1M3
+        : null;
+  const factory2TodayM3 =
+    rawLive?.todayFactory2M3 !== null && rawLive?.todayFactory2M3 !== undefined
+      ? rawLive.todayFactory2M3
+      : hasTodayDb
+        ? rawOverview!.periods.today.factory2M3
+        : null;
+  const dw3TodayM3 =
+    rawLive?.todayTotalM3 !== null && rawLive?.todayTotalM3 !== undefined
+      ? rawLive.todayTotalM3
+      : hasTodayDb
+        ? rawOverview!.periods.today.dw3M3
+        : null;
   const factory1TodayLiters = factory1TodayM3 !== null ? Math.round(factory1TodayM3 * 1000) : null;
   const factory2TodayLiters = factory2TodayM3 !== null ? Math.round(factory2TodayM3 * 1000) : null;
-  const monthlyConsumptionM3 = hasMonthDb ? rawOverview!.periods.thisMonth.dw3M3 : null;
+  const liveDeltaF1 =
+    rawLive?.todayFactory1M3 != null &&
+    hasTodayDb &&
+    rawLive.todayFactory1M3 >= rawOverview!.periods.today.factory1M3
+      ? rawLive.todayFactory1M3 - rawOverview!.periods.today.factory1M3
+      : 0;
+  const liveDeltaF2 =
+    rawLive?.todayFactory2M3 != null &&
+    hasTodayDb &&
+    rawLive.todayFactory2M3 >= rawOverview!.periods.today.factory2M3
+      ? rawLive.todayFactory2M3 - rawOverview!.periods.today.factory2M3
+      : 0;
+  const liveDeltaTotal = liveDeltaF1 + liveDeltaF2;
+  const monthlyConsumptionM3 = hasMonthDb
+    ? Number((rawOverview!.periods.thisMonth.dw3M3 + liveDeltaTotal).toFixed(2))
+    : null;
 
   const consumptionTableRows = useMemo(() => {
     const p = rawOverview?.periods;
@@ -180,9 +233,9 @@ export default function WaterOverview() {
       {
         period: "Hari Ini",
         periodEn: "Today",
-        fact1M3: p?.today?.hasData ? p.today.factory1M3 : null,
-        fact2M3: p?.today?.hasData ? p.today.factory2M3 : null,
-        dw3M3: p?.today?.hasData ? p.today.dw3M3 : null
+        fact1M3: factory1TodayM3 ?? (p?.today?.hasData ? p.today.factory1M3 : null),
+        fact2M3: factory2TodayM3 ?? (p?.today?.hasData ? p.today.factory2M3 : null),
+        dw3M3: dw3TodayM3 ?? (p?.today?.hasData ? p.today.dw3M3 : null)
       },
       {
         period: "Kemarin",
@@ -194,9 +247,9 @@ export default function WaterOverview() {
       {
         period: "Bulan Ini",
         periodEn: "This Month",
-        fact1M3: p?.thisMonth?.hasData ? p.thisMonth.factory1M3 : null,
-        fact2M3: p?.thisMonth?.hasData ? p.thisMonth.factory2M3 : null,
-        dw3M3: p?.thisMonth?.hasData ? p.thisMonth.dw3M3 : null
+        fact1M3: p?.thisMonth?.hasData ? Number((p.thisMonth.factory1M3 + liveDeltaF1).toFixed(2)) : null,
+        fact2M3: p?.thisMonth?.hasData ? Number((p.thisMonth.factory2M3 + liveDeltaF2).toFixed(2)) : null,
+        dw3M3: p?.thisMonth?.hasData ? Number((p.thisMonth.dw3M3 + liveDeltaTotal).toFixed(2)) : null
       },
       {
         period: "Bulan Lalu",
@@ -208,12 +261,12 @@ export default function WaterOverview() {
       {
         period: "Tahun Ini",
         periodEn: "This Year",
-        fact1M3: p?.thisYear?.hasData ? p.thisYear.factory1M3 : null,
-        fact2M3: p?.thisYear?.hasData ? p.thisYear.factory2M3 : null,
-        dw3M3: p?.thisYear?.hasData ? p.thisYear.dw3M3 : null
+        fact1M3: p?.thisYear?.hasData ? Number((p.thisYear.factory1M3 + liveDeltaF1).toFixed(2)) : null,
+        fact2M3: p?.thisYear?.hasData ? Number((p.thisYear.factory2M3 + liveDeltaF2).toFixed(2)) : null,
+        dw3M3: p?.thisYear?.hasData ? Number((p.thisYear.dw3M3 + liveDeltaTotal).toFixed(2)) : null
       }
     ];
-  }, [rawOverview]);
+  }, [rawOverview, factory1TodayM3, factory2TodayM3, dw3TodayM3, liveDeltaF1, liveDeltaF2, liveDeltaTotal]);
 
   const trendChartData = useMemo(() => {
     if (!hasTrend24h || !rawOverview) return null;
@@ -848,32 +901,26 @@ export default function WaterOverview() {
                         </span>
                       </td>
                       <td
-                        className={`py-2.5 px-2 text-center font-mono font-bold whitespace-nowrap ${
+                        className={`py-2.5 px-2 text-center font-mono font-bold whitespace-nowrap cursor-default ${
                           pmCurrentAvg !== null
                             ? "text-slate-900 dark:text-slate-100"
                             : "text-slate-400"
                         }`}
-                        title={
-                          pmCurrentAvg !== null && pm293Live
-                            ? `PM293 (EW22) · R: ${pm293Live.currentA !== null ? formatIdNum(pm293Live.currentA, 1) : "—"} A · S: ${pm293Live.currentB !== null ? formatIdNum(pm293Live.currentB, 1) : "—"} A · T: ${pm293Live.currentC !== null ? formatIdNum(pm293Live.currentC, 1) : "—"} A`
-                            : isEn
-                              ? "PM293 current disconnected"
-                              : "Arus PM293 tidak tersambung"
-                        }
+                        onMouseEnter={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPumpTooltip({ kind: "current", x: rect.left + rect.width / 2, y: rect.bottom + 8 });
+                        }}
+                        onMouseLeave={() => setPumpTooltip(null)}
                       >
                         {pmCurrentAvg !== null ? `${formatIdNum(pmCurrentAvg, 1)} A` : "—"}
                       </td>
                       <td
-                        className="py-2.5 px-2 text-right font-mono whitespace-nowrap"
-                        title={
-                          dw3RunHours
-                            ? isEn
-                              ? `Total Accumulated: ${formatIdNum(dw3RunHours.totalHours, 2)} h (${formatHms(dw3RunHours.totalSeconds)}) • This Month: ${formatIdNum(dw3RunHours.monthHours, 2)} h • Today: ${formatHms(dw3RunHours.todaySeconds)} (${dw3RunHours.todayCycles} cycles)`
-                              : `Total Akumulasi: ${formatIdNum(dw3RunHours.totalHours, 2)} jam (${formatHms(dw3RunHours.totalSeconds)}) • Bulan Ini: ${formatIdNum(dw3RunHours.monthHours, 2)} jam • Hari Ini: ${formatHms(dw3RunHours.todaySeconds)} (${dw3RunHours.todayCycles} siklus)`
-                            : isEn
-                              ? "Waiting for pump run hour telemetry"
-                              : "Menunggu telemetri run hour pompa"
-                        }
+                        className="py-2.5 px-2 text-right font-mono whitespace-nowrap cursor-default"
+                        onMouseEnter={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPumpTooltip({ kind: "runHours", x: rect.right, y: rect.bottom + 8 });
+                        }}
+                        onMouseLeave={() => setPumpTooltip(null)}
                       >
                         {dw3RunHours ? (
                           <div className="flex flex-col items-end leading-tight">
@@ -884,7 +931,7 @@ export default function WaterOverview() {
                                   : "text-slate-900 dark:text-slate-100"
                               }`}
                             >
-                              {formatIdNum(dw3RunHours.totalHours, 2)} {isEn ? "h" : "jam"}
+                              {formatHm(dw3RunHours.totalSeconds)}
                             </span>
                             <span
                               className={`mt-0.5 text-[10px] font-semibold ${
@@ -1279,6 +1326,127 @@ export default function WaterOverview() {
           </div>
         )}
       </WaterZoomModal>
+
+      {/* Uniform Glassmorphic SCADA Hover Tooltip for Deep Well Pump Status (Current & Run Hour) */}
+      {pumpTooltip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            style={{
+              position: "fixed",
+              left:
+                pumpTooltip.kind === "runHours"
+                  ? Math.max(12, Math.min(window.innerWidth - 268, pumpTooltip.x - 256))
+                  : Math.max(12, Math.min(window.innerWidth - 236, pumpTooltip.x - 112)),
+              top: Math.max(12, Math.min(window.innerHeight - 185, pumpTooltip.y)),
+              zIndex: 9999,
+              pointerEvents: "none"
+            }}
+            className={`rounded-xl border px-3.5 py-2.5 shadow-xl backdrop-blur-md text-xs transition-opacity duration-150 ${
+              pumpTooltip.kind === "runHours" ? "w-[256px]" : "w-[224px]"
+            } ${
+              isDark
+                ? "bg-slate-900/95 border-slate-700/80 text-slate-100 shadow-slate-950/70"
+                : "bg-white/95 border-slate-200/90 text-slate-800 shadow-slate-900/10"
+            }`}
+          >
+            {pumpTooltip.kind === "runHours" ? (
+              dw3RunHours ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-700/70">
+                    <span className="font-extrabold text-[11px] text-slate-900 dark:text-white">
+                      DW-3 Pump • Run Hour
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold ${
+                        dw3Status === "RUN"
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "bg-slate-500/15 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      {dw3Status === "OFFLINE" ? "NO API" : dw3Status}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {isEn ? "Total Accumulated" : "Total Akumulasi"}
+                    </span>
+                    <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                      {formatHm(dw3RunHours.totalSeconds)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {isEn ? "This Month" : "Bulan Ini"}
+                    </span>
+                    <span className="font-mono font-bold text-teal-600 dark:text-teal-400">
+                      {formatHm(dw3RunHours.monthSeconds)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {isEn ? "Today" : "Hari Ini"}
+                    </span>
+                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                      {formatHms(dw3RunHours.todaySeconds)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {isEn ? "Cycles Today" : "Siklus Hari Ini"}
+                    </span>
+                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                      {dw3RunHours.todayCycles} {isEn ? "cycles" : "siklus"}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {isEn ? "Waiting for pump run hour telemetry" : "Menunggu telemetri run hour pompa"}
+                </div>
+              )
+            ) : pmCurrentAvg !== null && pm293Live ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-700/70">
+                  <span className="font-extrabold text-[11px] text-slate-900 dark:text-white">
+                    PM293 (EW22) • {isEn ? "Current" : "Arus"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400">{isEn ? "Phase R" : "Fase R"}</span>
+                  <span className="font-mono font-bold">
+                    {pm293Live.currentA !== null ? `${formatIdNum(pm293Live.currentA, 1)} A` : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400">{isEn ? "Phase S" : "Fase S"}</span>
+                  <span className="font-mono font-bold">
+                    {pm293Live.currentB !== null ? `${formatIdNum(pm293Live.currentB, 1)} A` : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400">{isEn ? "Phase T" : "Fase T"}</span>
+                  <span className="font-mono font-bold">
+                    {pm293Live.currentC !== null ? `${formatIdNum(pm293Live.currentC, 1)} A` : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px]">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    {isEn ? "3-Phase Avg" : "Rata-rata"}
+                  </span>
+                  <span className="font-mono font-extrabold text-sky-600 dark:text-sky-400">
+                    {formatIdNum(pmCurrentAvg, 1)} A
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {isEn ? "PM293 current disconnected" : "Arus PM293 tidak tersambung"}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

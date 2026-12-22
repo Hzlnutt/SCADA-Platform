@@ -21,6 +21,7 @@ import Warehouse7EnergyBarChart, {
   type Wh7HourlyEnergyBarPoint
 } from "../../components/warehouse/Warehouse7EnergyBarChart";
 import WaterPumpRunHoursChart, {
+  formatRunSecondsHm,
   formatRunSecondsHms
 } from "../../components/water/WaterPumpRunHoursChart";
 
@@ -1200,11 +1201,6 @@ export default function WaterEnergy() {
               </h3>
               {liveRunHours && (
                 <span
-                  title={
-                    isEn
-                      ? `Today: ${formatRunSecondsHms(liveRunHours.todaySeconds, true)} (${liveRunHours.todayCycles} cycles)`
-                      : `Hari ini: ${formatRunSecondsHms(liveRunHours.todaySeconds, false)} (${liveRunHours.todayCycles} siklus)`
-                  }
                   className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono font-extrabold border shrink-0 ${
                     live?.pumpRunning
                       ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
@@ -1329,13 +1325,13 @@ export default function WaterEnergy() {
           live?.pumpRunning
             ? "DW-3 • LIVE RUN"
             : liveRunHours
-              ? `Total ${formatNum(dailyRunHoursModel.totalMonthHours, 2)} ${isEn ? "h" : "jam"}`
+              ? `Total ${formatRunSecondsHm(dailyRunHoursModel.totalMonthHours * 3600, isEn)}`
               : "DW-3 • PM293"
         }
         rangeLabel={`${isEn ? "Month" : "Bulan"}: ${runHoursMonth} (WIB)`}
         metaText={
           liveRunHours
-            ? `${isEn ? "Today" : "Hari Ini"}: ${formatNum(liveRunHours.todayHours, 2)} ${isEn ? "h" : "jam"} (${formatRunSecondsHms(liveRunHours.todaySeconds, isEn)}) • ${dailyRunHoursModel.totalMonthCycles} ${isEn ? "cycles/mo" : "siklus/bln"}`
+            ? `${isEn ? "Today" : "Hari Ini"}: ${formatRunSecondsHms(liveRunHours.todaySeconds, isEn)} • ${dailyRunHoursModel.totalMonthCycles} ${isEn ? "cycles/mo" : "siklus/bln"}`
             : undefined
         }
         headerExtra={

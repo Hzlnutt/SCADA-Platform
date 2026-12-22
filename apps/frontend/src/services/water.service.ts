@@ -209,6 +209,9 @@ export interface RawWaterLivePayload {
   rwu3FlowLpm: number | null;
   dw3TotalFlowRaw: number | null;
   rwu3TotalFlowRaw: number | null;
+  todayFactory2M3?: number | null;
+  todayFactory1M3?: number | null;
+  todayTotalM3?: number | null;
 }
 
 export interface RawWaterPeriodTotals {
