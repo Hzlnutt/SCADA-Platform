@@ -70,7 +70,7 @@ export const WEBDEV_API_TOKEN_PAIRS: readonly WebdevApiTokenPair[] = [
   {
     api: "cooling3",
     url: "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3",
-    token: "$cooling3$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
+    token: "$coolingwf1$12$KUE/o8aKksxoT5/CpFH5s.IFCkIfsVNDR51Q21PHMPJsqS/9tuZ7K"
   },
   {
     api: "raw_water",
