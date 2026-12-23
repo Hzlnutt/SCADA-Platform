@@ -15,7 +15,7 @@ import {
 } from "../../services/exchange-rate.service";
 import { calculateWaterCost } from "../../utils/water";
 import { getElectricityExportData, generateElectricityExcelWorkbook } from "./electricity.export";
-import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive } from "../../core/scheduler";
+import { getIncomingHourlyTrend, getLatestIncomingTelemetry, getLatestEwGroupTelemetry, getLatestEwLiveRecords, getSyncedNow, getWibDateTime, getLatestElectricityOverviewLive, getLatestPowerDistributionLive, getCoolingVibrationTrend3s } from "../../core/scheduler";
 import { computeGasMmbtu } from "../../utils/gasFormula";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
 import { buildMaskedReportColumnSql, getReportCategoryParams, ReportTelemetryColumn } from "./report-parameter-cutoffs";
@@ -3543,6 +3543,53 @@ export const getPowerDistributionLiveHandler = async (
 
     coldStartDistCache = { data: coldData, expiresAt: now + 3000 };
     return res.json({ success: true, data: coldData });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getCoolingVibrationTrend3sHandler = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const deviceId = typeof req.query.deviceId === "string" && req.query.deviceId.trim()
+      ? req.query.deviceId.trim()
+      : "cooling-water-1";
+    const equipmentRaw = typeof req.query.equipment === "string"
+      ? req.query.equipment.trim().toLowerCase()
+      : "";
+
+    if (equipmentRaw === "p11" || equipmentRaw === "p3") {
+      const points = await getCoolingVibrationTrend3s(deviceId, equipmentRaw);
+      return res.json({
+        success: true,
+        data: {
+          deviceId,
+          equipment: equipmentRaw,
+          intervalSec: 3,
+          windowSec: 3600,
+          points
+        }
+      });
+    }
+
+    const [p11, p3] = await Promise.all([
+      getCoolingVibrationTrend3s(deviceId, "p11"),
+      getCoolingVibrationTrend3s(deviceId, "p3")
+    ]);
+
+    return res.json({
+      success: true,
+      data: {
+        deviceId,
+        intervalSec: 3,
+        windowSec: 3600,
+        p11,
+        p3
+      }
+    });
   } catch (err) {
     next(err);
   }

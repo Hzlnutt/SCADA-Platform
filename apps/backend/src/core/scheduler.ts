@@ -5441,6 +5441,258 @@ const COOLING_MINUTE_FIELDS = [
 let coolingMinuteAcc: CoolingMinuteAccumulator | null = null;
 let coolingPollInFlight = false;
 
+export interface CoolingVibrationTrend3sPoint {
+  ts: number;
+  timeLabel: string;
+  x: number | null;
+  y: number | null;
+  z: number | null;
+  peak: number | null;
+  xAccel: number | null;
+  yAccel: number | null;
+  zAccel: number | null;
+  xDisp: number | null;
+  yDisp: number | null;
+  zDisp: number | null;
+  temp: number | null;
+}
+
+interface CoolingVibrationMetricsInput {
+  xSpeed: number | null;
+  ySpeed: number | null;
+  zSpeed: number | null;
+  peakSpeed: number | null;
+  xAccel: number | null;
+  yAccel: number | null;
+  zAccel: number | null;
+  xDisp: number | null;
+  yDisp: number | null;
+  zDisp: number | null;
+  temp: number | null;
+}
+
+const COOLING_VIB_WINDOW_MS = 3600 * 1000; // Strict 1-hour FIFO sliding window
+const COOLING_VIB_MAX_POINTS = 1200; // 3600s / 3s = 1,200 slots max
+const coolingVibrationTrend3sCache: Record<string, CoolingVibrationTrend3sPoint[]> = {};
+const lastCoolingVibSlot3s: Record<string, string> = {};
+let coolingVibWriteInFlight = false;
+
+const buildCoolingVibPoint = (
+  slot3sMs: number,
+  timeLabel: string,
+  m: CoolingVibrationMetricsInput | null
+): CoolingVibrationTrend3sPoint | null => {
+  if (!m) return null;
+  if (m.xSpeed === null && m.ySpeed === null && m.zSpeed === null && m.peakSpeed === null) {
+    return null;
+  }
+  return {
+    ts: slot3sMs,
+    timeLabel,
+    x: m.xSpeed,
+    y: m.ySpeed,
+    z: m.zSpeed,
+    peak: m.peakSpeed,
+    xAccel: m.xAccel,
+    yAccel: m.yAccel,
+    zAccel: m.zAccel,
+    xDisp: m.xDisp,
+    yDisp: m.yDisp,
+    zDisp: m.zDisp,
+    temp: m.temp
+  };
+};
+
+const pushCoolingVibCachePoint = (
+  deviceId: string,
+  equipmentKey: string,
+  point: CoolingVibrationTrend3sPoint,
+  slot3sMs: number
+) => {
+  const key = `${deviceId}:${equipmentKey}`;
+  const cutoffMs = slot3sMs - COOLING_VIB_WINDOW_MS;
+  const existing = (coolingVibrationTrend3sCache[key] || []).filter(
+    (p) => p.ts >= cutoffMs && p.ts !== slot3sMs
+  );
+  existing.push(point);
+  if (existing.length > COOLING_VIB_MAX_POINTS) {
+    existing.splice(0, existing.length - COOLING_VIB_MAX_POINTS);
+  }
+  coolingVibrationTrend3sCache[key] = existing;
+};
+
+const recordCoolingVibrationTrend3s = async (
+  deviceId: string,
+  ts: Date,
+  p11: CoolingVibrationMetricsInput | null,
+  p3: CoolingVibrationMetricsInput | null
+) => {
+  const slot3sMs = Math.floor(ts.getTime() / 3000) * 3000;
+  const wib = getWibDateTime(new Date(slot3sMs));
+
+  // Record strictly once per 3-second slot (zero duplicates, zero conflict with 1s poller)
+  if (lastCoolingVibSlot3s[deviceId] === wib.tStampStr) return;
+  lastCoolingVibSlot3s[deviceId] = wib.tStampStr;
+
+  const p11Point = buildCoolingVibPoint(slot3sMs, wib.timeStr, p11);
+  const p3Point = buildCoolingVibPoint(slot3sMs, wib.timeStr, p3);
+  if (!p11Point && !p3Point) return;
+
+  if (p11Point) pushCoolingVibCachePoint(deviceId, "p11", p11Point, slot3sMs);
+  if (p3Point) pushCoolingVibCachePoint(deviceId, "p3", p3Point, slot3sMs);
+
+  // Broadcast live 3s vibration tick immediately to connected clients
+  const io = getSocketServer();
+  if (io) {
+    io.emit("cooling_tower:vibration_3s", {
+      deviceId,
+      ts: slot3sMs,
+      timeLabel: wib.timeStr,
+      p11: p11Point,
+      p3: p3Point
+    });
+  }
+
+  // Persist to PostgreSQL with single-flight guard + 1-hour FIFO purge
+  if (coolingVibWriteInFlight) return;
+  coolingVibWriteInFlight = true;
+  try {
+    const pool = getPostgresPool();
+    const purgeWib = getWibDateTime(new Date(slot3sMs - COOLING_VIB_WINDOW_MS));
+    const entries: Array<{ eqKey: string; pt: CoolingVibrationTrend3sPoint }> = [];
+    if (p11Point) entries.push({ eqKey: "p11", pt: p11Point });
+    if (p3Point) entries.push({ eqKey: "p3", pt: p3Point });
+
+    for (const { eqKey, pt } of entries) {
+      await pool.query(
+        `INSERT INTO cooling_vibration_trend_3s (
+          device_id, equipment_key, t_stamp,
+          x_speed, y_speed, z_speed, peak_speed,
+          x_accel, y_accel, z_accel,
+          x_disp, y_disp, z_disp, temp
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        ON CONFLICT (device_id, equipment_key, t_stamp) DO UPDATE SET
+          x_speed = EXCLUDED.x_speed,
+          y_speed = EXCLUDED.y_speed,
+          z_speed = EXCLUDED.z_speed,
+          peak_speed = EXCLUDED.peak_speed,
+          x_accel = EXCLUDED.x_accel,
+          y_accel = EXCLUDED.y_accel,
+          z_accel = EXCLUDED.z_accel,
+          x_disp = EXCLUDED.x_disp,
+          y_disp = EXCLUDED.y_disp,
+          z_disp = EXCLUDED.z_disp,
+          temp = EXCLUDED.temp`,
+        [
+          deviceId,
+          eqKey,
+          wib.tStampStr,
+          pt.x,
+          pt.y,
+          pt.z,
+          pt.peak,
+          pt.xAccel,
+          pt.yAccel,
+          pt.zAccel,
+          pt.xDisp,
+          pt.yDisp,
+          pt.zDisp,
+          pt.temp
+        ]
+      );
+    }
+
+    await pool.query(
+      `DELETE FROM cooling_vibration_trend_3s WHERE device_id = $1 AND t_stamp < $2`,
+      [deviceId, purgeWib.tStampStr]
+    );
+  } catch (err: any) {
+    logger.warn({ err: err?.message }, "Failed to persist 3s cooling vibration trend to postgres");
+  } finally {
+    coolingVibWriteInFlight = false;
+  }
+};
+
+export const getCoolingVibrationTrend3s = async (
+  deviceId: string,
+  equipmentKey: string
+): Promise<CoolingVibrationTrend3sPoint[]> => {
+  const pool = getPostgresPool();
+  const nowMs = getSyncedNow().getTime();
+  const oneHourAgoMs = nowMs - COOLING_VIB_WINDOW_MS;
+  const oneHourAgoWib = getWibDateTime(new Date(oneHourAgoMs));
+  const bucketMap = new Map<number, CoolingVibrationTrend3sPoint>();
+
+  const toNum = (v: any): number | null => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
+  };
+
+  try {
+    // Background FIFO cleanup to guarantee table strictly holds latest 1 hour
+    pool.query(
+      `DELETE FROM cooling_vibration_trend_3s WHERE device_id = $1 AND t_stamp < $2`,
+      [deviceId, oneHourAgoWib.tStampStr]
+    ).catch(() => {});
+
+    const res = await pool.query(
+      `SELECT
+         ROUND(EXTRACT(EPOCH FROM (t_stamp AT TIME ZONE 'Asia/Jakarta')) * 1000) AS ts_ms,
+         to_char(t_stamp, 'HH24:MI:SS') AS time_str,
+         x_speed, y_speed, z_speed, peak_speed,
+         x_accel, y_accel, z_accel,
+         x_disp, y_disp, z_disp, temp
+       FROM cooling_vibration_trend_3s
+       WHERE device_id = $1
+         AND equipment_key = $2
+         AND t_stamp >= $3
+       ORDER BY t_stamp ASC`,
+      [deviceId, equipmentKey, oneHourAgoWib.tStampStr]
+    );
+
+    for (const row of res.rows) {
+      const rawTs = Number(row.ts_ms);
+      if (!Number.isFinite(rawTs)) continue;
+      const bucketTs = Math.floor(rawTs / 3000) * 3000;
+      bucketMap.set(bucketTs, {
+        ts: bucketTs,
+        timeLabel: String(row.time_str || getWibDateTime(new Date(bucketTs)).timeStr),
+        x: toNum(row.x_speed),
+        y: toNum(row.y_speed),
+        z: toNum(row.z_speed),
+        peak: toNum(row.peak_speed),
+        xAccel: toNum(row.x_accel),
+        yAccel: toNum(row.y_accel),
+        zAccel: toNum(row.z_accel),
+        xDisp: toNum(row.x_disp),
+        yDisp: toNum(row.y_disp),
+        zDisp: toNum(row.z_disp),
+        temp: toNum(row.temp)
+      });
+    }
+  } catch (err: any) {
+    logger.warn({ err: err?.message }, `Failed to query cooling_vibration_trend_3s for ${deviceId}/${equipmentKey}`);
+  }
+
+  // Merge fresh in-memory 3s points (covers the latest tick if DB write is still in-flight)
+  const memPoints = coolingVibrationTrend3sCache[`${deviceId}:${equipmentKey}`] || [];
+  for (const pt of memPoints) {
+    if (pt.ts >= oneHourAgoMs) {
+      const bucketTs = Math.floor(pt.ts / 3000) * 3000;
+      bucketMap.set(bucketTs, pt);
+    }
+  }
+
+  const sorted = Array.from(bucketMap.values())
+    .filter((p) => p.ts >= oneHourAgoMs)
+    .sort((a, b) => a.ts - b.ts);
+
+  return sorted.length > COOLING_VIB_MAX_POINTS
+    ? sorted.slice(sorted.length - COOLING_VIB_MAX_POINTS)
+    : sorted;
+};
+
 const persistCoolingMinuteAcc = async (
   acc: CoolingMinuteAccumulator,
   emitMinuteEvent: boolean
@@ -5866,6 +6118,36 @@ export const startCoolingTowerPolling = () => {
       // Emit directly via WebSocket
       const hasAnyData = Object.keys(urlDataMap).length > 0;
       if (hasAnyData) {
+        const p11VibMetrics: CoolingVibrationMetricsInput = {
+          xSpeed: p11XSpeed,
+          ySpeed: p11YSpeed,
+          zSpeed: p11ZSpeed,
+          peakSpeed: p11PeakSpeed,
+          xAccel: p11XAccel,
+          yAccel: p11YAccel,
+          zAccel: p11ZAccel,
+          xDisp: p11XDisp,
+          yDisp: p11YDisp,
+          zDisp: p11ZDisp,
+          temp: p11Temp
+        };
+        const p3VibMetrics: CoolingVibrationMetricsInput = {
+          xSpeed: p3XSpeed,
+          ySpeed: p3YSpeed,
+          zSpeed: p3ZSpeed,
+          peakSpeed: p3PeakSpeed,
+          xAccel: p3XAccel,
+          yAccel: p3YAccel,
+          zAccel: p3ZAccel,
+          xDisp: p3XDisp,
+          yDisp: p3YDisp,
+          zDisp: p3ZDisp,
+          temp: p3Temp
+        };
+
+        // Persist & emit 3-second 1-hour FIFO vibration trend (PostgreSQL + Socket.IO)
+        void recordCoolingVibrationTrend3s("cooling-water-1", ts, p11VibMetrics, p3VibMetrics);
+
         if (io) {
           io.to(TELEMETRY_ALL_ROOM).emit("telemetry:update", { points });
           points.forEach((point) => {
@@ -5884,32 +6166,8 @@ export const startCoolingTowerPolling = () => {
               illuminance: ambientIlluminanceVal
             },
             vibration: {
-              p11: {
-                xSpeed: p11XSpeed,
-                ySpeed: p11YSpeed,
-                zSpeed: p11ZSpeed,
-                peakSpeed: p11PeakSpeed,
-                xAccel: p11XAccel,
-                yAccel: p11YAccel,
-                zAccel: p11ZAccel,
-                xDisp: p11XDisp,
-                yDisp: p11YDisp,
-                zDisp: p11ZDisp,
-                temp: p11Temp
-              },
-              p3: {
-                xSpeed: p3XSpeed,
-                ySpeed: p3YSpeed,
-                zSpeed: p3ZSpeed,
-                peakSpeed: p3PeakSpeed,
-                xAccel: p3XAccel,
-                yAccel: p3YAccel,
-                zAccel: p3ZAccel,
-                xDisp: p3XDisp,
-                yDisp: p3YDisp,
-                zDisp: p3ZDisp,
-                temp: p3Temp
-              }
+              p11: p11VibMetrics,
+              p3: p3VibMetrics
             }
           });
         }

@@ -21,6 +21,7 @@ import {
   getIncomingHourlyTrendHandler,
   getElectricityLiveHandler,
   getPowerDistributionLiveHandler,
+  getCoolingVibrationTrend3sHandler,
 } from "./analytics.controller";
 
 export const analyticsRouter = Router();
@@ -46,6 +47,7 @@ analyticsRouter.get("/analytics/water", getWaterAnalyticsHandler);
 analyticsRouter.get("/analytics/gas", getGasAnalyticsHandler);
 analyticsRouter.get("/analytics/running-hours", getRunningHoursHandler);
 analyticsRouter.get("/analytics/running-hours/daily", getRunningHoursDailyHandler);
+analyticsRouter.get("/analytics/cooling/vibration-trend-3s", getCoolingVibrationTrend3sHandler);
 analyticsRouter.get("/analytics/billing", getBillingAnalyticsHandler);
 
 

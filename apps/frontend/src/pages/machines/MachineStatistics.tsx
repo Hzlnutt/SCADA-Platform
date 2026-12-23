@@ -2,12 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useOutletContext } from "react-router-dom";
 import { Bar, Line } from "react-chartjs-2";
+import type { ChartOptions, Plugin } from "chart.js";
 import { getUnitById } from "../../data/machines";
 import { useSystemStore } from "../../store/system.store";
 import { useTelemetryStore } from "../../store/telemetry.store";
 import type { MachineOutletContext } from "./MachineLayout";
 import { utils, writeFile } from "xlsx";
 import "../../components/charts/chartjs";
+import {
+  createPltsExternalTooltipHandler,
+  destroyPltsExternalTooltip
+} from "../../components/electricity/pltsWeatherChart";
 import coolingSt3Data from "../../data/cooling_st3_data.json";
 import { getJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
@@ -29,189 +34,401 @@ type MotorVibrationMetrics = {
 
 type VibrationSamplePoint = {
   ts: number;
+  timeLabel: string;
   x: number | null;
   y: number | null;
   z: number | null;
+  peak: number | null;
+  xAccel: number | null;
+  yAccel: number | null;
+  zAccel: number | null;
+  xDisp: number | null;
+  yDisp: number | null;
+  zDisp: number | null;
+  temp: number | null;
 };
 
-// Dedicated Live 3-Axis Vibration Telemetry Waveform component using Canvas (real Ignition API data, zero dummy waves)
+const VIB_WINDOW_MS = 3600 * 1000; // 1-hour FIFO sliding window
+const VIB_MAX_POINTS = 1200; // 3600s / 3s = 1,200 points max
+const VIB_STORAGE_KEY_P11 = "cooling_vib_3s_1h_cooling-water-1_p11";
+const VIB_STORAGE_KEY_P3 = "cooling_vib_3s_1h_cooling-water-1_p3";
+
+function formatWibClockHms(tsMs: number): string {
+  return new Date(tsMs).toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  });
+}
+
+function normalizeVibPoint(raw: any): VibrationSamplePoint | null {
+  if (!raw || typeof raw !== "object") return null;
+  const ts = Number(raw.ts);
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  const bucketTs = Math.floor(ts / 3000) * 3000;
+  const toNum = (v: any): number | null => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
+  };
+  const x = toNum(raw.x);
+  const y = toNum(raw.y);
+  const z = toNum(raw.z);
+  const peak = toNum(raw.peak);
+  if (x === null && y === null && z === null && peak === null) return null;
+  return {
+    ts: bucketTs,
+    timeLabel: typeof raw.timeLabel === "string" && raw.timeLabel ? raw.timeLabel : formatWibClockHms(bucketTs),
+    x,
+    y,
+    z,
+    peak,
+    xAccel: toNum(raw.xAccel),
+    yAccel: toNum(raw.yAccel),
+    zAccel: toNum(raw.zAccel),
+    xDisp: toNum(raw.xDisp),
+    yDisp: toNum(raw.yDisp),
+    zDisp: toNum(raw.zDisp),
+    temp: toNum(raw.temp)
+  };
+}
+
+function mergeVib3sHistory(
+  prev: VibrationSamplePoint[],
+  incoming: VibrationSamplePoint[]
+): VibrationSamplePoint[] {
+  const map = new Map<number, VibrationSamplePoint>();
+  for (const p of prev) {
+    if (p && Number.isFinite(p.ts)) {
+      map.set(Math.floor(p.ts / 3000) * 3000, p);
+    }
+  }
+  for (const p of incoming) {
+    if (p && Number.isFinite(p.ts)) {
+      map.set(Math.floor(p.ts / 3000) * 3000, p);
+    }
+  }
+  const sorted = Array.from(map.values()).sort((a, b) => a.ts - b.ts);
+  if (sorted.length === 0) return [];
+  const latestTs = sorted[sorted.length - 1].ts;
+  const cutoff = latestTs - VIB_WINDOW_MS;
+  const filtered = sorted.filter((p) => p.ts >= cutoff);
+  return filtered.length > VIB_MAX_POINTS ? filtered.slice(filtered.length - VIB_MAX_POINTS) : filtered;
+}
+
+function vibPointToMetrics(pt: VibrationSamplePoint | null | undefined): MotorVibrationMetrics | null {
+  if (!pt) return null;
+  return {
+    xSpeed: pt.x,
+    ySpeed: pt.y,
+    zSpeed: pt.z,
+    peakSpeed: pt.peak,
+    xAccel: pt.xAccel,
+    yAccel: pt.yAccel,
+    zAccel: pt.zAccel,
+    xDisp: pt.xDisp,
+    yDisp: pt.yDisp,
+    zDisp: pt.zDisp,
+    temp: pt.temp
+  };
+}
+
+// Dedicated Live 3-Axis Vibration Telemetry Waveform Chart (1-hour FIFO 3s DB-persisted stream + uniform SCADA tooltip)
 function VibrationOscilloscope({
   equipmentName,
   metrics,
-  history
+  history,
+  loading
 }: {
   equipmentName: string;
   metrics: MotorVibrationMetrics | null;
   history: VibrationSamplePoint[];
+  loading?: boolean;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+
+  const externalTooltipHandler = useMemo(() => createPltsExternalTooltipHandler(isDarkRef), []);
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
 
   const hasSensor =
-    metrics !== null &&
-    (metrics.xSpeed !== null || metrics.ySpeed !== null || metrics.zSpeed !== null);
+    (metrics !== null &&
+      (metrics.xSpeed !== null || metrics.ySpeed !== null || metrics.zSpeed !== null)) ||
+    history.length > 0;
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+  // Build chronological 1-hour FIFO series with explicit null gap breaks on genuine outages (> 15s)
+  const plottedSeries = useMemo(() => {
+    const sorted = [...history].sort((a, b) => a.ts - b.ts);
+    const windowPts = sorted.length > VIB_MAX_POINTS ? sorted.slice(sorted.length - VIB_MAX_POINTS) : sorted;
+    const labels: string[] = [];
+    const xData: (number | null)[] = [];
+    const yData: (number | null)[] = [];
+    const zData: (number | null)[] = [];
+    const entries: (VibrationSamplePoint | null)[] = [];
 
-    const render = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      const w = rect.width;
-      const h = rect.height;
-      const padLeft = 42;
-      const padRight = 14;
-      const padTop = 24;
-      const padBottom = 22;
-      const plotW = Math.max(10, w - padLeft - padRight);
-      const plotH = Math.max(10, h - padTop - padBottom);
-
-      ctx.clearRect(0, 0, w, h);
-
-      // Compute clean dynamic Y scale (ISO 10816-3 velocity mm/s: min ceiling 12 mm/s)
-      let maxVal = 12;
-      for (const pt of history) {
-        if (pt.x !== null && pt.x > maxVal) maxVal = pt.x;
-        if (pt.y !== null && pt.y > maxVal) maxVal = pt.y;
-        if (pt.z !== null && pt.z > maxVal) maxVal = pt.z;
+    for (let i = 0; i < windowPts.length; i++) {
+      const pt = windowPts[i];
+      const prevPt = i > 0 ? windowPts[i - 1] : null;
+      if (prevPt && pt.ts - prevPt.ts > 15_000) {
+        labels.push("");
+        xData.push(null);
+        yData.push(null);
+        zData.push(null);
+        entries.push(null);
       }
-      const yMax = Math.ceil((maxVal * 1.15) / 2) * 2;
-      const valToY = (v: number) => padTop + plotH - (Math.max(0, v) / yMax) * plotH;
+      labels.push(pt.timeLabel);
+      xData.push(pt.x);
+      yData.push(pt.y);
+      zData.push(pt.z);
+      entries.push(pt);
+    }
 
-      // Grid lines & Y-axis labels
-      ctx.font = "600 9.5px 'IBM Plex Mono', monospace";
-      const ySteps = 4;
-      for (let i = 0; i <= ySteps; i++) {
-        const v = (yMax / ySteps) * i;
-        const y = valToY(v);
-        ctx.strokeStyle = isDark ? "rgba(51, 65, 85, 0.45)" : "rgba(148, 163, 184, 0.25)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(padLeft, y);
-        ctx.lineTo(w - padRight, y);
-        ctx.stroke();
+    return { labels, xData, yData, zData, entries };
+  }, [history]);
 
-        ctx.fillStyle = isDark ? "#94a3b8" : "#64748b";
-        ctx.textAlign = "right";
-        ctx.fillText(`${v.toFixed(0)}`, padLeft - 6, y + 3);
-      }
+  const plottedEntriesRef = useRef<(VibrationSamplePoint | null)[]>(plottedSeries.entries);
+  plottedEntriesRef.current = plottedSeries.entries;
 
-      // Vertical time grid lines
-      for (let i = 0; i <= 6; i++) {
-        const x = padLeft + (plotW / 6) * i;
-        ctx.strokeStyle = isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(148, 163, 184, 0.18)";
-        ctx.beginPath();
-        ctx.moveTo(x, padTop);
-        ctx.lineTo(x, padTop + plotH);
-        ctx.stroke();
-      }
+  const yMax = useMemo(() => {
+    let maxVal = 12;
+    for (const pt of history) {
+      if (pt.x !== null && pt.x > maxVal) maxVal = pt.x;
+      if (pt.y !== null && pt.y > maxVal) maxVal = pt.y;
+      if (pt.z !== null && pt.z > maxVal) maxVal = pt.z;
+    }
+    return Math.ceil((maxVal * 1.15) / 2) * 2;
+  }, [history]);
 
-      // ISO 10816-3 threshold lines: Warning (4.5 mm/s), Danger (7.1 mm/s), Critical (11.2 mm/s)
-      const drawLimit = (val: number, color: string, label: string) => {
-        if (val > yMax) return;
-        const y = valToY(val);
+  const isoLinesPlugin = useMemo<Plugin<"line">>(
+    () => ({
+      id: "vibrationIsoThresholds",
+      afterDatasetsDraw(chart) {
+        const { ctx, chartArea, scales } = chart;
+        const yScale = scales.y;
+        if (!chartArea || !yScale) return;
+
+        const thresholds = [
+          { val: 4.5, label: "ISO WARN 4,5 mm/s", line: "rgba(217, 119, 6, 0.85)", pillBg: isDarkRef.current ? "rgba(120, 53, 15, 0.88)" : "rgba(254, 243, 199, 0.95)", text: isDarkRef.current ? "#fcd34d" : "#b45309" },
+          { val: 7.1, label: "ISO HIGH 7,1 mm/s", line: "rgba(234, 88, 12, 0.88)", pillBg: isDarkRef.current ? "rgba(124, 45, 18, 0.88)" : "rgba(255, 237, 213, 0.95)", text: isDarkRef.current ? "#fdba74" : "#c2410c" },
+          { val: 11.2, label: "ISO CRIT 11,2 mm/s", line: "rgba(220, 38, 38, 0.9)", pillBg: isDarkRef.current ? "rgba(127, 29, 29, 0.88)" : "rgba(254, 226, 226, 0.95)", text: isDarkRef.current ? "#fca5a5" : "#b91c1c" }
+        ];
+
         ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(padLeft, y);
-        ctx.lineTo(w - padRight, y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = color;
-        ctx.textAlign = "left";
-        ctx.font = "700 9px 'IBM Plex Mono', monospace";
-        ctx.fillText(label, padLeft + 6, y - 4);
+        for (const t of thresholds) {
+          if (t.val > yScale.max || t.val < yScale.min) continue;
+          const y = yScale.getPixelForValue(t.val);
+          if (y < chartArea.top || y > chartArea.bottom) continue;
+
+          ctx.strokeStyle = t.line;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(chartArea.left, y);
+          ctx.lineTo(chartArea.right, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.font = "700 11px 'IBM Plex Mono', monospace";
+          const textW = ctx.measureText(t.label).width;
+          const pillW = textW + 12;
+          const pillH = 18;
+          const px = chartArea.left + 8;
+          const py = Math.max(chartArea.top + 2, y - pillH - 3);
+
+          ctx.fillStyle = t.pillBg;
+          ctx.beginPath();
+          ctx.roundRect(px, py, pillW, pillH, 4);
+          ctx.fill();
+
+          ctx.fillStyle = t.text;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(t.label, px + 6, py + pillH / 2 + 0.5);
+        }
         ctx.restore();
-      };
-
-      drawLimit(4.5, "rgba(245, 158, 11, 0.85)", "ISO WARN 4.5 mm/s");
-      drawLimit(7.1, "rgba(249, 115, 22, 0.85)", "ISO HIGH 7.1 mm/s");
-      drawLimit(11.2, "rgba(239, 68, 68, 0.9)", "ISO CRIT 11.2 mm/s");
-
-      // Plot real 3-axis live traces (X=Sky, Y=Amber, Z=Emerald)
-      const maxPoints = 60;
-      const drawTrace = (accessor: (p: VibrationSamplePoint) => number | null, color: string) => {
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2;
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        let started = false;
-        const startSlot = Math.max(0, maxPoints - history.length);
-        history.forEach((pt, idx) => {
-          const val = accessor(pt);
-          if (val === null) {
-            started = false;
-            return;
-          }
-          const x = padLeft + ((startSlot + idx) / Math.max(1, maxPoints - 1)) * plotW;
-          const y = valToY(val);
-          if (!started) {
-            ctx.moveTo(x, y);
-            started = true;
-          } else {
-            ctx.lineTo(x, y);
-          }
-        });
-        ctx.stroke();
-        ctx.restore();
-      };
-
-      if (hasSensor && history.length > 0) {
-        drawTrace((p) => p.x, "#38bdf8");
-        drawTrace((p) => p.y, "#f59e0b");
-        drawTrace((p) => p.z, "#10b981");
       }
+    }),
+    []
+  );
 
-      // Top-right legend
-      ctx.textAlign = "left";
-      ctx.font = "700 10px 'IBM Plex Mono', monospace";
-      const legendItems = [
-        { label: `X: ${metrics?.xSpeed !== null && metrics?.xSpeed !== undefined ? metrics.xSpeed.toFixed(1) : "—"} mm/s`, color: "#38bdf8" },
-        { label: `Y: ${metrics?.ySpeed !== null && metrics?.ySpeed !== undefined ? metrics.ySpeed.toFixed(1) : "—"} mm/s`, color: "#f59e0b" },
-        { label: `Z: ${metrics?.zSpeed !== null && metrics?.zSpeed !== undefined ? metrics.zSpeed.toFixed(1) : "—"} mm/s`, color: "#10b981" }
-      ];
-      let lx = Math.max(padLeft, w - 310);
-      legendItems.forEach((item) => {
-        ctx.fillStyle = item.color;
-        ctx.fillRect(lx, 7, 10, 8);
-        ctx.fillStyle = "#e2e8f0";
-        ctx.fillText(item.label, lx + 14, 15);
-        lx += 100;
-      });
-
-      // Bottom axis caption
-      ctx.fillStyle = "#64748b";
-      ctx.font = "600 9px 'IBM Plex Mono', monospace";
-      ctx.textAlign = "left";
-      ctx.fillText("mm/s (60s live rolling window • 1s poll)", padLeft, h - 6);
+  const chartData = useMemo(() => {
+    return {
+      labels: plottedSeries.labels,
+      datasets: [
+        {
+          label: `Sumbu X (${metrics?.xSpeed !== null && metrics?.xSpeed !== undefined ? metrics.xSpeed.toFixed(1) : "—"} mm/s)`,
+          data: plottedSeries.xData,
+          borderColor: "#0284c7",
+          backgroundColor: "rgba(2, 132, 199, 0.12)",
+          borderWidth: 2.2,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: "#0284c7",
+          pointHoverBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointHoverBorderWidth: 2,
+          tension: 0.18,
+          spanGaps: false
+        },
+        {
+          label: `Sumbu Y (${metrics?.ySpeed !== null && metrics?.ySpeed !== undefined ? metrics.ySpeed.toFixed(1) : "—"} mm/s)`,
+          data: plottedSeries.yData,
+          borderColor: "#d97706",
+          backgroundColor: "rgba(217, 119, 6, 0.12)",
+          borderWidth: 2.2,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: "#d97706",
+          pointHoverBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointHoverBorderWidth: 2,
+          tension: 0.18,
+          spanGaps: false
+        },
+        {
+          label: `Sumbu Z (${metrics?.zSpeed !== null && metrics?.zSpeed !== undefined ? metrics.zSpeed.toFixed(1) : "—"} mm/s)`,
+          data: plottedSeries.zData,
+          borderColor: "#059669",
+          backgroundColor: "rgba(5, 150, 105, 0.12)",
+          borderWidth: 2.2,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: "#059669",
+          pointHoverBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointHoverBorderWidth: 2,
+          tension: 0.18,
+          spanGaps: false
+        }
+      ]
     };
+  }, [plottedSeries, metrics, isDark]);
 
-    render();
-    window.addEventListener("resize", render);
-    return () => window.removeEventListener("resize", render);
-  }, [equipmentName, isDark, history, metrics, hasSensor]);
+  const chartOptions = useMemo<ChartOptions<"line">>(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 0 },
+      interaction: { mode: "index", intersect: false },
+      layout: { padding: { top: 4, right: 10, left: 4, bottom: 2 } },
+      plugins: {
+        legend: {
+          display: true,
+          position: "top",
+          align: "end",
+          labels: {
+            color: isDark ? "#e2e8f0" : "#1e293b",
+            usePointStyle: true,
+            pointStyle: "circle",
+            boxWidth: 10,
+            boxHeight: 10,
+            padding: 16,
+            font: { size: 12, weight: "bold", family: "'IBM Plex Mono', monospace" }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item) => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: (items) => {
+              const idx = items?.[0]?.dataIndex ?? -1;
+              const pt = idx >= 0 ? plottedEntriesRef.current[idx] : null;
+              return `${pt?.timeLabel || items?.[0]?.label || ""} WIB • ${equipmentName}`;
+            },
+            label: (ctx) => {
+              const v = ctx.parsed.y;
+              if (v === null || v === undefined) return "";
+              const axisName = ctx.datasetIndex === 0 ? "Sumbu X" : ctx.datasetIndex === 1 ? "Sumbu Y" : "Sumbu Z";
+              return `${axisName}: ${v.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} mm/s`;
+            },
+            afterBody: (items) => {
+              const idx = items?.[0]?.dataIndex ?? -1;
+              const pt = idx >= 0 ? plottedEntriesRef.current[idx] : null;
+              if (!pt) return [];
+              const fmt = (n: number | null, dec = 1) =>
+                n !== null && Number.isFinite(n)
+                  ? n.toLocaleString("id-ID", { minimumFractionDigits: dec, maximumFractionDigits: dec })
+                  : "—";
+              const lines: string[] = ["────"];
+              if (pt.peak !== null) {
+                const status =
+                  pt.peak >= 11.2 ? "CRITICAL" : pt.peak >= 7.1 ? "HIGH" : pt.peak >= 4.5 ? "WARNING" : "NORMAL";
+                lines.push(`ISO Peak: ${fmt(pt.peak, 2)} mm/s (${status})`);
+              }
+              if (pt.xAccel !== null || pt.yAccel !== null || pt.zAccel !== null) {
+                lines.push(`Accel: X ${fmt(pt.xAccel)} · Y ${fmt(pt.yAccel)} · Z ${fmt(pt.zAccel)} m/s²`);
+              }
+              if (pt.xDisp !== null || pt.yDisp !== null || pt.zDisp !== null) {
+                lines.push(`Disp: X ${fmt(pt.xDisp)} · Y ${fmt(pt.yDisp)} · Z ${fmt(pt.zDisp)} µm`);
+              }
+              if (pt.temp !== null) {
+                lines.push(`Suhu Bearing: ${fmt(pt.temp)} °C`);
+              }
+              return lines;
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: {
+            color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(148, 163, 184, 0.22)"
+          },
+          ticks: {
+            color: isDark ? "#cbd5e1" : "#475569",
+            font: { size: 11, weight: "bold", family: "'IBM Plex Mono', monospace" },
+            maxTicksLimit: 10,
+            maxRotation: 0
+          },
+          title: {
+            display: true,
+            text: "Waktu Live (WIB • 1 Jam FIFO, polling 3 detik • Tersimpan di DB)",
+            color: isDark ? "#94a3b8" : "#64748b",
+            font: { size: 11, weight: "bold" }
+          }
+        },
+        y: {
+          beginAtZero: true,
+          max: yMax,
+          grid: {
+            color: isDark ? "rgba(51, 65, 85, 0.45)" : "rgba(148, 163, 184, 0.28)"
+          },
+          ticks: {
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 11.5, weight: "bold", family: "'IBM Plex Mono', monospace" },
+            stepSize: yMax <= 14 ? 2 : 4
+          },
+          title: {
+            display: true,
+            text: "Velocity (mm/s)",
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 12, weight: "bold" }
+          }
+        }
+      }
+    }),
+    [isDark, yMax, equipmentName, externalTooltipHandler]
+  );
 
   return (
-    <div className="relative w-full h-full">
-      <canvas ref={canvasRef} className="w-full h-full block rounded-lg bg-slate-950 dark:bg-[#060a13]" />
-      {!hasSensor && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 text-center px-4">
-          <span className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+    <div className="relative w-full h-full bg-white dark:bg-slate-950 p-2 sm:p-3">
+      {hasSensor ? (
+        history.length > 0 ? (
+          <Line data={chartData} options={chartOptions} plugins={[isoLinesPlugin]} />
+        ) : (
+          <div className="h-full flex items-center justify-center text-sm font-bold text-slate-500 dark:text-slate-400 animate-pulse">
+            {loading ? "Memuat riwayat vibrasi 1 jam dari database..." : "Menunggu aliran data vibrasi live (polling 3 detik)..."}
+          </div>
+        )
+      ) : (
+        <div className="h-full flex flex-col items-center justify-center text-center px-4 rounded-lg bg-slate-50 dark:bg-slate-900/60">
+          <span className="text-sm font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
             Sensor Vibrasi Belum Tersambung — {equipmentName}
           </span>
-          <span className="mt-1 text-[11px] text-slate-400">
-            Sensor vibrasi live 3-sumbu (X/Y/Z) saat ini aktif pada <strong className="text-sky-400">CT-3 Motor (P11)</strong> dan <strong className="text-emerald-400">ST-03 Motor (P3)</strong>.
+          <span className="mt-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            Sensor vibrasi live 3-sumbu (X/Y/Z) saat ini aktif pada <strong className="text-sky-600 dark:text-sky-400">CT-3 Motor (P11)</strong> dan <strong className="text-emerald-600 dark:text-emerald-400">ST-03 Motor (P3)</strong>.
           </span>
         </div>
       )}
@@ -429,6 +646,7 @@ function StandardMachineStatistics() {
   }>({ p11: null, p3: null });
   const [vibHistoryP11, setVibHistoryP11] = useState<VibrationSamplePoint[]>([]);
   const [vibHistoryP3, setVibHistoryP3] = useState<VibrationSamplePoint[]>([]);
+  const [vibLoading, setVibLoading] = useState(false);
 
   // Parameter Trend Selector state
   const [activeParam, setActiveParam] = useState(() =>
@@ -450,10 +668,83 @@ function StandardMachineStatistics() {
     }
   }, [unitId, isCoolingTower, isHvacRetain, isHvac]);
 
-  // Listen to live 1-second Cooling WF1-U3 3-axis vibration stream via Socket.IO
+  // Hydrate persisted 1-hour 3s FIFO vibration trend from PostgreSQL + subscribe to live 3s FIFO updates & 1s KPI readouts
   useEffect(() => {
     if (!isCoolingTower) return;
+    let cancelled = false;
     const socket = getSocket();
+
+    // 1. Instant warm-cache preview from localStorage (eliminates blank flash on page switches)
+    try {
+      const oneHourAgo = Date.now() - VIB_WINDOW_MS;
+      const readCached = (key: string): VibrationSamplePoint[] => {
+        const rawStr = localStorage.getItem(key);
+        if (!rawStr) return [];
+        const parsed = JSON.parse(rawStr);
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+          .map(normalizeVibPoint)
+          .filter((p): p is VibrationSamplePoint => p !== null && p.ts >= oneHourAgo);
+      };
+      const cachedP11 = readCached(VIB_STORAGE_KEY_P11);
+      const cachedP3 = readCached(VIB_STORAGE_KEY_P3);
+      if (cachedP11.length > 0) setVibHistoryP11((prev) => mergeVib3sHistory(prev, cachedP11));
+      if (cachedP3.length > 0) setVibHistoryP3((prev) => mergeVib3sHistory(prev, cachedP3));
+    } catch {
+      // Ignore storage quota/parse issues
+    }
+
+    // 2. Authoritative 1-hour 3s FIFO fetch from PostgreSQL (survives page navigation & refreshes)
+    const fetchPersistedVib3s = () => {
+      setVibLoading(true);
+      getJson<{
+        success?: boolean;
+        data?: { p11?: any[]; p3?: any[] };
+      }>("/analytics/cooling/vibration-trend-3s?deviceId=cooling-water-1")
+        .then((res) => {
+          if (cancelled) return;
+          const dbP11 = Array.isArray(res?.data?.p11)
+            ? res.data.p11.map(normalizeVibPoint).filter((p): p is VibrationSamplePoint => p !== null)
+            : [];
+          const dbP3 = Array.isArray(res?.data?.p3)
+            ? res.data.p3.map(normalizeVibPoint).filter((p): p is VibrationSamplePoint => p !== null)
+            : [];
+
+          if (dbP11.length > 0) {
+            setVibHistoryP11((prev) => {
+              const merged = mergeVib3sHistory(prev, dbP11);
+              try {
+                localStorage.setItem(VIB_STORAGE_KEY_P11, JSON.stringify(merged));
+              } catch {}
+              return merged;
+            });
+          }
+          if (dbP3.length > 0) {
+            setVibHistoryP3((prev) => {
+              const merged = mergeVib3sHistory(prev, dbP3);
+              try {
+                localStorage.setItem(VIB_STORAGE_KEY_P3, JSON.stringify(merged));
+              } catch {}
+              return merged;
+            });
+          }
+
+          // Seed live readout cards from latest DB point if live socket hasn't ticked yet
+          setLiveVibData((prev) => ({
+            p11: prev.p11 ?? vibPointToMetrics(dbP11[dbP11.length - 1]),
+            p3: prev.p3 ?? vibPointToMetrics(dbP3[dbP3.length - 1])
+          }));
+        })
+        .catch((err) => {
+          console.warn("Failed to load 1h 3s vibration history from DB:", err);
+        })
+        .finally(() => {
+          if (!cancelled) setVibLoading(false);
+        });
+    };
+
+    fetchPersistedVib3s();
+
     const parseNum = (v: any): number | null => {
       if (v === null || v === undefined || v === "") return null;
       const n = Number(v);
@@ -481,23 +772,50 @@ function StandardMachineStatistics() {
       };
     };
 
+    // 3. Keep 1-second live stream updating KPI readout cards smoothly
     const handleCoolingUpdate = (payload: any) => {
       if (!payload || payload.deviceId !== "cooling-water-1") return;
       const p11: MotorVibrationMetrics | null = payload.vibration?.p11 ?? buildFromRaw(payload.raw, "1_P11");
       const p3: MotorVibrationMetrics | null = payload.vibration?.p3 ?? buildFromRaw(payload.raw, "1_P3");
-      const ts = Date.now();
-      setLiveVibData({ p11, p3 });
-      if (p11 && (p11.xSpeed !== null || p11.ySpeed !== null || p11.zSpeed !== null)) {
-        setVibHistoryP11((prev) => [...prev.slice(-59), { ts, x: p11.xSpeed, y: p11.ySpeed, z: p11.zSpeed }]);
+      setLiveVibData((prev) => ({
+        p11: p11 ?? prev.p11,
+        p3: p3 ?? prev.p3
+      }));
+    };
+
+    // 4. Dedicated 3-second FIFO stream for Vibration Telemetry chart (100% synchronized with DB)
+    const handleVibTrend3s = (payload: any) => {
+      if (!payload || payload.deviceId !== "cooling-water-1") return;
+      const ptP11 = normalizeVibPoint(payload.p11);
+      const ptP3 = normalizeVibPoint(payload.p3);
+      if (ptP11) {
+        setVibHistoryP11((prev) => {
+          const merged = mergeVib3sHistory(prev, [ptP11]);
+          try {
+            localStorage.setItem(VIB_STORAGE_KEY_P11, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
       }
-      if (p3 && (p3.xSpeed !== null || p3.ySpeed !== null || p3.zSpeed !== null)) {
-        setVibHistoryP3((prev) => [...prev.slice(-59), { ts, x: p3.xSpeed, y: p3.ySpeed, z: p3.zSpeed }]);
+      if (ptP3) {
+        setVibHistoryP3((prev) => {
+          const merged = mergeVib3sHistory(prev, [ptP3]);
+          try {
+            localStorage.setItem(VIB_STORAGE_KEY_P3, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
       }
     };
 
     socket.on("cooling_tower:update", handleCoolingUpdate);
+    socket.on("cooling_tower:vibration_3s", handleVibTrend3s);
+    socket.on("connect", fetchPersistedVib3s);
     return () => {
+      cancelled = true;
       socket.off("cooling_tower:update", handleCoolingUpdate);
+      socket.off("cooling_tower:vibration_3s", handleVibTrend3s);
+      socket.off("connect", fetchPersistedVib3s);
     };
   }, [isCoolingTower]);
 
@@ -536,6 +854,13 @@ function StandardMachineStatistics() {
     if (selectedEq === "ST-03 Motor") return vibHistoryP3;
     return [];
   }, [selectedEq, vibHistoryP11, vibHistoryP3]);
+
+  const activeVibRangeLabel = useMemo(() => {
+    if (activeVibHistory.length === 0) return "--:-- – --:--";
+    const start = activeVibHistory[0]?.timeLabel?.substring(0, 5) || "--:--";
+    const end = activeVibHistory[activeVibHistory.length - 1]?.timeLabel?.substring(0, 5) || "--:--";
+    return `${start} – ${end} WIB`;
+  }, [activeVibHistory]);
 
   const getLocalTodayStr = () => {
     const d = new Date();
@@ -1809,11 +2134,20 @@ function StandardMachineStatistics() {
         <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm transition-colors duration-300">
           <div className="mb-4 flex flex-wrap items-center justify-between border-b border-[#acd3ff]/30 pb-3 gap-3">
             <div className="space-y-1">
-              <h3 className="text-sm font-bold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide">
-                Vibration Telemetry Waveform Analysis
-              </h3>
-              <p className="text-xs text-slate-400 dark:text-slate-500">
-                Live oscilloscope visualization of equipment vibration metrics (velocity & acceleration limits).
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide">
+                  Vibration Telemetry Waveform Analysis
+                </h3>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/10 border border-sky-500/20 px-2.5 py-0.5 text-[11px] font-mono font-bold text-sky-700 dark:text-sky-300">
+                  {activeVibRangeLabel} • Rolling 3s
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  1 Jam FIFO • DB
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Real-time 1-hour FIFO 3-axis vibration trend (3s polling persisted in PostgreSQL, ISO 10816-3 thresholds).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
@@ -1856,18 +2190,20 @@ function StandardMachineStatistics() {
 
           {/* Live 3-Axis Vibration Readout Strip (Responsive Grid) */}
           {activeVibMetrics && (
-            <div className="mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              <div className="rounded-lg border border-sky-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Velocity (ISO Peak)</span>
+            <div className="mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="rounded-xl border border-sky-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                    Velocity (ISO Peak)
+                  </span>
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold ${
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
                       activeVibMetrics.peakSpeed === null
                         ? "bg-slate-200 text-slate-600"
                         : activeVibMetrics.peakSpeed >= 11.2
-                          ? "bg-rose-500/15 text-rose-500"
+                          ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
                           : activeVibMetrics.peakSpeed >= 7.1
-                            ? "bg-orange-500/15 text-orange-500"
+                            ? "bg-orange-500/15 text-orange-600 dark:text-orange-400"
                             : activeVibMetrics.peakSpeed >= 4.5
                               ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                               : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
@@ -1884,40 +2220,46 @@ function StandardMachineStatistics() {
                             : "NORMAL"}
                   </span>
                 </div>
-                <div className="mt-1 font-mono text-lg font-extrabold text-sky-600 dark:text-sky-400">
+                <div className="mt-1.5 font-mono text-2xl font-extrabold text-sky-600 dark:text-sky-400 leading-tight">
                   {activeVibMetrics.peakSpeed !== null ? `${activeVibMetrics.peakSpeed.toFixed(2)} mm/s` : "—"}
                 </div>
-                <div className="mt-1 font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
-                  X {activeVibMetrics.xSpeed?.toFixed(1) ?? "—"} · Y {activeVibMetrics.ySpeed?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zSpeed?.toFixed(1) ?? "—"}
+                <div className="mt-1.5 font-mono text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  X {activeVibMetrics.xSpeed?.toFixed(1) ?? "—"} · Y {activeVibMetrics.ySpeed?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zSpeed?.toFixed(1) ?? "—"} mm/s
                 </div>
               </div>
 
-              <div className="rounded-lg border border-amber-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Acceleration (m/s²)</div>
-                <div className="mt-1 font-mono text-base font-extrabold text-amber-600 dark:text-amber-400">
+              <div className="rounded-xl border border-amber-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-3.5">
+                <div className="text-xs font-extrabold tracking-wide text-slate-600 dark:text-slate-400">
+                  <span className="uppercase">Acceleration</span> (m/s²)
+                </div>
+                <div className="mt-1.5 font-mono text-lg sm:text-xl font-extrabold text-amber-600 dark:text-amber-400 leading-tight">
                   X {activeVibMetrics.xAccel?.toFixed(1) ?? "—"} · Y {activeVibMetrics.yAccel?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zAccel?.toFixed(1) ?? "—"}
                 </div>
-                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                <div className="mt-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   3-Axis RMS Acceleration
                 </div>
               </div>
 
-              <div className="rounded-lg border border-emerald-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Displacement (µm)</div>
-                <div className="mt-1 font-mono text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+              <div className="rounded-xl border border-emerald-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-3.5">
+                <div className="text-xs font-extrabold tracking-wide text-slate-600 dark:text-slate-400">
+                  <span className="uppercase">Displacement</span> (µm)
+                </div>
+                <div className="mt-1.5 font-mono text-lg sm:text-xl font-extrabold text-emerald-600 dark:text-emerald-400 leading-tight">
                   X {activeVibMetrics.xDisp?.toFixed(1) ?? "—"} · Y {activeVibMetrics.yDisp?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zDisp?.toFixed(1) ?? "—"}
                 </div>
-                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                <div className="mt-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   3-Axis Peak-to-Peak Amplitude
                 </div>
               </div>
 
-              <div className="rounded-lg border border-rose-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Motor / Bearing Temp</div>
-                <div className="mt-1 font-mono text-lg font-extrabold text-rose-600 dark:text-rose-400">
+              <div className="rounded-xl border border-rose-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-3.5">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                  Motor / Bearing Temp
+                </div>
+                <div className="mt-1.5 font-mono text-2xl font-extrabold text-rose-600 dark:text-rose-400 leading-tight">
                   {activeVibMetrics.temp !== null ? `${activeVibMetrics.temp.toFixed(1)} °C` : "—"}
                 </div>
-                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                <div className="mt-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   Live Sensor Surface Temp
                 </div>
               </div>
@@ -1925,11 +2267,12 @@ function StandardMachineStatistics() {
           )}
 
           {/* Oscilloscope Container */}
-          <div className="h-64 rounded-xl overflow-hidden border border-[#acd3ff] dark:border-slate-800">
+          <div className="h-72 sm:h-80 rounded-xl overflow-hidden border border-[#acd3ff] dark:border-slate-800">
             <VibrationOscilloscope
               equipmentName={selectedEq}
               metrics={activeVibMetrics}
               history={activeVibHistory}
+              loading={vibLoading}
             />
           </div>
         </div>

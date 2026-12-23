@@ -894,6 +894,32 @@ export const ensurePostgresTables = async () => {
       logger.warn({ err }, "Failed to create cooling_tower_telemetry_minute table");
     });
 
+    // 3-SECOND COOLING VIBRATION TELEMETRY ROLLING 1-HOUR FIFO TABLE (MAX 1,200 ROWS PER MOTOR)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS cooling_vibration_trend_3s (
+        device_id VARCHAR(50) NOT NULL,
+        equipment_key VARCHAR(32) NOT NULL,
+        t_stamp TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+        x_speed NUMERIC,
+        y_speed NUMERIC,
+        z_speed NUMERIC,
+        peak_speed NUMERIC,
+        x_accel NUMERIC,
+        y_accel NUMERIC,
+        z_accel NUMERIC,
+        x_disp NUMERIC,
+        y_disp NUMERIC,
+        z_disp NUMERIC,
+        temp NUMERIC,
+        PRIMARY KEY (device_id, equipment_key, t_stamp)
+      );
+      CREATE INDEX IF NOT EXISTS idx_cooling_vib_3s_tstamp ON cooling_vibration_trend_3s (t_stamp ASC);
+      CREATE INDEX IF NOT EXISTS idx_cooling_vib_3s_dev_eq_ts ON cooling_vibration_trend_3s (device_id, equipment_key, t_stamp DESC);
+      DELETE FROM cooling_vibration_trend_3s WHERE t_stamp < (NOW() AT TIME ZONE 'Asia/Jakarta') - INTERVAL '1 hour';
+    `).catch((err) => {
+      logger.warn({ err }, "Failed to create cooling_vibration_trend_3s table");
+    });
+
     // Move any existing minute-level rows from main table to temporary table
     await pool.query(`
       INSERT INTO cooling_tower_telemetry_minute (t_stamp, id_device, return_temp, supply_temp, st3_return_temp)
