@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { getPostgresPool } from "../database/postgres";
 import { logger } from "../config/logger.config";
 import { getSocketServer } from "./socket.manager";
@@ -201,6 +203,203 @@ let todayCompletedRwu3M3 = 0;
 let todayBaseDateIso = "";
 let todayBaseInitDone = false;
 let todayBaseInitPromise: Promise<void> | null = null;
+
+// [TEMP-FLOW-AUDIT-1S] Read-only 1-second audit ring buffer & daily CSV log (for manual 5-cycle verification; safe to remove anytime)
+interface RawWaterAudit1sRow {
+  wibTimestamp: string;
+  tsMs: number;
+  dateIso: string;
+  dtSec: number;
+  isFlowing: number;
+  dw3CycleNo: number;
+  rwu3CycleNo: number;
+  dw3FlowM3h: number;
+  dw3DeltaM3: number;
+  dw3TodayM3: number | null;
+  rwu3FlowM3h: number;
+  rwu3DeltaM3: number;
+  rwu3TodayM3: number | null;
+  totalTodayM3: number | null;
+  levelTankRwPct: number | null;
+  dw3TotalFlowRaw: number | null;
+  rwu3TotalFlowRaw: number | null;
+}
+
+const TEMP_AUDIT_MAX_ROWS = 21_600; // 6 hours of 1s ticks in memory (~2 MB RAM)
+const TEMP_AUDIT_DIR = path.resolve(__dirname, "../../data/raw-water-audit");
+const TEMP_AUDIT_CSV_HEADER =
+  "wib_timestamp,dt_sec,is_flowing,dw3_cycle_no,rwu3_cycle_no,dw3_flow_m3h,dw3_delta_m3,dw3_today_m3,rwu3_flow_m3h,rwu3_delta_m3,rwu3_today_m3,total_today_m3,level_tank_rw_pct,dw3_total_flow_raw,rwu3_total_flow_raw\n";
+const tempAuditRing: RawWaterAudit1sRow[] = [];
+let tempAuditLastCleanupDate = "";
+const tempDw3Cycle = { active: false, cycleNo: 0, completed: 0, onSec: 0, offSec: 0 };
+const tempRwu3Cycle = { active: false, cycleNo: 0, completed: 0, onSec: 0, offSec: 0 };
+
+function formatWibTimestampWithMs(date: Date): string {
+  const wib = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  return (
+    `${wib.getUTCFullYear()}-${pad(wib.getUTCMonth() + 1)}-${pad(wib.getUTCDate())} ` +
+    `${pad(wib.getUTCHours())}:${pad(wib.getUTCMinutes())}:${pad(wib.getUTCSeconds())}.${pad(wib.getUTCMilliseconds(), 3)}`
+  );
+}
+
+function advanceTempAuditCycle(
+  st: { active: boolean; cycleNo: number; completed: number; onSec: number; offSec: number },
+  flow: number,
+  dtSec: number
+): number {
+  const step = dtSec > 0 ? dtSec : 1;
+  if (flow > 0.1) {
+    if (!st.active) {
+      st.active = true;
+      st.cycleNo += 1;
+      st.onSec = 0;
+      st.offSec = 0;
+    } else {
+      st.offSec = 0;
+    }
+    st.onSec += step;
+  } else if (st.active) {
+    st.offSec += step;
+    if (st.offSec >= 15) {
+      if (st.onSec >= 5) st.completed += 1;
+      st.active = false;
+      st.offSec = 0;
+    }
+  }
+  return st.active ? st.cycleNo : 0;
+}
+
+function serializeTempAuditRow(r: RawWaterAudit1sRow): string {
+  return [
+    r.wibTimestamp,
+    r.dtSec.toFixed(4),
+    r.isFlowing,
+    r.dw3CycleNo,
+    r.rwu3CycleNo,
+    r.dw3FlowM3h.toFixed(4),
+    r.dw3DeltaM3.toFixed(6),
+    r.dw3TodayM3 !== null ? r.dw3TodayM3.toFixed(6) : "",
+    r.rwu3FlowM3h.toFixed(4),
+    r.rwu3DeltaM3.toFixed(6),
+    r.rwu3TodayM3 !== null ? r.rwu3TodayM3.toFixed(6) : "",
+    r.totalTodayM3 !== null ? r.totalTodayM3.toFixed(6) : "",
+    r.levelTankRwPct !== null ? r.levelTankRwPct.toFixed(2) : "",
+    r.dw3TotalFlowRaw !== null ? r.dw3TotalFlowRaw : "",
+    r.rwu3TotalFlowRaw !== null ? r.rwu3TotalFlowRaw : ""
+  ].join(",") + "\n";
+}
+
+function recordTempAudit1sSample(sample: RawWaterAudit1sRow): void {
+  // Strictly read-only observer: never alters poller state, calculations, or PostgreSQL
+  try {
+    tempAuditRing.push(sample);
+    if (tempAuditRing.length > TEMP_AUDIT_MAX_ROWS) {
+      tempAuditRing.splice(0, tempAuditRing.length - TEMP_AUDIT_MAX_ROWS);
+    }
+
+    fs.mkdirSync(TEMP_AUDIT_DIR, { recursive: true });
+    const filePath = path.join(TEMP_AUDIT_DIR, `server_raw_water_1s_${sample.dateIso}.csv`);
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, TEMP_AUDIT_CSV_HEADER, "utf8");
+    }
+    fs.appendFile(filePath, serializeTempAuditRow(sample), "utf8", () => {});
+
+    // Auto-prune temporary audit CSV files older than 3 days (once per WIB day)
+    if (tempAuditLastCleanupDate !== sample.dateIso) {
+      tempAuditLastCleanupDate = sample.dateIso;
+      const cutoffMs = Date.now() - 3 * 86400 * 1000;
+      fs.readdir(TEMP_AUDIT_DIR, (err, files) => {
+        if (err || !files) return;
+        for (const f of files) {
+          if (!f.startsWith("server_raw_water_1s_") || !f.endsWith(".csv")) continue;
+          const full = path.join(TEMP_AUDIT_DIR, f);
+          fs.stat(full, (sErr, st) => {
+            if (!sErr && st && st.mtimeMs < cutoffMs) {
+              fs.unlink(full, () => {});
+            }
+          });
+        }
+      });
+    }
+  } catch {
+    // Non-fatal: audit log must never disrupt polling
+  }
+}
+
+export function getRawWaterAudit1sStatus() {
+  const first = tempAuditRing[0] ?? null;
+  const last = tempAuditRing[tempAuditRing.length - 1] ?? null;
+  let flowingSamples = 0;
+  for (const r of tempAuditRing) {
+    if (r.isFlowing) flowingSamples += 1;
+  }
+  return {
+    inMemorySamples: tempAuditRing.length,
+    flowingSamples,
+    dw3CyclesStarted: tempDw3Cycle.cycleNo,
+    dw3CyclesCompleted: tempDw3Cycle.completed,
+    rwu3CyclesStarted: tempRwu3Cycle.cycleNo,
+    rwu3CyclesCompleted: tempRwu3Cycle.completed,
+    startedAtWib: first?.wibTimestamp ?? null,
+    latestAtWib: last?.wibTimestamp ?? null
+  };
+}
+
+export function getRawWaterAudit1sCsv(options?: {
+  dateIso?: string;
+  onlyFlowing?: boolean;
+  lastMinutes?: number;
+}): { filename: string; csv: string; rowCount: number } {
+  const targetDate =
+    options?.dateIso && /^\d{4}-\d{2}-\d{2}$/.test(options.dateIso)
+      ? options.dateIso
+      : getWibDateParts(getSyncedNow()).todayIso;
+  const onlyFlowing = Boolean(options?.onlyFlowing);
+  const lastMinutes =
+    options?.lastMinutes && Number.isFinite(options.lastMinutes) && options.lastMinutes > 0
+      ? Math.min(1440, Math.floor(options.lastMinutes))
+      : null;
+
+  const filePath = path.join(TEMP_AUDIT_DIR, `server_raw_water_1s_${targetDate}.csv`);
+  const cutoffTsWib =
+    lastMinutes !== null
+      ? formatWibTimestampWithMs(new Date(getSyncedNow().getTime() - lastMinutes * 60 * 1000))
+      : null;
+
+  let lines: string[] = [];
+  if (fs.existsSync(filePath)) {
+    try {
+      const raw = fs.readFileSync(filePath, "utf8");
+      const split = raw.split(/\r?\n/);
+      for (let i = 1; i < split.length; i++) {
+        const ln = split[i];
+        if (!ln) continue;
+        const cols = ln.split(",");
+        if (onlyFlowing && cols[2] !== "1") continue;
+        if (cutoffTsWib && cols[0] < cutoffTsWib) continue;
+        lines.push(ln);
+      }
+    } catch {
+      lines = [];
+    }
+  } else {
+    for (const r of tempAuditRing) {
+      if (r.dateIso !== targetDate) continue;
+      if (onlyFlowing && !r.isFlowing) continue;
+      if (cutoffTsWib && r.wibTimestamp < cutoffTsWib) continue;
+      lines.push(serializeTempAuditRow(r).trimEnd());
+    }
+  }
+
+  const suffix = onlyFlowing ? "_flowing" : "";
+  return {
+    filename: `server_raw_water_1s_${targetDate}${suffix}.csv`,
+    csv: TEMP_AUDIT_CSV_HEADER + (lines.length ? lines.join("\n") + "\n" : ""),
+    rowCount: lines.length
+  };
+}
+// [/TEMP-FLOW-AUDIT-1S]
 
 let latestLivePayload: RawWaterLivePayload = {
   online: false,
@@ -678,6 +877,40 @@ async function pollRawWaterOnce(): Promise<void> {
 
     // Emit crisp 1-second live telemetry + live per-second accumulated volume to all subscribed clients
     getSocketServer()?.emit("water:raw_live", latestLivePayload);
+
+    // [TEMP-FLOW-AUDIT-1S] Record exact read-only 1s snapshot for manual 5-cycle verification
+    {
+      const currDw3Num = dw3FlowM3h ?? 0;
+      const currRwu3Num = rwu3FlowM3h ?? 0;
+      const tickDw3Delta = dtSec > 0 ? (((prevDw3 + currDw3Num) / 2) * dtSec) / 3600 : 0;
+      const tickRwu3Delta = dtSec > 0 ? (((prevRwu3 + currRwu3Num) / 2) * dtSec) / 3600 : 0;
+      const exactF2Today = todayBaseInitDone
+        ? Math.max(0, todayCompletedF2M3 + currentMinuteAcc.dw3PartialM3)
+        : null;
+      const exactF1Today = todayBaseInitDone
+        ? Math.max(0, todayCompletedRwu3M3 + currentMinuteAcc.rwu3PartialM3)
+        : null;
+      recordTempAudit1sSample({
+        wibTimestamp: formatWibTimestampWithMs(now),
+        tsMs: nowMs,
+        dateIso: minInfo.dateIso,
+        dtSec,
+        isFlowing: currDw3Num > 0.1 || currRwu3Num > 0.1 ? 1 : 0,
+        dw3CycleNo: advanceTempAuditCycle(tempDw3Cycle, currDw3Num, dtSec),
+        rwu3CycleNo: advanceTempAuditCycle(tempRwu3Cycle, currRwu3Num, dtSec),
+        dw3FlowM3h: currDw3Num,
+        dw3DeltaM3: tickDw3Delta,
+        dw3TodayM3: exactF2Today,
+        rwu3FlowM3h: currRwu3Num,
+        rwu3DeltaM3: tickRwu3Delta,
+        rwu3TodayM3: exactF1Today,
+        totalTodayM3: exactF2Today !== null && exactF1Today !== null ? exactF2Today + exactF1Today : null,
+        levelTankRwPct: levelPct,
+        dw3TotalFlowRaw,
+        rwu3TotalFlowRaw
+      });
+    }
+    // [/TEMP-FLOW-AUDIT-1S]
 
     // Non-blocking DB persistence: finalize finished minute immediately & reconcile today base from DB
     if (finishedMinuteToFlush) {

@@ -9,6 +9,7 @@ import {
 } from "../../components/electricity/pltsWeatherChart";
 import { getSocket } from "../../services/socket.service";
 import {
+  downloadRawWaterAudit1sCsv,
   fetchRawWaterOverview,
   type RawWaterLivePayload,
   type RawWaterOverviewPayload,
@@ -47,6 +48,7 @@ export default function WaterOverview() {
   const isEn = language === "en";
   const [zoomView, setZoomView] = useState<"diagram" | "trend" | null>(null);
   const [diagramZoom, setDiagramZoom] = useState<number>(100);
+  const [downloadingAuditCsv, setDownloadingAuditCsv] = useState(false);
   const [rawOverview, setRawOverview] = useState<RawWaterOverviewPayload | null>(null);
   const [rawLive, setRawLive] = useState<RawWaterLivePayload | null>(null);
   const [pm293Live, setPm293Live] = useState<WaterPm293LivePayload | null>(null);
@@ -571,6 +573,35 @@ export default function WaterOverview() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* [TEMP-FLOW-AUDIT-1S] Temporary read-only 1s server flow log CSV download */}
+            <button
+              type="button"
+              disabled={downloadingAuditCsv}
+              onClick={async () => {
+                if (downloadingAuditCsv) return;
+                setDownloadingAuditCsv(true);
+                try {
+                  await downloadRawWaterAudit1sCsv({ onlyFlowing: false });
+                } catch {
+                  // ignore transient error
+                } finally {
+                  setDownloadingAuditCsv(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border border-sky-400/50 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 transition cursor-pointer disabled:opacity-50"
+            >
+              <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3" />
+              </svg>
+              {downloadingAuditCsv
+                ? isEn
+                  ? "Downloading..."
+                  : "Mengunduh..."
+                : isEn
+                  ? "Log 1s CSV (Temp)"
+                  : "Log 1s CSV (Temp)"}
+            </button>
+            {/* [/TEMP-FLOW-AUDIT-1S] */}
             <WaterLiveBadge online={apiOnline} />
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${

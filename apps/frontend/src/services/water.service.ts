@@ -1,4 +1,6 @@
-import { deleteJson, getJson, putJson } from "./api.client";
+import { buildApiUrl, deleteJson, getJson, putJson } from "./api.client";
+import { getAccessToken } from "../store/auth.store";
+import { getTerminalMacAddress } from "../utils/deviceNetwork";
 
 export interface WaterDailyLineEntry {
   lineKey: string;
@@ -481,3 +483,38 @@ export async function fetchWaterPm293Live(): Promise<WaterPm293LivePayload> {
   );
   return res.data;
 }
+
+// [TEMP-FLOW-AUDIT-1S] Temporary read-only 1-second server CSV downloader (safe to remove after verification)
+export async function downloadRawWaterAudit1sCsv(options?: {
+  onlyFlowing?: boolean;
+  dateIso?: string;
+}): Promise<void> {
+  const q = new URLSearchParams();
+  if (options?.onlyFlowing) q.set("onlyFlowing", "1");
+  if (options?.dateIso) q.set("date", options.dateIso);
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  const url = buildApiUrl(`/water/raw/flow-log-1s.csv${qs}`);
+  const token = getAccessToken();
+  const res = await fetch(url, {
+    headers: {
+      "X-Client-MAC": getTerminalMacAddress(),
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    }
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const dispo = res.headers.get("content-disposition") || "";
+  const match = /filename="([^"]+)"/i.exec(dispo);
+  const filename = match?.[1] || `server_raw_water_1s_${getWibTodayIso()}.csv`;
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(href);
+}
+// [/TEMP-FLOW-AUDIT-1S]

@@ -2,6 +2,8 @@ import { Router } from "express";
 import { authenticate, authorize } from "../auth/auth.middleware";
 import {
   getLatestRawWaterLive,
+  getRawWaterAudit1sCsv,
+  getRawWaterAudit1sStatus,
   getRawWaterOverviewAnalytics
 } from "../../services/raw-water.service";
 import {
@@ -176,6 +178,26 @@ waterRouter.get("/water/raw/overview", authenticate, async (req, res, next) => {
     next(err);
   }
 });
+
+// [TEMP-FLOW-AUDIT-1S] Temporary read-only 1-second flow CSV download for manual 5-cycle verification
+waterRouter.get("/water/raw/flow-log-1s/status", authenticate, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, data: getRawWaterAudit1sStatus() });
+});
+
+waterRouter.get("/water/raw/flow-log-1s.csv", authenticate, (req, res) => {
+  const dateIso = isValidIsoDate(req.query.date) ? req.query.date.trim() : undefined;
+  const onlyFlowing = req.query.onlyFlowing === "1" || req.query.onlyFlowing === "true";
+  const lastMinutesRaw = Number(req.query.lastMinutes);
+  const lastMinutes = Number.isFinite(lastMinutesRaw) && lastMinutesRaw > 0 ? lastMinutesRaw : undefined;
+
+  const { filename, csv } = getRawWaterAudit1sCsv({ dateIso, onlyFlowing, lastMinutes });
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.send(csv);
+});
+// [/TEMP-FLOW-AUDIT-1S]
 
 /**
  * GET /api/v1/water/energy/live
