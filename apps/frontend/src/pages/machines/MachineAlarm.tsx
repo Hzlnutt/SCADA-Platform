@@ -54,7 +54,7 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_temp_prep03": "Scaled_Tempt_Prep3_Return",
   "cooling-water/eq_temp_washing": "Scaled_Temp_Washing",
   "cooling-water/basin_lvl": "Scaled_Level_tank_cooling3",
-  "cooling-water/fan_status_1": "Status_Fan_C11",
+  "cooling-water/fan_status_1": "Status_Fan_CT1",
   "cooling-water/fan_status_2": "Status_Fan_CT2",
   "cooling-water/fan_status_3": "Status_Fan_CT3",
   "cooling-water/motor_status_1": "Status_MTR_CT_P1",
@@ -65,9 +65,14 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_status_prep03": "Status_MTR_Prep3",
   "cooling-water/eq_status_st03": "Status_MTR_ST3_P3",
   "cooling-water/eq_status_washing": "Status_MTR_Washing",
-  "cooling-water/st3_heating": "Status_Machine_Heating_ST3",
-  "cooling-water/st3_cooling": "Status_Machine_Cooling_ST3",
-  "cooling-water/st3_steril": "Status_Machine_Steril_ST3",
+  "cooling-water/st3_heating": "Status_Machine__Heating_ST3",
+  "cooling-water/st3_cooling": "Status_Machine__Cooling_ST3",
+  "cooling-water/st3_steril": "Status_Machine__Steril_ST3",
+  "cooling-water/ambient_temp": "7_Ambi_Temp0",
+  "cooling-water/ambient_humidity": "7_Ambi_Humy0",
+  "cooling-water/ambient_illuminance": "7_Ambi_Iluminance0",
+  "cooling-water/ct3_vibra_motor": "1_P11_X_Speed0_Scale",
+  "cooling-water/eq_vib_st03": "1_P3_X_Speed0_Scale",
   "cooling-water/cooling_tank_tds": "Scaled_TDS_Tank_Cooling",
   "cooling-water/cooling_tank_ph": "Scaled_PH_Tank_Cooling",
   "cooling-water/makeup_wtr_tds": "Scaled_TDS_Makeup",
@@ -92,7 +97,7 @@ export default function MachineAlarm() {
     const defaultSensors = getDefaultSensorConfigs(unitId);
     const defaultMap: Record<string, string> = {};
     if (unitId.startsWith("cooling-water")) {
-      const defaultUrl = "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/cooling3";
+      const defaultUrl = "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3";
       defaultSensors.forEach((s) => {
         defaultMap[s.tagKey] = defaultUrl;
       });
@@ -242,6 +247,15 @@ export default function MachineAlarm() {
 
         let jsonKey = jsonKeyMap[tagKey] || TAG_KEY_TO_API_JSON_KEY[tagKey] || tagKey.split("/")[1];
         let val = apiLiveData[url]?.[jsonKey];
+        if ((tagKey === "cooling-water/ct3_vibra_motor" || tagKey === "cooling-water/eq_vib_st03") && apiLiveData[url]) {
+          const prefix = tagKey === "cooling-water/ct3_vibra_motor" ? "1_P11" : "1_P3";
+          const axes = [
+            apiLiveData[url]?.[`${prefix}_X_Speed0_Scale`],
+            apiLiveData[url]?.[`${prefix}_Y_Speed0_Scale`],
+            apiLiveData[url]?.[`${prefix}_Z_Speed0_Scale`]
+          ].filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+          if (axes.length > 0) val = Number(Math.max(...axes).toFixed(2));
+        }
         if (val === undefined && jsonKey && apiLiveData[url]) {
           if (jsonKey === "Scaled_Temp_Tank_Cooling3_Supp") val = apiLiveData[url]?.["Scaled_Temp_Tank_Colling3_Supp"];
           else if (jsonKey === "Scaled_Temp_Tank_Colling3_Supp") val = apiLiveData[url]?.["Scaled_Temp_Tank_Cooling3_Supp"];

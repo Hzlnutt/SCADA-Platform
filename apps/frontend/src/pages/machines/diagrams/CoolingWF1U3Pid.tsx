@@ -82,6 +82,24 @@ export default function CoolingWF1U3Pid({
     return pt.value;
   };
 
+  // Peak vibration velocity = max(X, Y, Z) from live 1s API values
+  const getVibPeak = (prefix: "p11" | "p3"): number | string => {
+    const axes = ["x", "y", "z"]
+      .map((ax) => {
+        const v = latest[`cooling-water/${prefix}_vib_${ax}_speed`]?.value;
+        const n = typeof v === "number" ? v : parseFloat(String(v));
+        return Number.isFinite(n) ? n : null;
+      })
+      .filter((n): n is number => n !== null);
+    if (axes.length > 0) {
+      return Number(Math.max(...axes).toFixed(2));
+    }
+    const peakTag = prefix === "p11" ? "cooling-water/p11_vib_peak_speed" : "cooling-water/p3_vib_peak_speed";
+    const aliasTag = prefix === "p11" ? "cooling-water/ct3_vibra_motor" : "cooling-water/eq_vib_st03";
+    const fallback = latest[peakTag]?.value ?? latest[aliasTag]?.value;
+    return typeof fallback === "number" && Number.isFinite(fallback) ? Number(fallback.toFixed(2)) : "xx";
+  };
+
   const getLvl = (tagId: string) => {
     const pt = latest[tagId];
     if (!pt || typeof pt.value !== "number") return 0;
@@ -422,6 +440,30 @@ export default function CoolingWF1U3Pid({
         decimalPlaces: 1
       })}
 
+      {/* Live vibration peak (max X/Y/Z, ISO 10816-3: warn 4.5, alarm 7.1 mm/s) on MTR-3 (P11) & MTR-7 (P3) */}
+      <SensorIndicator
+        value={getVibPeak("p11")}
+        x={522} y={600} w={78} h={28}
+        unit=" mm/s"
+        decimalPlaces={1}
+        warningThreshold={4.5}
+        alarmThreshold={7.1}
+        thresholdDirection="above"
+        enableAlert={true}
+        suppressAlert={false}
+      />
+      <SensorIndicator
+        value={getVibPeak("p3")}
+        x={1382} y={600} w={78} h={28}
+        unit=" mm/s"
+        decimalPlaces={1}
+        warningThreshold={4.5}
+        alarmThreshold={7.1}
+        thresholdDirection="above"
+        enableAlert={true}
+        suppressAlert={false}
+      />
+
       {renderSensorIndicator("cooling-water/st3_return_temp", {
         x: 1396, y: 147,
         w: 75, h: 30,
@@ -514,38 +556,39 @@ export default function CoolingWF1U3Pid({
       <SensorCard
         x={89}
         y={812}
-        width={182}
+        width={168}
         title="SUPPLY TEMP"
         value={getVal("cooling-water/supply_temp") as string | number}
-        unit={typeof getVal("cooling-water/supply_temp") === "number" ? " °C" : ""}
+        unit={typeof getVal("cooling-water/supply_temp") === "number" ? "°C" : ""}
         colorType="green"
       />
       <SensorCard
-        x={287}
+        x={271}
         y={812}
-        width={182}
+        width={168}
         title="RETURN TEMP"
         value={getVal("cooling-water/return_temp") as string | number}
-        unit={typeof getVal("cooling-water/return_temp") === "number" ? " °C" : ""}
+        unit={typeof getVal("cooling-water/return_temp") === "number" ? "°C" : ""}
         colorType="green"
       />
       <SensorCard
-        x={485}
+        x={453}
         y={812}
-        width={182}
+        width={162}
         title="Δ TEMP"
         value={deltaTVal}
-        unit={typeof deltaTVal === "number" ? " °C" : ""}
+        unit={typeof deltaTVal === "number" ? "°C" : ""}
         colorType="green"
       />
       <SensorCard
-        x={683}
+        x={629}
         y={812}
-        width={182}
+        width={240}
+        valueFontSize={22}
         title="AMBIENT"
         values={[
-          { value: getVal("cooling-water/ambient_temp") as string | number, unit: typeof getVal("cooling-water/ambient_temp") === "number" ? " °C" : "" },
-          { value: getVal("cooling-water/ambient_humidity") as string | number, unit: typeof getVal("cooling-water/ambient_humidity") === "number" ? " %" : "" }
+          { value: getVal("cooling-water/ambient_temp") as string | number, unit: typeof getVal("cooling-water/ambient_temp") === "number" ? "°C" : "" },
+          { value: getVal("cooling-water/ambient_humidity") as string | number, unit: typeof getVal("cooling-water/ambient_humidity") === "number" ? "%" : "" }
         ]}
         colorType="green"
       />

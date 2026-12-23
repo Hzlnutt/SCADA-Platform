@@ -4380,6 +4380,29 @@ export const runCoolingTowerRollupAndCleanup = async () => {
               AVG(ph) as avg_ph,
               AVG(humidity) as avg_humidity,
               AVG(ambient_temp) as avg_ambient_temp,
+              AVG(ambient_illuminance) as avg_ambient_illuminance,
+              AVG(p11_vib_x_speed) as avg_p11_vib_x_speed,
+              AVG(p11_vib_y_speed) as avg_p11_vib_y_speed,
+              AVG(p11_vib_z_speed) as avg_p11_vib_z_speed,
+              AVG(p11_vib_peak_speed) as avg_p11_vib_peak_speed,
+              AVG(p11_vib_x_accel) as avg_p11_vib_x_accel,
+              AVG(p11_vib_y_accel) as avg_p11_vib_y_accel,
+              AVG(p11_vib_z_accel) as avg_p11_vib_z_accel,
+              AVG(p11_vib_x_disp) as avg_p11_vib_x_disp,
+              AVG(p11_vib_y_disp) as avg_p11_vib_y_disp,
+              AVG(p11_vib_z_disp) as avg_p11_vib_z_disp,
+              AVG(p11_temp) as avg_p11_temp,
+              AVG(p3_vib_x_speed) as avg_p3_vib_x_speed,
+              AVG(p3_vib_y_speed) as avg_p3_vib_y_speed,
+              AVG(p3_vib_z_speed) as avg_p3_vib_z_speed,
+              AVG(p3_vib_peak_speed) as avg_p3_vib_peak_speed,
+              AVG(p3_vib_x_accel) as avg_p3_vib_x_accel,
+              AVG(p3_vib_y_accel) as avg_p3_vib_y_accel,
+              AVG(p3_vib_z_accel) as avg_p3_vib_z_accel,
+              AVG(p3_vib_x_disp) as avg_p3_vib_x_disp,
+              AVG(p3_vib_y_disp) as avg_p3_vib_y_disp,
+              AVG(p3_vib_z_disp) as avg_p3_vib_z_disp,
+              AVG(p3_temp) as avg_p3_temp,
               AVG(makeup_vol) as avg_makeup_vol,
               AVG(makeup_tds) as avg_makeup_tds,
               AVG(blowdown_vol) as avg_blowdown_vol,
@@ -4389,18 +4412,42 @@ export const runCoolingTowerRollupAndCleanup = async () => {
           `, [hourStartStr]);
 
           const avgs = avgRes.rows[0];
-          const avgReturn = avgs && avgs.avg_return !== null ? Number(Number(avgs.avg_return).toFixed(3)) : null;
-          const avgSupply = avgs && avgs.avg_supply !== null ? Number(Number(avgs.avg_supply).toFixed(3)) : null;
-          const avgSt3 = avgs && avgs.avg_st3 !== null ? Number(Number(avgs.avg_st3).toFixed(3)) : null;
-          const avgFlow = avgs && avgs.avg_flow !== null ? Number(Number(avgs.avg_flow).toFixed(3)) : null;
-          const avgTds = avgs && avgs.avg_tds !== null ? Number(Number(avgs.avg_tds).toFixed(3)) : null;
-          const avgPh = avgs && avgs.avg_ph !== null ? Number(Number(avgs.avg_ph).toFixed(3)) : null;
-          const avgHumidity = avgs && avgs.avg_humidity !== null ? Number(Number(avgs.avg_humidity).toFixed(3)) : null;
-          const avgAmbientTemp = avgs && avgs.avg_ambient_temp !== null ? Number(Number(avgs.avg_ambient_temp).toFixed(3)) : null;
-          const avgMakeupVol = avgs && avgs.avg_makeup_vol !== null ? Number(Number(avgs.avg_makeup_vol).toFixed(3)) : null;
-          const avgMakeupTds = avgs && avgs.avg_makeup_tds !== null ? Number(Number(avgs.avg_makeup_tds).toFixed(3)) : null;
-          const avgBlowdownVol = avgs && avgs.avg_blowdown_vol !== null ? Number(Number(avgs.avg_blowdown_vol).toFixed(3)) : null;
-          const avgMakeupPh = avgs && avgs.avg_makeup_ph !== null ? Number(Number(avgs.avg_makeup_ph).toFixed(3)) : null;
+          const toFixed3 = (v: any) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(Number(v).toFixed(3)) : null);
+          const avgReturn = toFixed3(avgs?.avg_return);
+          const avgSupply = toFixed3(avgs?.avg_supply);
+          const avgSt3 = toFixed3(avgs?.avg_st3);
+          const avgFlow = toFixed3(avgs?.avg_flow);
+          const avgTds = toFixed3(avgs?.avg_tds);
+          const avgPh = toFixed3(avgs?.avg_ph);
+          const avgHumidity = toFixed3(avgs?.avg_humidity);
+          const avgAmbientTemp = toFixed3(avgs?.avg_ambient_temp);
+          const avgAmbientIlluminance = toFixed3(avgs?.avg_ambient_illuminance);
+          const avgP11VibXSpeed = toFixed3(avgs?.avg_p11_vib_x_speed);
+          const avgP11VibYSpeed = toFixed3(avgs?.avg_p11_vib_y_speed);
+          const avgP11VibZSpeed = toFixed3(avgs?.avg_p11_vib_z_speed);
+          const avgP11VibPeakSpeed = toFixed3(avgs?.avg_p11_vib_peak_speed);
+          const avgP11VibXAccel = toFixed3(avgs?.avg_p11_vib_x_accel);
+          const avgP11VibYAccel = toFixed3(avgs?.avg_p11_vib_y_accel);
+          const avgP11VibZAccel = toFixed3(avgs?.avg_p11_vib_z_accel);
+          const avgP11VibXDisp = toFixed3(avgs?.avg_p11_vib_x_disp);
+          const avgP11VibYDisp = toFixed3(avgs?.avg_p11_vib_y_disp);
+          const avgP11VibZDisp = toFixed3(avgs?.avg_p11_vib_z_disp);
+          const avgP11Temp = toFixed3(avgs?.avg_p11_temp);
+          const avgP3VibXSpeed = toFixed3(avgs?.avg_p3_vib_x_speed);
+          const avgP3VibYSpeed = toFixed3(avgs?.avg_p3_vib_y_speed);
+          const avgP3VibZSpeed = toFixed3(avgs?.avg_p3_vib_z_speed);
+          const avgP3VibPeakSpeed = toFixed3(avgs?.avg_p3_vib_peak_speed);
+          const avgP3VibXAccel = toFixed3(avgs?.avg_p3_vib_x_accel);
+          const avgP3VibYAccel = toFixed3(avgs?.avg_p3_vib_y_accel);
+          const avgP3VibZAccel = toFixed3(avgs?.avg_p3_vib_z_accel);
+          const avgP3VibXDisp = toFixed3(avgs?.avg_p3_vib_x_disp);
+          const avgP3VibYDisp = toFixed3(avgs?.avg_p3_vib_y_disp);
+          const avgP3VibZDisp = toFixed3(avgs?.avg_p3_vib_z_disp);
+          const avgP3Temp = toFixed3(avgs?.avg_p3_temp);
+          const avgMakeupVol = toFixed3(avgs?.avg_makeup_vol);
+          const avgMakeupTds = toFixed3(avgs?.avg_makeup_tds);
+          const avgBlowdownVol = toFixed3(avgs?.avg_blowdown_vol);
+          const avgMakeupPh = toFixed3(avgs?.avg_makeup_ph);
 
           // 2. Always update or insert hourly row
           if (avgs) {
@@ -4423,11 +4470,41 @@ export const runCoolingTowerRollupAndCleanup = async () => {
                     makeup_vol = COALESCE($9, makeup_vol),
                     makeup_tds = COALESCE($10, makeup_tds),
                     blowdown_vol = COALESCE($11, blowdown_vol),
-                    makeup_ph = COALESCE($12, makeup_ph)
-                WHERE id = $13
+                    makeup_ph = COALESCE($12, makeup_ph),
+                    ambient_illuminance = COALESCE($13, ambient_illuminance),
+                    p11_vib_x_speed = COALESCE($14, p11_vib_x_speed),
+                    p11_vib_y_speed = COALESCE($15, p11_vib_y_speed),
+                    p11_vib_z_speed = COALESCE($16, p11_vib_z_speed),
+                    p11_vib_peak_speed = COALESCE($17, p11_vib_peak_speed),
+                    p11_vib_x_accel = COALESCE($18, p11_vib_x_accel),
+                    p11_vib_y_accel = COALESCE($19, p11_vib_y_accel),
+                    p11_vib_z_accel = COALESCE($20, p11_vib_z_accel),
+                    p11_vib_x_disp = COALESCE($21, p11_vib_x_disp),
+                    p11_vib_y_disp = COALESCE($22, p11_vib_y_disp),
+                    p11_vib_z_disp = COALESCE($23, p11_vib_z_disp),
+                    p11_temp = COALESCE($24, p11_temp),
+                    p3_vib_x_speed = COALESCE($25, p3_vib_x_speed),
+                    p3_vib_y_speed = COALESCE($26, p3_vib_y_speed),
+                    p3_vib_z_speed = COALESCE($27, p3_vib_z_speed),
+                    p3_vib_peak_speed = COALESCE($28, p3_vib_peak_speed),
+                    p3_vib_x_accel = COALESCE($29, p3_vib_x_accel),
+                    p3_vib_y_accel = COALESCE($30, p3_vib_y_accel),
+                    p3_vib_z_accel = COALESCE($31, p3_vib_z_accel),
+                    p3_vib_x_disp = COALESCE($32, p3_vib_x_disp),
+                    p3_vib_y_disp = COALESCE($33, p3_vib_y_disp),
+                    p3_vib_z_disp = COALESCE($34, p3_vib_z_disp),
+                    p3_temp = COALESCE($35, p3_temp)
+                WHERE id = $36
               `, [
                 avgReturn, avgSupply, avgSt3, avgFlow, avgTds, avgPh, avgHumidity,
                 avgAmbientTemp, avgMakeupVol, avgMakeupTds, avgBlowdownVol, avgMakeupPh,
+                avgAmbientIlluminance,
+                avgP11VibXSpeed, avgP11VibYSpeed, avgP11VibZSpeed, avgP11VibPeakSpeed,
+                avgP11VibXAccel, avgP11VibYAccel, avgP11VibZAccel,
+                avgP11VibXDisp, avgP11VibYDisp, avgP11VibZDisp, avgP11Temp,
+                avgP3VibXSpeed, avgP3VibYSpeed, avgP3VibZSpeed, avgP3VibPeakSpeed,
+                avgP3VibXAccel, avgP3VibYAccel, avgP3VibZAccel,
+                avgP3VibXDisp, avgP3VibYDisp, avgP3VibZDisp, avgP3Temp,
                 existingRow.rows[0].id
               ]);
             } else {
@@ -4435,12 +4512,33 @@ export const runCoolingTowerRollupAndCleanup = async () => {
                 INSERT INTO cooling_tower_telemetry (
                   t_stamp, return_temp, supply_temp, st3_return_temp,
                   flow, tds, ph, humidity, ambient_temp, makeup_vol,
-                  makeup_tds, blowdown_vol, makeup_ph, id_device
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                  makeup_tds, blowdown_vol, makeup_ph,
+                  ambient_illuminance,
+                  p11_vib_x_speed, p11_vib_y_speed, p11_vib_z_speed, p11_vib_peak_speed,
+                  p11_vib_x_accel, p11_vib_y_accel, p11_vib_z_accel,
+                  p11_vib_x_disp, p11_vib_y_disp, p11_vib_z_disp, p11_temp,
+                  p3_vib_x_speed, p3_vib_y_speed, p3_vib_z_speed, p3_vib_peak_speed,
+                  p3_vib_x_accel, p3_vib_y_accel, p3_vib_z_accel,
+                  p3_vib_x_disp, p3_vib_y_disp, p3_vib_z_disp, p3_temp,
+                  id_device
+                ) VALUES (
+                  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                  $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+                  $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+                  $31, $32, $33, $34, $35, $36, $37
+                )
               `, [
                 hourStartStr, avgReturn, avgSupply, avgSt3,
                 avgFlow, avgTds, avgPh, avgHumidity, avgAmbientTemp, avgMakeupVol,
-                avgMakeupTds, avgBlowdownVol, avgMakeupPh, "cooling-water-1"
+                avgMakeupTds, avgBlowdownVol, avgMakeupPh,
+                avgAmbientIlluminance,
+                avgP11VibXSpeed, avgP11VibYSpeed, avgP11VibZSpeed, avgP11VibPeakSpeed,
+                avgP11VibXAccel, avgP11VibYAccel, avgP11VibZAccel,
+                avgP11VibXDisp, avgP11VibYDisp, avgP11VibZDisp, avgP11Temp,
+                avgP3VibXSpeed, avgP3VibYSpeed, avgP3VibZSpeed, avgP3VibPeakSpeed,
+                avgP3VibXAccel, avgP3VibYAccel, avgP3VibZAccel,
+                avgP3VibXDisp, avgP3VibYDisp, avgP3VibZDisp, avgP3Temp,
+                "cooling-water-1"
               ]);
             }
           }
@@ -5219,7 +5317,11 @@ export const startPowerFactorPolling = () => {
   pfPollingInterval = setInterval(poll, 1000);
 };
 
-let coolingPollingInterval: NodeJS.Timeout | null = null;
+let coolingPollingTimer: NodeJS.Timeout | null = null;
+let coolingPollingStarted = false;
+const COOLING_POLL_INTERVAL_MS = 1000;
+const COOLING_MINUTE_CHECKPOINT_MS = 15_000;
+
 const DEFAULT_TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/supply_temp": "Scaled_Temp_Tank_Colling3_Supp",
   "cooling-water/return_temp": "Scaled_Temp_Tank_Colling3_Return",
@@ -5234,7 +5336,7 @@ const DEFAULT_TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_temp_prep03": "Scaled_Tempt_Prep3_Return",
   "cooling-water/eq_temp_washing": "Scaled_Temp_Washing",
   "cooling-water/basin_lvl": "Scaled_Level_tank_cooling3",
-  "cooling-water/fan_status_1": "Status_Fan_C11",
+  "cooling-water/fan_status_1": "Status_Fan_CT1",
   "cooling-water/fan_status_2": "Status_Fan_CT2",
   "cooling-water/fan_status_3": "Status_Fan_CT3",
   "cooling-water/motor_status_1": "Status_MTR_CT_P1",
@@ -5245,13 +5347,41 @@ const DEFAULT_TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_status_prep03": "Status_MTR_Prep3",
   "cooling-water/eq_status_st03": "Status_MTR_ST3_P3",
   "cooling-water/eq_status_washing": "Status_MTR_Washing",
-  "cooling-water/st3_heating": "Status_Machine_Heating_ST3",
-  "cooling-water/st3_cooling": "Status_Machine_Cooling_ST3",
-  "cooling-water/st3_steril": "Status_Machine_Steril_ST3",
-  "cooling-water/jumo_pieces": "Jumo Pieces",
+  "cooling-water/st3_heating": "Status_Machine__Heating_ST3",
+  "cooling-water/st3_cooling": "Status_Machine__Cooling_ST3",
+  "cooling-water/st3_steril": "Status_Machine__Steril_ST3",
+  "cooling-water/jumo_pieces": "Jumo_Pieces",
   "cooling-water/pressure_1": "Scaled_Press_CT_P1",
   "cooling-water/pressure_2": "Scaled_Press_CT_P2",
-  "cooling-water/pressure_3": "Scaled_Press_CT3_P11"
+  "cooling-water/pressure_3": "Scaled_Press_CT3_P11",
+  // Ambient sensors (cooling3 Ignition WebDev API)
+  "cooling-water/ambient_temp": "7_Ambi_Temp0",
+  "cooling-water/ambient_humidity": "7_Ambi_Humy0",
+  "cooling-water/ambient_illuminance": "7_Ambi_Iluminance0",
+  // Vibration & bearing temp sensors — CT-3 Motor (MTR-3 / P11)
+  "cooling-water/ct3_vibra_motor": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_x_speed": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_y_speed": "1_P11_Y_Speed0_Scale",
+  "cooling-water/p11_vib_z_speed": "1_P11_Z_Speed0_Scale",
+  "cooling-water/p11_vib_x_accel": "1_P11_X_Acceleration0_Scale",
+  "cooling-water/p11_vib_y_accel": "1_P11_Y_Acceleration0_Scale",
+  "cooling-water/p11_vib_z_accel": "1_P11_Z_Acceleration0_Scale",
+  "cooling-water/p11_vib_x_disp": "1_P11_X_Displacement0_Scale",
+  "cooling-water/p11_vib_y_disp": "1_P11_Y_Displacement0_Scale",
+  "cooling-water/p11_vib_z_disp": "1_P11_Z_Displacement0_Scale",
+  "cooling-water/p11_temp": "1_P11_Temperature0_Scale",
+  // Vibration & bearing temp sensors — ST-3 Motor (MTR-7 / P3)
+  "cooling-water/eq_vib_st03": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_x_speed": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_y_speed": "1_P3_Y_Speed0_Scale",
+  "cooling-water/p3_vib_z_speed": "1_P3_Z_Speed0_Scale",
+  "cooling-water/p3_vib_x_accel": "1_P3_X_Acceleration0_Scale",
+  "cooling-water/p3_vib_y_accel": "1_P3_Y_Acceleration0_Scale",
+  "cooling-water/p3_vib_z_accel": "1_P3_Z_Acceleration0_Scale",
+  "cooling-water/p3_vib_x_disp": "1_P3_X_Displacement0_Scale",
+  "cooling-water/p3_vib_y_disp": "1_P3_Y_Displacement0_Scale",
+  "cooling-water/p3_vib_z_disp": "1_P3_Z_Displacement0_Scale",
+  "cooling-water/p3_temp": "1_P3_Temperature0_Scale"
 };
 
 let cachedCoolingConfigs: {
@@ -5260,12 +5390,104 @@ let cachedCoolingConfigs: {
   ts: number;
 } | null = null;
 
-let lastCoolingMinuteStr = "";
+interface CoolingMinuteAccumulator {
+  minuteStr: string;
+  sums: Record<string, number>;
+  counts: Record<string, number>;
+  lastFlushedMs: number;
+}
 
+const COOLING_MINUTE_FIELDS = [
+  "return_temp",
+  "supply_temp",
+  "st3_return_temp",
+  "flow",
+  "tds",
+  "ph",
+  "humidity",
+  "ambient_temp",
+  "ambient_illuminance",
+  "p11_vib_x_speed",
+  "p11_vib_y_speed",
+  "p11_vib_z_speed",
+  "p11_vib_peak_speed",
+  "p11_vib_x_accel",
+  "p11_vib_y_accel",
+  "p11_vib_z_accel",
+  "p11_vib_x_disp",
+  "p11_vib_y_disp",
+  "p11_vib_z_disp",
+  "p11_temp",
+  "p3_vib_x_speed",
+  "p3_vib_y_speed",
+  "p3_vib_z_speed",
+  "p3_vib_peak_speed",
+  "p3_vib_x_accel",
+  "p3_vib_y_accel",
+  "p3_vib_z_accel",
+  "p3_vib_x_disp",
+  "p3_vib_y_disp",
+  "p3_vib_z_disp",
+  "p3_temp",
+  "makeup_vol",
+  "makeup_tds",
+  "blowdown_vol",
+  "press_ct_p1",
+  "press_ct_p2",
+  "press_ct3_p11",
+  "scaled_level_tank_cooling3"
+] as const;
+
+let coolingMinuteAcc: CoolingMinuteAccumulator | null = null;
 let coolingPollInFlight = false;
 
+const persistCoolingMinuteAcc = async (
+  acc: CoolingMinuteAccumulator,
+  emitMinuteEvent: boolean
+) => {
+  const pool = getPostgresPool();
+  const avgOf = (field: string): number | null => {
+    const c = acc.counts[field] || 0;
+    if (c <= 0) return null;
+    return Number((acc.sums[field] / c).toFixed(3));
+  };
+
+  const hasAny = COOLING_MINUTE_FIELDS.some((f) => (acc.counts[f] || 0) > 0);
+  if (!hasAny) return;
+
+  const minuteTs = new Date(acc.minuteStr);
+  const colValues = COOLING_MINUTE_FIELDS.map((f) => avgOf(f));
+
+  try {
+    await pool.query(
+      `INSERT INTO cooling_tower_telemetry_minute (
+        t_stamp, id_device, ${COOLING_MINUTE_FIELDS.join(", ")}
+      ) VALUES (
+        $1, $2, ${COOLING_MINUTE_FIELDS.map((_, idx) => `$${idx + 3}`).join(", ")}
+      )
+      ON CONFLICT (t_stamp, id_device) DO UPDATE SET
+        ${COOLING_MINUTE_FIELDS.map((f) => `${f} = COALESCE(EXCLUDED.${f}, cooling_tower_telemetry_minute.${f})`).join(", ")}`,
+      [minuteTs, "cooling-water-1", ...colValues]
+    );
+
+    if (emitMinuteEvent) {
+      const io = getSocketServer();
+      if (io) {
+        io.emit("historian:minute_update", {
+          unitId: "cooling-water-1",
+          t_stamp: acc.minuteStr,
+          deviceId: "cooling-water-1"
+        });
+      }
+    }
+  } catch (err: any) {
+    logger.warn({ err: err?.message }, "Failed to upsert minute cooling tower telemetry to postgres");
+  }
+};
+
 export const startCoolingTowerPolling = () => {
-  if (coolingPollingInterval) return;
+  if (coolingPollingStarted) return;
+  coolingPollingStarted = true;
 
   const poll = async () => {
     if (coolingPollInFlight) return;
@@ -5293,29 +5515,34 @@ export const startCoolingTowerPolling = () => {
             if (Array.isArray(list)) {
               list.forEach((row: any) => {
                 if (row.tagKey) {
-                  let ep = row.url || row.endpoint || "";
+                  let ep = String(row.url || row.endpoint || "").trim();
+                  let jk = String(row.jsonKey || "").trim();
                   tagToUrlMap[row.tagKey] = ep;
-                  tagToJsonKeyMap[row.tagKey] = row.jsonKey || "";
+                  tagToJsonKeyMap[row.tagKey] = jk;
                 }
               });
             }
           });
 
-          // Add default fallbacks for any keys not configured
+          // Fill default fallbacks for any keys not configured OR still empty ("") in global_configs
           Object.keys(DEFAULT_TAG_KEY_TO_API_JSON_KEY).forEach((tagKey) => {
-            if (tagToUrlMap[tagKey] === undefined) {
-              tagToUrlMap[tagKey] = defaultUrl;
-              tagToJsonKeyMap[tagKey] = DEFAULT_TAG_KEY_TO_API_JSON_KEY[tagKey];
+            if (!tagToUrlMap[tagKey] || !tagToJsonKeyMap[tagKey]) {
+              tagToUrlMap[tagKey] = tagToUrlMap[tagKey] || defaultUrl;
+              tagToJsonKeyMap[tagKey] = tagToJsonKeyMap[tagKey] || DEFAULT_TAG_KEY_TO_API_JSON_KEY[tagKey];
             }
           });
 
           cachedCoolingConfigs = { tagToUrlMap, tagToJsonKeyMap, ts: now };
         } catch (e) {
-          logger.warn("Failed to load custom API sources list from global_configs");
+          Object.keys(DEFAULT_TAG_KEY_TO_API_JSON_KEY).forEach((tagKey) => {
+            tagToUrlMap[tagKey] = defaultUrl;
+            tagToJsonKeyMap[tagKey] = DEFAULT_TAG_KEY_TO_API_JSON_KEY[tagKey];
+          });
+          logger.warn("Failed to load custom API sources list from global_configs; using defaults");
         }
       }
 
-      // Poll unique URLs
+      // Poll unique URLs (single-flight per 1s tick, zero overlap)
       const uniqueUrls = Array.from(
         new Set(
           Object.values(tagToUrlMap).filter(url => typeof url === "string" && url.trim().length > 0)
@@ -5325,10 +5552,10 @@ export const startCoolingTowerPolling = () => {
       const urlDataMap: Record<string, any> = {};
       await Promise.all(
         uniqueUrls.map(async (url) => {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 1500);
           try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 4000);
-            const req = buildWebdevRequest(url);
+            const req = buildWebdevRequest(url, { extraHeaders: { Accept: "application/json" } });
             const fetchRes = await fetch(req.url, {
               headers: req.headers,
               signal: controller.signal
@@ -5343,12 +5570,14 @@ export const startCoolingTowerPolling = () => {
               }
             }
           } catch (err) {
+            clearTimeout(timeoutId);
             logger.warn(`Scheduler failed to poll URL ${url}: ${err instanceof Error ? err.message : String(err)}`);
           }
         })
       );
 
-      const ts = new Date();
+      const ts = getSyncedNow();
+      const wallMs = Date.now();
       const io = getSocketServer();
 
       const getVal = (tagId: string): any => {
@@ -5358,13 +5587,27 @@ export const startCoolingTowerPolling = () => {
         if (!data) return undefined;
         
         const jsonKey = tagToJsonKeyMap[tagId];
-        if (!jsonKey) return undefined; // strict check: empty jsonKey means undefined value
+        if (!jsonKey) return undefined;
         
         let jk = jsonKey;
         if (jk === "Scaled_Temp_Tank_Cooling3_Supp") jk = "Scaled_Temp_Tank_Colling3_Supp";
         if (jk === "Scaled_Temp_Tank_Cooling3_Return") jk = "Scaled_Temp_Tank_Colling3_Return";
+        if (jk === "Status_Fan_C11" && data[jk] === undefined && data["Status_Fan_CT1"] !== undefined) {
+          jk = "Status_Fan_CT1";
+        }
         
         return data[jk];
+      };
+
+      const toFiniteNum = (v: any): number | null => {
+        if (v === undefined || v === null || v === "") return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      };
+
+      const getNumVal = (tagId: string, decimals = 3): number | null => {
+        const n = toFiniteNum(getVal(tagId));
+        return n !== null ? Number(n.toFixed(decimals)) : null;
       };
 
       const getStatusVal = (tagId: string): number | null => {
@@ -5373,11 +5616,48 @@ export const startCoolingTowerPolling = () => {
         return v ? 1 : 0;
       };
 
-      const retVal = getVal("cooling-water/return_temp");
-      const suppVal = getVal("cooling-water/supply_temp");
-      const deltaVal = (typeof retVal === "number" && typeof suppVal === "number")
+      const maxFinite = (vals: (number | null)[]): number | null => {
+        const valid = vals.filter((v): v is number => v !== null && Number.isFinite(v));
+        if (valid.length === 0) return null;
+        return Number(Math.max(...valid).toFixed(2));
+      };
+
+      const retVal = getNumVal("cooling-water/return_temp", 3);
+      const suppVal = getNumVal("cooling-water/supply_temp", 3);
+      const deltaVal = (retVal !== null && suppVal !== null)
         ? Number((retVal - suppVal).toFixed(2))
-        : undefined;
+        : null;
+
+      // Ambient sensor readings (7_Ambi_Temp0, 7_Ambi_Humy0, 7_Ambi_Iluminance0)
+      const ambientTempVal = getNumVal("cooling-water/ambient_temp", 2);
+      const ambientHumidityVal = getNumVal("cooling-water/ambient_humidity", 2);
+      const ambientIlluminanceVal = getNumVal("cooling-water/ambient_illuminance", 1);
+
+      // CT-3 Motor (MTR-3 / P11) 3-axis vibration & bearing temperature
+      const p11XSpeed = getNumVal("cooling-water/p11_vib_x_speed", 2);
+      const p11YSpeed = getNumVal("cooling-water/p11_vib_y_speed", 2);
+      const p11ZSpeed = getNumVal("cooling-water/p11_vib_z_speed", 2);
+      const p11PeakSpeed = maxFinite([p11XSpeed, p11YSpeed, p11ZSpeed]);
+      const p11XAccel = getNumVal("cooling-water/p11_vib_x_accel", 2);
+      const p11YAccel = getNumVal("cooling-water/p11_vib_y_accel", 2);
+      const p11ZAccel = getNumVal("cooling-water/p11_vib_z_accel", 2);
+      const p11XDisp = getNumVal("cooling-water/p11_vib_x_disp", 2);
+      const p11YDisp = getNumVal("cooling-water/p11_vib_y_disp", 2);
+      const p11ZDisp = getNumVal("cooling-water/p11_vib_z_disp", 2);
+      const p11Temp = getNumVal("cooling-water/p11_temp", 2);
+
+      // ST-3 Motor (MTR-7 / P3) 3-axis vibration & bearing temperature
+      const p3XSpeed = getNumVal("cooling-water/p3_vib_x_speed", 2);
+      const p3YSpeed = getNumVal("cooling-water/p3_vib_y_speed", 2);
+      const p3ZSpeed = getNumVal("cooling-water/p3_vib_z_speed", 2);
+      const p3PeakSpeed = maxFinite([p3XSpeed, p3YSpeed, p3ZSpeed]);
+      const p3XAccel = getNumVal("cooling-water/p3_vib_x_accel", 2);
+      const p3YAccel = getNumVal("cooling-water/p3_vib_y_accel", 2);
+      const p3ZAccel = getNumVal("cooling-water/p3_vib_z_accel", 2);
+      const p3XDisp = getNumVal("cooling-water/p3_vib_x_disp", 2);
+      const p3YDisp = getNumVal("cooling-water/p3_vib_y_disp", 2);
+      const p3ZDisp = getNumVal("cooling-water/p3_vib_z_disp", 2);
+      const p3Temp = getNumVal("cooling-water/p3_temp", 2);
 
       // Map API fields to telemetry tag points
       const pointsMapping = [
@@ -5401,8 +5681,8 @@ export const startCoolingTowerPolling = () => {
         { tagId: "cooling-water/eq_press_st03", value: getVal("cooling-water/eq_press_st03") ?? null, unit: "bar" },
         { tagId: "cooling-water/eq_status_washing", value: getStatusVal("cooling-water/eq_status_washing"), unit: "status" },
         { tagId: "cooling-water/eq_press_washing", value: getVal("cooling-water/eq_press_washing") ?? null, unit: "bar" },
-        { tagId: "cooling-water/supply_temp", value: suppVal ?? null, unit: "C" },
-        { tagId: "cooling-water/return_temp", value: retVal ?? null, unit: "C" },
+        { tagId: "cooling-water/supply_temp", value: suppVal, unit: "C" },
+        { tagId: "cooling-water/return_temp", value: retVal, unit: "C" },
         { tagId: "cooling-water/st3_return_temp", value: getVal("cooling-water/st3_return_temp") ?? null, unit: "C" },
         { tagId: "cooling-water/eq_temp_du03", value: getVal("cooling-water/eq_temp_du03") ?? null, unit: "C" },
         { tagId: "cooling-water/eq_temp_prep03", value: getVal("cooling-water/eq_temp_prep03") ?? null, unit: "C" },
@@ -5412,17 +5692,48 @@ export const startCoolingTowerPolling = () => {
         { tagId: "cooling-water/st3_cooling", value: getStatusVal("cooling-water/st3_cooling"), unit: "status" },
         { tagId: "cooling-water/st3_steril", value: getStatusVal("cooling-water/st3_steril"), unit: "status" },
         { tagId: "cooling-water/jumo_pieces", value: getVal("cooling-water/jumo_pieces") || "", unit: "" },
-        { tagId: "cooling-water/delta_temp", value: deltaVal ?? null, unit: "C" },
-        
-        // Makeup, Ambient & Chemical
+        { tagId: "cooling-water/delta_temp", value: deltaVal, unit: "C" },
+
+        // Ambient Sensors (7_Ambi_*)
+        { tagId: "cooling-water/ambient_temp", value: ambientTempVal, unit: "C" },
+        { tagId: "cooling-water/ambient_humidity", value: ambientHumidityVal, unit: "%" },
+        { tagId: "cooling-water/ambient_illuminance", value: ambientIlluminanceVal, unit: "lux" },
+
+        // Vibration & Motor Temp Sensors — CT-3 Motor (MTR-3 / P11)
+        { tagId: "cooling-water/ct3_vibra_motor", value: p11PeakSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p11_vib_peak_speed", value: p11PeakSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p11_vib_x_speed", value: p11XSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p11_vib_y_speed", value: p11YSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p11_vib_z_speed", value: p11ZSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p11_vib_x_accel", value: p11XAccel, unit: "m/s2" },
+        { tagId: "cooling-water/p11_vib_y_accel", value: p11YAccel, unit: "m/s2" },
+        { tagId: "cooling-water/p11_vib_z_accel", value: p11ZAccel, unit: "m/s2" },
+        { tagId: "cooling-water/p11_vib_x_disp", value: p11XDisp, unit: "um" },
+        { tagId: "cooling-water/p11_vib_y_disp", value: p11YDisp, unit: "um" },
+        { tagId: "cooling-water/p11_vib_z_disp", value: p11ZDisp, unit: "um" },
+        { tagId: "cooling-water/p11_temp", value: p11Temp, unit: "C" },
+
+        // Vibration & Motor Temp Sensors — ST-3 Motor (MTR-7 / P3)
+        { tagId: "cooling-water/eq_vib_st03", value: p3PeakSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p3_vib_peak_speed", value: p3PeakSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p3_vib_x_speed", value: p3XSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p3_vib_y_speed", value: p3YSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p3_vib_z_speed", value: p3ZSpeed, unit: "mm/s" },
+        { tagId: "cooling-water/p3_vib_x_accel", value: p3XAccel, unit: "m/s2" },
+        { tagId: "cooling-water/p3_vib_y_accel", value: p3YAccel, unit: "m/s2" },
+        { tagId: "cooling-water/p3_vib_z_accel", value: p3ZAccel, unit: "m/s2" },
+        { tagId: "cooling-water/p3_vib_x_disp", value: p3XDisp, unit: "um" },
+        { tagId: "cooling-water/p3_vib_y_disp", value: p3YDisp, unit: "um" },
+        { tagId: "cooling-water/p3_vib_z_disp", value: p3ZDisp, unit: "um" },
+        { tagId: "cooling-water/p3_temp", value: p3Temp, unit: "C" },
+
+        // Makeup & Chemical
         { tagId: "cooling-water/makeup_wtr_tds", value: getVal("cooling-water/makeup_wtr_tds") ?? null, unit: "uS/cm" },
         { tagId: "cooling-water/makeup_wtr_ph", value: getVal("cooling-water/makeup_wtr_ph") ?? null, unit: "pH" },
         { tagId: "cooling-water/makeup_wtr_flow", value: getVal("cooling-water/makeup_wtr_flow") ?? null, unit: "m3/h" },
         { tagId: "cooling-water/makeup_wtr_vol", value: getVal("cooling-water/makeup_wtr_vol") ?? null, unit: "L" },
         { tagId: "cooling-water/cooling_tank_tds", value: getVal("cooling-water/cooling_tank_tds") ?? null, unit: "uS/cm" },
         { tagId: "cooling-water/cooling_tank_ph", value: getVal("cooling-water/cooling_tank_ph") ?? null, unit: "pH" },
-        { tagId: "cooling-water/ambient_temp", value: getVal("cooling-water/ambient_temp") ?? null, unit: "C" },
-        { tagId: "cooling-water/ambient_humidity", value: getVal("cooling-water/ambient_humidity") ?? null, unit: "%" },
         { tagId: "cooling-water/ct_efficiency", value: getVal("cooling-water/ct_efficiency") ?? null, unit: "%" },
         { tagId: "cooling-water/total_energy", value: getVal("cooling-water/total_energy") ?? null, unit: "kWh" },
         { tagId: "cooling-water/chemical_357_pump", value: getStatusVal("cooling-water/chemical_357_pump"), unit: "status" },
@@ -5449,64 +5760,80 @@ export const startCoolingTowerPolling = () => {
         }
       }));
 
-      // On the minute mark, record 1 snapshot into cooling_tower_telemetry_minute
+      // Accumulate 1-second valid samples per minute and persist exact minute averages into cooling_tower_telemetry_minute
       const currentMinuteStr = formatMinuteString(ts);
-      const isNewMinute = currentMinuteStr !== lastCoolingMinuteStr;
-      if (isNewMinute) {
-        lastCoolingMinuteStr = currentMinuteStr;
-        const minuteTs = new Date(currentMinuteStr);
-        await pool.query(`
-          INSERT INTO cooling_tower_telemetry_minute (
-            t_stamp, id_device, return_temp, supply_temp, st3_return_temp,
-            flow, tds, ph, humidity, ambient_temp, makeup_vol, makeup_tds, blowdown_vol,
-            press_ct_p1, press_ct_p2, press_ct3_p11, scaled_level_tank_cooling3
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-          ON CONFLICT (t_stamp, id_device) DO UPDATE SET
-            return_temp = EXCLUDED.return_temp,
-            supply_temp = EXCLUDED.supply_temp,
-            st3_return_temp = EXCLUDED.st3_return_temp,
-            flow = EXCLUDED.flow,
-            tds = EXCLUDED.tds,
-            ph = EXCLUDED.ph,
-            humidity = EXCLUDED.humidity,
-            ambient_temp = EXCLUDED.ambient_temp,
-            makeup_vol = EXCLUDED.makeup_vol,
-            makeup_tds = EXCLUDED.makeup_tds,
-            blowdown_vol = EXCLUDED.blowdown_vol,
-            press_ct_p1 = EXCLUDED.press_ct_p1,
-            press_ct_p2 = EXCLUDED.press_ct_p2,
-            press_ct3_p11 = EXCLUDED.press_ct3_p11,
-            scaled_level_tank_cooling3 = EXCLUDED.scaled_level_tank_cooling3
-        `, [
-          minuteTs,
-          "cooling-water-1",
-          retVal ?? null,
-          suppVal ?? null,
-          getVal("cooling-water/st3_return_temp") ?? null,
-          getVal("cooling-water/makeup_wtr_flow") ?? null,
-          getVal("cooling-water/cooling_tank_tds") ?? null,
-          getVal("cooling-water/cooling_tank_ph") ?? null,
-          getVal("cooling-water/ambient_humidity") ?? null,
-          getVal("cooling-water/ambient_temp") ?? null,
-          getVal("cooling-water/makeup_wtr_vol") ?? null,
-          getVal("cooling-water/makeup_wtr_tds") ?? null,
-          getVal("cooling-water/blowdown_vol") ?? null,
-          getVal("cooling-water/pressure_1") ?? null,
-          getVal("cooling-water/pressure_2") ?? null,
-          getVal("cooling-water/pressure_3") ?? null,
-          getVal("cooling-water/basin_lvl") ?? null
-        ]).catch((err) => {
-          logger.warn({ err: err.message }, "Failed to insert minute cooling tower telemetry to postgres");
-        });
+      const sampleRow: Record<string, number | null> = {
+        return_temp: retVal,
+        supply_temp: suppVal,
+        st3_return_temp: getNumVal("cooling-water/st3_return_temp", 3),
+        flow: getNumVal("cooling-water/makeup_wtr_flow", 3),
+        tds: getNumVal("cooling-water/cooling_tank_tds", 3),
+        ph: getNumVal("cooling-water/cooling_tank_ph", 3),
+        humidity: ambientHumidityVal,
+        ambient_temp: ambientTempVal,
+        ambient_illuminance: ambientIlluminanceVal,
+        p11_vib_x_speed: p11XSpeed,
+        p11_vib_y_speed: p11YSpeed,
+        p11_vib_z_speed: p11ZSpeed,
+        p11_vib_peak_speed: p11PeakSpeed,
+        p11_vib_x_accel: p11XAccel,
+        p11_vib_y_accel: p11YAccel,
+        p11_vib_z_accel: p11ZAccel,
+        p11_vib_x_disp: p11XDisp,
+        p11_vib_y_disp: p11YDisp,
+        p11_vib_z_disp: p11ZDisp,
+        p11_temp: p11Temp,
+        p3_vib_x_speed: p3XSpeed,
+        p3_vib_y_speed: p3YSpeed,
+        p3_vib_z_speed: p3ZSpeed,
+        p3_vib_peak_speed: p3PeakSpeed,
+        p3_vib_x_accel: p3XAccel,
+        p3_vib_y_accel: p3YAccel,
+        p3_vib_z_accel: p3ZAccel,
+        p3_vib_x_disp: p3XDisp,
+        p3_vib_y_disp: p3YDisp,
+        p3_vib_z_disp: p3ZDisp,
+        p3_temp: p3Temp,
+        makeup_vol: getNumVal("cooling-water/makeup_wtr_vol", 3),
+        makeup_tds: getNumVal("cooling-water/makeup_wtr_tds", 3),
+        blowdown_vol: getNumVal("cooling-water/blowdown_vol", 3),
+        press_ct_p1: getNumVal("cooling-water/pressure_1", 3),
+        press_ct_p2: getNumVal("cooling-water/pressure_2", 3),
+        press_ct3_p11: getNumVal("cooling-water/pressure_3", 3),
+        scaled_level_tank_cooling3: getNumVal("cooling-water/basin_lvl", 2)
+      };
 
-        // Broadcast to WebSocket clients immediately when new minute data is recorded in DB
-        if (io) {
-          io.emit("historian:minute_update", {
-            unitId: "cooling-water-1",
-            t_stamp: currentMinuteStr,
-            deviceId: "cooling-water-1"
-          });
+      let finishedCoolingMinute: CoolingMinuteAccumulator | null = null;
+      if (!coolingMinuteAcc) {
+        coolingMinuteAcc = { minuteStr: currentMinuteStr, sums: {}, counts: {}, lastFlushedMs: 0 };
+      } else if (coolingMinuteAcc.minuteStr !== currentMinuteStr) {
+        finishedCoolingMinute = coolingMinuteAcc;
+        coolingMinuteAcc = { minuteStr: currentMinuteStr, sums: {}, counts: {}, lastFlushedMs: 0 };
+      }
+
+      for (const field of COOLING_MINUTE_FIELDS) {
+        const val = sampleRow[field];
+        if (val !== null && Number.isFinite(val)) {
+          coolingMinuteAcc.sums[field] = (coolingMinuteAcc.sums[field] || 0) + val;
+          coolingMinuteAcc.counts[field] = (coolingMinuteAcc.counts[field] || 0) + 1;
         }
+      }
+
+      if (finishedCoolingMinute) {
+        void persistCoolingMinuteAcc(finishedCoolingMinute, true);
+      }
+      if (
+        coolingMinuteAcc.lastFlushedMs === 0 ||
+        wallMs - coolingMinuteAcc.lastFlushedMs >= COOLING_MINUTE_CHECKPOINT_MS
+      ) {
+        coolingMinuteAcc.lastFlushedMs = wallMs;
+        const snapshot: CoolingMinuteAccumulator = {
+          minuteStr: coolingMinuteAcc.minuteStr,
+          sums: { ...coolingMinuteAcc.sums },
+          counts: { ...coolingMinuteAcc.counts },
+          lastFlushedMs: wallMs
+        };
+        void persistCoolingMinuteAcc(snapshot, false);
       }
 
       // Update in-memory cache
@@ -5545,12 +5872,45 @@ export const startCoolingTowerPolling = () => {
             io.to(telemetryTagRoom(point.meta.tagId)).emit("telemetry:update", { points: [point] });
           });
 
-          // Also emit raw API data for defaultUrl to keep backward compatibility
+          // Emit raw + structured ambient & 3-axis vibration data for Cooling WF1-U3 clients
           io.emit("cooling_tower:update", {
             deviceId: "cooling-water-1",
             ts: ts.toISOString(),
             status: "connected",
-            raw: urlDataMap[defaultUrl] || null
+            raw: urlDataMap[defaultUrl] || null,
+            ambient: {
+              temp: ambientTempVal,
+              humidity: ambientHumidityVal,
+              illuminance: ambientIlluminanceVal
+            },
+            vibration: {
+              p11: {
+                xSpeed: p11XSpeed,
+                ySpeed: p11YSpeed,
+                zSpeed: p11ZSpeed,
+                peakSpeed: p11PeakSpeed,
+                xAccel: p11XAccel,
+                yAccel: p11YAccel,
+                zAccel: p11ZAccel,
+                xDisp: p11XDisp,
+                yDisp: p11YDisp,
+                zDisp: p11ZDisp,
+                temp: p11Temp
+              },
+              p3: {
+                xSpeed: p3XSpeed,
+                ySpeed: p3YSpeed,
+                zSpeed: p3ZSpeed,
+                peakSpeed: p3PeakSpeed,
+                xAccel: p3XAccel,
+                yAccel: p3YAccel,
+                zAccel: p3ZAccel,
+                xDisp: p3XDisp,
+                yDisp: p3YDisp,
+                zDisp: p3ZDisp,
+                temp: p3Temp
+              }
+            }
           });
         }
       } else {
@@ -5580,10 +5940,21 @@ export const startCoolingTowerPolling = () => {
     }
   };
 
-  // Initial poll
-  poll();
-  // Poll every 2 seconds for real-time SCADA updates without overwhelming CPU
-  coolingPollingInterval = setInterval(poll, 2000);
+  // Drift-compensated single-flight 1-second recursive loop (zero overlap, consistent cadence)
+  const runTick = async () => {
+    const tickStart = Date.now();
+    try {
+      await poll();
+    } finally {
+      if (coolingPollingStarted) {
+        const elapsed = Date.now() - tickStart;
+        const nextDelay = Math.max(100, COOLING_POLL_INTERVAL_MS - elapsed);
+        coolingPollingTimer = setTimeout(runTick, nextDelay);
+      }
+    }
+  };
+
+  coolingPollingTimer = setTimeout(runTick, 150);
 };
 
 let waterPollingInterval: NodeJS.Timeout | null = null;

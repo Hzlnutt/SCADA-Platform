@@ -13,123 +13,208 @@ import { getJson } from "../../services/api.client";
 import { getSocket } from "../../services/socket.service";
 import Warehouse7TrendAnalysis from "./Warehouse7TrendAnalysis";
 
-// Dedicated Vibration Telemetry Waveform component using Canvas
-function VibrationOscilloscope({ equipmentName }: { equipmentName: string }) {
+type MotorVibrationMetrics = {
+  xSpeed: number | null;
+  ySpeed: number | null;
+  zSpeed: number | null;
+  peakSpeed: number | null;
+  xAccel: number | null;
+  yAccel: number | null;
+  zAccel: number | null;
+  xDisp: number | null;
+  yDisp: number | null;
+  zDisp: number | null;
+  temp: number | null;
+};
+
+type VibrationSamplePoint = {
+  ts: number;
+  x: number | null;
+  y: number | null;
+  z: number | null;
+};
+
+// Dedicated Live 3-Axis Vibration Telemetry Waveform component using Canvas (real Ignition API data, zero dummy waves)
+function VibrationOscilloscope({
+  equipmentName,
+  metrics,
+  history
+}: {
+  equipmentName: string;
+  metrics: MotorVibrationMetrics | null;
+  history: VibrationSamplePoint[];
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
 
+  const hasSensor =
+    metrics !== null &&
+    (metrics.xSpeed !== null || metrics.ySpeed !== null || metrics.zSpeed !== null);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let animationId: number;
-    let offset = 0;
-
-    const resizeCanvas = () => {
+    const render = () => {
       const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * window.devicePixelRatio;
-      canvas.height = rect.height * window.devicePixelRatio;
-      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-    };
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    resizeCanvas();
-    window.addEventListener("resize", resizeCanvas);
-
-    const draw = () => {
-      const w = canvas.width / window.devicePixelRatio;
-      const h = canvas.height / window.devicePixelRatio;
+      const w = rect.width;
+      const h = rect.height;
+      const padLeft = 42;
+      const padRight = 14;
+      const padTop = 24;
+      const padBottom = 22;
+      const plotW = Math.max(10, w - padLeft - padRight);
+      const plotH = Math.max(10, h - padTop - padBottom);
 
       ctx.clearRect(0, 0, w, h);
 
-      // Draw background grid lines (dark/light adapted)
-      ctx.strokeStyle = isDark ? "rgba(30, 41, 59, 0.5)" : "rgba(203, 213, 225, 0.4)";
-      ctx.lineWidth = 1;
-      
-      const gridSize = 30;
-      for (let x = 0; x < w; x += gridSize) {
+      // Compute clean dynamic Y scale (ISO 10816-3 velocity mm/s: min ceiling 12 mm/s)
+      let maxVal = 12;
+      for (const pt of history) {
+        if (pt.x !== null && pt.x > maxVal) maxVal = pt.x;
+        if (pt.y !== null && pt.y > maxVal) maxVal = pt.y;
+        if (pt.z !== null && pt.z > maxVal) maxVal = pt.z;
+      }
+      const yMax = Math.ceil((maxVal * 1.15) / 2) * 2;
+      const valToY = (v: number) => padTop + plotH - (Math.max(0, v) / yMax) * plotH;
+
+      // Grid lines & Y-axis labels
+      ctx.font = "600 9.5px 'IBM Plex Mono', monospace";
+      const ySteps = 4;
+      for (let i = 0; i <= ySteps; i++) {
+        const v = (yMax / ySteps) * i;
+        const y = valToY(v);
+        ctx.strokeStyle = isDark ? "rgba(51, 65, 85, 0.45)" : "rgba(148, 163, 184, 0.25)";
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, h);
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(w - padRight, y);
+        ctx.stroke();
+
+        ctx.fillStyle = isDark ? "#94a3b8" : "#64748b";
+        ctx.textAlign = "right";
+        ctx.fillText(`${v.toFixed(0)}`, padLeft - 6, y + 3);
+      }
+
+      // Vertical time grid lines
+      for (let i = 0; i <= 6; i++) {
+        const x = padLeft + (plotW / 6) * i;
+        ctx.strokeStyle = isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(148, 163, 184, 0.18)";
+        ctx.beginPath();
+        ctx.moveTo(x, padTop);
+        ctx.lineTo(x, padTop + plotH);
         ctx.stroke();
       }
-      for (let y = 0; y < h; y += gridSize) {
+
+      // ISO 10816-3 threshold lines: Warning (4.5 mm/s), Danger (7.1 mm/s), Critical (11.2 mm/s)
+      const drawLimit = (val: number, color: string, label: string) => {
+        if (val > yMax) return;
+        const y = valToY(val);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([5, 4]);
         ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(w, y);
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(w - padRight, y);
         ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.textAlign = "left";
+        ctx.font = "700 9px 'IBM Plex Mono', monospace";
+        ctx.fillText(label, padLeft + 6, y - 4);
+        ctx.restore();
+      };
+
+      drawLimit(4.5, "rgba(245, 158, 11, 0.85)", "ISO WARN 4.5 mm/s");
+      drawLimit(7.1, "rgba(249, 115, 22, 0.85)", "ISO HIGH 7.1 mm/s");
+      drawLimit(11.2, "rgba(239, 68, 68, 0.9)", "ISO CRIT 11.2 mm/s");
+
+      // Plot real 3-axis live traces (X=Sky, Y=Amber, Z=Emerald)
+      const maxPoints = 60;
+      const drawTrace = (accessor: (p: VibrationSamplePoint) => number | null, color: string) => {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        let started = false;
+        const startSlot = Math.max(0, maxPoints - history.length);
+        history.forEach((pt, idx) => {
+          const val = accessor(pt);
+          if (val === null) {
+            started = false;
+            return;
+          }
+          const x = padLeft + ((startSlot + idx) / Math.max(1, maxPoints - 1)) * plotW;
+          const y = valToY(val);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        });
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      if (hasSensor && history.length > 0) {
+        drawTrace((p) => p.x, "#38bdf8");
+        drawTrace((p) => p.y, "#f59e0b");
+        drawTrace((p) => p.z, "#10b981");
       }
 
-      // Draw baseline center line
-      const centerY = h / 2;
-      ctx.strokeStyle = isDark ? "rgba(71, 85, 105, 0.8)" : "rgba(148, 163, 184, 0.8)";
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath();
-      ctx.moveTo(0, centerY);
-      ctx.lineTo(w, centerY);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      // Top-right legend
+      ctx.textAlign = "left";
+      ctx.font = "700 10px 'IBM Plex Mono', monospace";
+      const legendItems = [
+        { label: `X: ${metrics?.xSpeed !== null && metrics?.xSpeed !== undefined ? metrics.xSpeed.toFixed(1) : "—"} mm/s`, color: "#38bdf8" },
+        { label: `Y: ${metrics?.ySpeed !== null && metrics?.ySpeed !== undefined ? metrics.ySpeed.toFixed(1) : "—"} mm/s`, color: "#f59e0b" },
+        { label: `Z: ${metrics?.zSpeed !== null && metrics?.zSpeed !== undefined ? metrics.zSpeed.toFixed(1) : "—"} mm/s`, color: "#10b981" }
+      ];
+      let lx = Math.max(padLeft, w - 310);
+      legendItems.forEach((item) => {
+        ctx.fillStyle = item.color;
+        ctx.fillRect(lx, 7, 10, 8);
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(item.label, lx + 14, 15);
+        lx += 100;
+      });
 
-      // Draw Critical Threshold Line (> 25.0 mm/s) - top
-      const criticalY = centerY - 60;
-      ctx.strokeStyle = "rgba(239, 68, 68, 0.7)"; // Red
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(0, criticalY);
-      ctx.lineTo(w, criticalY);
-      ctx.stroke();
-
-      // Critical Label
-      ctx.font = "bold 9px 'IBM Plex Mono', monospace";
-      ctx.fillStyle = "rgba(239, 68, 68, 0.9)";
-      ctx.fillText("VELOCITY: >25.0 mm/s [CRITICAL]", 10, criticalY - 6);
-
-      // Draw Danger Threshold Line (> 10.0 G) - bottom or middle-top
-      const dangerY = centerY + 50;
-      ctx.strokeStyle = "rgba(249, 115, 22, 0.7)"; // Orange
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(0, dangerY);
-      ctx.lineTo(w, dangerY);
-      ctx.stroke();
-
-      // Danger Label
-      ctx.fillStyle = "rgba(249, 115, 22, 0.9)";
-      ctx.fillText("ACCEL: >10.0 G [DANGER]", 10, dangerY - 6);
-
-      // Draw Waveform Signal (Oscilloscope flat baseline - dummy cleared)
-      ctx.strokeStyle = isDark ? "#38bdf8" : "#1f6fb5"; // Sky blue in dark mode, normal blue in light
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-
-      for (let x = 0; x < w; x++) {
-        const y = centerY;
-
-        if (x === 0) {
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, y);
-        }
-      }
-      ctx.stroke();
-
-      animationId = requestAnimationFrame(draw);
+      // Bottom axis caption
+      ctx.fillStyle = "#64748b";
+      ctx.font = "600 9px 'IBM Plex Mono', monospace";
+      ctx.textAlign = "left";
+      ctx.fillText("mm/s (60s live rolling window • 1s poll)", padLeft, h - 6);
     };
 
-    draw();
-
-    return () => {
-      window.removeEventListener("resize", resizeCanvas);
-      cancelAnimationFrame(animationId);
-    };
-  }, [equipmentName, isDark]);
+    render();
+    window.addEventListener("resize", render);
+    return () => window.removeEventListener("resize", render);
+  }, [equipmentName, isDark, history, metrics, hasSensor]);
 
   return (
     <div className="relative w-full h-full">
       <canvas ref={canvasRef} className="w-full h-full block rounded-lg bg-slate-950 dark:bg-[#060a13]" />
+      {!hasSensor && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 text-center px-4">
+          <span className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+            Sensor Vibrasi Belum Tersambung — {equipmentName}
+          </span>
+          <span className="mt-1 text-[11px] text-slate-400">
+            Sensor vibrasi live 3-sumbu (X/Y/Z) saat ini aktif pada <strong className="text-sky-400">CT-3 Motor (P11)</strong> dan <strong className="text-emerald-400">ST-03 Motor (P3)</strong>.
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -336,8 +421,14 @@ function StandardMachineStatistics() {
   const isDark = theme === "dark";
   const latest = useTelemetryStore((state) => state.latest);
 
-  // Vibration selector state
-  const [selectedEq, setSelectedEq] = useState("CT-1 Fan");
+  // Vibration selector state (default to CT-3 Motor which has live P11 3-axis vibration sensor)
+  const [selectedEq, setSelectedEq] = useState("CT-3 Motor");
+  const [liveVibData, setLiveVibData] = useState<{
+    p11: MotorVibrationMetrics | null;
+    p3: MotorVibrationMetrics | null;
+  }>({ p11: null, p3: null });
+  const [vibHistoryP11, setVibHistoryP11] = useState<VibrationSamplePoint[]>([]);
+  const [vibHistoryP3, setVibHistoryP3] = useState<VibrationSamplePoint[]>([]);
 
   // Parameter Trend Selector state
   const [activeParam, setActiveParam] = useState(() =>
@@ -358,6 +449,93 @@ function StandardMachineStatistics() {
       setActiveParam("Supply Water Temp");
     }
   }, [unitId, isCoolingTower, isHvacRetain, isHvac]);
+
+  // Listen to live 1-second Cooling WF1-U3 3-axis vibration stream via Socket.IO
+  useEffect(() => {
+    if (!isCoolingTower) return;
+    const socket = getSocket();
+    const parseNum = (v: any): number | null => {
+      if (v === null || v === undefined || v === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
+    };
+    const buildFromRaw = (raw: any, prefix: "1_P11" | "1_P3"): MotorVibrationMetrics | null => {
+      if (!raw || typeof raw !== "object") return null;
+      const xSpeed = parseNum(raw[`${prefix}_X_Speed0_Scale`]);
+      const ySpeed = parseNum(raw[`${prefix}_Y_Speed0_Scale`]);
+      const zSpeed = parseNum(raw[`${prefix}_Z_Speed0_Scale`]);
+      const speeds = [xSpeed, ySpeed, zSpeed].filter((n): n is number => n !== null);
+      const peakSpeed = speeds.length > 0 ? Number(Math.max(...speeds).toFixed(2)) : null;
+      return {
+        xSpeed,
+        ySpeed,
+        zSpeed,
+        peakSpeed,
+        xAccel: parseNum(raw[`${prefix}_X_Acceleration0_Scale`]),
+        yAccel: parseNum(raw[`${prefix}_Y_Acceleration0_Scale`]),
+        zAccel: parseNum(raw[`${prefix}_Z_Acceleration0_Scale`]),
+        xDisp: parseNum(raw[`${prefix}_X_Displacement0_Scale`]),
+        yDisp: parseNum(raw[`${prefix}_Y_Displacement0_Scale`]),
+        zDisp: parseNum(raw[`${prefix}_Z_Displacement0_Scale`]),
+        temp: parseNum(raw[`${prefix}_Temperature0_Scale`])
+      };
+    };
+
+    const handleCoolingUpdate = (payload: any) => {
+      if (!payload || payload.deviceId !== "cooling-water-1") return;
+      const p11: MotorVibrationMetrics | null = payload.vibration?.p11 ?? buildFromRaw(payload.raw, "1_P11");
+      const p3: MotorVibrationMetrics | null = payload.vibration?.p3 ?? buildFromRaw(payload.raw, "1_P3");
+      const ts = Date.now();
+      setLiveVibData({ p11, p3 });
+      if (p11 && (p11.xSpeed !== null || p11.ySpeed !== null || p11.zSpeed !== null)) {
+        setVibHistoryP11((prev) => [...prev.slice(-59), { ts, x: p11.xSpeed, y: p11.ySpeed, z: p11.zSpeed }]);
+      }
+      if (p3 && (p3.xSpeed !== null || p3.ySpeed !== null || p3.zSpeed !== null)) {
+        setVibHistoryP3((prev) => [...prev.slice(-59), { ts, x: p3.xSpeed, y: p3.ySpeed, z: p3.zSpeed }]);
+      }
+    };
+
+    socket.on("cooling_tower:update", handleCoolingUpdate);
+    return () => {
+      socket.off("cooling_tower:update", handleCoolingUpdate);
+    };
+  }, [isCoolingTower]);
+
+  const activeVibMetrics: MotorVibrationMetrics | null = useMemo(() => {
+    const num = (k: string): number | null => {
+      const v = latest[k]?.value;
+      return typeof v === "number" && Number.isFinite(v) ? Number(v.toFixed(2)) : null;
+    };
+    const fromStore = (prefix: "p11" | "p3"): MotorVibrationMetrics | null => {
+      const xSpeed = num(`cooling-water/${prefix}_vib_x_speed`);
+      const ySpeed = num(`cooling-water/${prefix}_vib_y_speed`);
+      const zSpeed = num(`cooling-water/${prefix}_vib_z_speed`);
+      const peakSpeed = num(`cooling-water/${prefix}_vib_peak_speed`);
+      if (xSpeed === null && ySpeed === null && zSpeed === null && peakSpeed === null) return null;
+      return {
+        xSpeed,
+        ySpeed,
+        zSpeed,
+        peakSpeed,
+        xAccel: num(`cooling-water/${prefix}_vib_x_accel`),
+        yAccel: num(`cooling-water/${prefix}_vib_y_accel`),
+        zAccel: num(`cooling-water/${prefix}_vib_z_accel`),
+        xDisp: num(`cooling-water/${prefix}_vib_x_disp`),
+        yDisp: num(`cooling-water/${prefix}_vib_y_disp`),
+        zDisp: num(`cooling-water/${prefix}_vib_z_disp`),
+        temp: num(`cooling-water/${prefix}_temp`)
+      };
+    };
+    if (selectedEq === "CT-3 Motor") return liveVibData.p11 ?? fromStore("p11");
+    if (selectedEq === "ST-03 Motor") return liveVibData.p3 ?? fromStore("p3");
+    return null;
+  }, [selectedEq, liveVibData, latest]);
+
+  const activeVibHistory: VibrationSamplePoint[] = useMemo(() => {
+    if (selectedEq === "CT-3 Motor") return vibHistoryP11;
+    if (selectedEq === "ST-03 Motor") return vibHistoryP3;
+    return [];
+  }, [selectedEq, vibHistoryP11, vibHistoryP3]);
 
   const getLocalTodayStr = () => {
     const d = new Date();
@@ -402,6 +580,17 @@ function StandardMachineStatistics() {
     "Supply Water Flow": "cooling-water/flow",
     "Ambient Temp": "cooling-water/ambient_temp",
     "Ambient Humidity": "cooling-water/humidity",
+    "Ambient Illuminance": "cooling-water/ambient_illuminance",
+    "CT-3 Motor (P11) Vib Peak": "cooling-water/p11_vib_peak_speed",
+    "CT-3 Motor (P11) Vib X": "cooling-water/p11_vib_x_speed",
+    "CT-3 Motor (P11) Vib Y": "cooling-water/p11_vib_y_speed",
+    "CT-3 Motor (P11) Vib Z": "cooling-water/p11_vib_z_speed",
+    "CT-3 Motor (P11) Temp": "cooling-water/p11_temp",
+    "ST-3 Motor (P3) Vib Peak": "cooling-water/p3_vib_peak_speed",
+    "ST-3 Motor (P3) Vib X": "cooling-water/p3_vib_x_speed",
+    "ST-3 Motor (P3) Vib Y": "cooling-water/p3_vib_y_speed",
+    "ST-3 Motor (P3) Vib Z": "cooling-water/p3_vib_z_speed",
+    "ST-3 Motor (P3) Temp": "cooling-water/p3_temp",
     "Makeup Water Vol": "cooling-water/makeup_vol",
     "Makeup Water TDS": "cooling-water/makeup_tds",
     "Blowdown Vol": "cooling-water/blowdown_vol",
@@ -696,6 +885,17 @@ function StandardMachineStatistics() {
       "Makeup Water TDS",
       "Ambient Temp",
       "Ambient Humidity",
+      "Ambient Illuminance",
+      "CT-3 Motor (P11) Vib Peak",
+      "CT-3 Motor (P11) Vib X",
+      "CT-3 Motor (P11) Vib Y",
+      "CT-3 Motor (P11) Vib Z",
+      "CT-3 Motor (P11) Temp",
+      "ST-3 Motor (P3) Vib Peak",
+      "ST-3 Motor (P3) Vib X",
+      "ST-3 Motor (P3) Vib Y",
+      "ST-3 Motor (P3) Vib Z",
+      "ST-3 Motor (P3) Temp",
       "Blowdown Vol",
       "Makeup Water pH"
     ];
@@ -718,6 +918,17 @@ function StandardMachineStatistics() {
     "Makeup Water TDS": "µS/cm",
     "Ambient Temp": "°C",
     "Ambient Humidity": "%",
+    "Ambient Illuminance": "lux",
+    "CT-3 Motor (P11) Vib Peak": "mm/s",
+    "CT-3 Motor (P11) Vib X": "mm/s",
+    "CT-3 Motor (P11) Vib Y": "mm/s",
+    "CT-3 Motor (P11) Vib Z": "mm/s",
+    "CT-3 Motor (P11) Temp": "°C",
+    "ST-3 Motor (P3) Vib Peak": "mm/s",
+    "ST-3 Motor (P3) Vib X": "mm/s",
+    "ST-3 Motor (P3) Vib Y": "mm/s",
+    "ST-3 Motor (P3) Vib Z": "mm/s",
+    "ST-3 Motor (P3) Temp": "°C",
     "Blowdown Vol": "m³",
     "Makeup Water pH": "pH",
 
@@ -1259,37 +1470,81 @@ function StandardMachineStatistics() {
       }
     } else {
       setExportLoading(true);
-      const startD = new Date(exportStart);
-      const endD = new Date(exportEnd);
-      const rows = [];
-      
-      let currentD = new Date(startD);
-      let limitDays = 0;
-      while (currentD <= endD && limitDays < 31) {
-        const dateStr = `${currentD.getFullYear()}-${String(currentD.getMonth() + 1).padStart(2, "0")}-${String(currentD.getDate()).padStart(2, "0")}`;
-        
-        for (let h = 0; h < 24; h++) {
-          const timeLabel = `${String(h).padStart(2, "0")}:00`;
-          
+      const fromStr = `${exportStart}T00:00:00.000Z`;
+      const toStr = `${exportEnd}T23:59:59.999Z`;
+      const vibPrefix =
+        selectedEq === "CT-3 Motor" ? "p11" : selectedEq === "ST-03 Motor" ? "p3" : null;
+
+      try {
+        const vibTags = vibPrefix
+          ? [
+              { col: "Peak Velocity (mm/s)", tagId: `cooling-water/${vibPrefix}_vib_peak_speed` },
+              { col: "Velocity X (mm/s)", tagId: `cooling-water/${vibPrefix}_vib_x_speed` },
+              { col: "Velocity Y (mm/s)", tagId: `cooling-water/${vibPrefix}_vib_y_speed` },
+              { col: "Velocity Z (mm/s)", tagId: `cooling-water/${vibPrefix}_vib_z_speed` },
+              { col: "Accel X (m/s²)", tagId: `cooling-water/${vibPrefix}_vib_x_accel` },
+              { col: "Accel Y (m/s²)", tagId: `cooling-water/${vibPrefix}_vib_y_accel` },
+              { col: "Accel Z (m/s²)", tagId: `cooling-water/${vibPrefix}_vib_z_accel` },
+              { col: "Disp X (µm)", tagId: `cooling-water/${vibPrefix}_vib_x_disp` },
+              { col: "Disp Y (µm)", tagId: `cooling-water/${vibPrefix}_vib_y_disp` },
+              { col: "Disp Z (µm)", tagId: `cooling-water/${vibPrefix}_vib_z_disp` },
+              { col: "Bearing Temp (°C)", tagId: `cooling-water/${vibPrefix}_temp` }
+            ]
+          : [];
+
+        const results = await Promise.all(
+          vibTags.map(async (t) => {
+            const params = new URLSearchParams({
+              tagId: t.tagId,
+              from: fromStr,
+              to: toStr,
+              resolution: "1h",
+              limit: "50000"
+            });
+            try {
+              const res = await getJson<{ data: any[] }>(`/historian/range?${params.toString()}`);
+              return { col: t.col, points: res.data || [] };
+            } catch {
+              return { col: t.col, points: [] };
+            }
+          })
+        );
+
+        const rowMap = new Map<string, Record<string, any>>();
+        results.forEach(({ col, points }) => {
+          points.forEach((pt: any) => {
+            const d = new Date(pt.ts);
+            const tsKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+            if (!rowMap.has(tsKey)) {
+              rowMap.set(tsKey, { Timestamp: tsKey, Equipment: selectedEq });
+            }
+            rowMap.get(tsKey)![col] = typeof pt.value === "number" ? Number(pt.value.toFixed(2)) : pt.value;
+          });
+        });
+
+        const rows = Array.from(rowMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([, r]) => r);
+
+        if (rows.length === 0) {
           rows.push({
-            "Date": dateStr,
-            "Hour": timeLabel,
-            "Equipment": selectedEq,
-            "Vibration Velocity (mm/s)": 0,
-            "Vibration Acceleration (G)": 0
+            Timestamp: "No Data in Selected Range",
+            Equipment: selectedEq,
+            Note: vibPrefix ? "Belum ada data historis pada rentang ini" : "Sensor vibrasi belum tersambung untuk peralatan ini"
           });
         }
-        
-        currentD.setDate(currentD.getDate() + 1);
-        limitDays++;
-      }
 
-      const worksheet = utils.json_to_sheet(rows);
-      const workbook = utils.book_new();
-      utils.book_append_sheet(workbook, worksheet, "Vibration History");
-      writeFile(workbook, `vibration-${selectedEq.toLowerCase().replace(/\s+/g, "-")}-${exportStart}-to-${exportEnd}.xlsx`);
-      setExportLoading(false);
-      setShowExportModal(false);
+        const worksheet = utils.json_to_sheet(rows);
+        const workbook = utils.book_new();
+        utils.book_append_sheet(workbook, worksheet, "Vibration History");
+        writeFile(workbook, `vibration-${selectedEq.toLowerCase().replace(/\s+/g, "-")}-${exportStart}-to-${exportEnd}.xlsx`);
+        setShowExportModal(false);
+      } catch (err) {
+        console.error("Vibration export failed:", err);
+        alert("Gagal mengunduh data vibrasi. Silakan coba lagi.");
+      } finally {
+        setExportLoading(false);
+      }
     }
   };
 
@@ -1561,7 +1816,7 @@ function StandardMachineStatistics() {
                 Live oscilloscope visualization of equipment vibration metrics (velocity & acceleration limits).
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={handleExportVibration}
@@ -1576,19 +1831,106 @@ function StandardMachineStatistics() {
                   onChange={(e) => setSelectedEq(e.target.value)}
                   className="bg-slate-50 dark:bg-slate-900 text-xs font-bold border border-slate-200 dark:border-slate-800 text-[#002b5c] dark:text-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#1f6fb5]"
                 >
-                  {["CT-1 Fan", "CT-1 Motor", "CT-2 Fan", "CT-2 Motor", "CT-3 Fan", "CT-3 Motor", "DU-03 Pump", "BP-03 Pump", "PREP-03 Pump", "ST-03 Motor", "Washing Motor", "Minilab Motor"].map((eq) => (
-                    <option key={eq} value={eq}>
-                      {eq}
+                  {[
+                    { value: "CT-3 Motor", label: "CT-3 Motor (P11 • LIVE)" },
+                    { value: "ST-03 Motor", label: "ST-03 Motor (P3 • LIVE)" },
+                    { value: "CT-1 Fan", label: "CT-1 Fan" },
+                    { value: "CT-1 Motor", label: "CT-1 Motor" },
+                    { value: "CT-2 Fan", label: "CT-2 Fan" },
+                    { value: "CT-2 Motor", label: "CT-2 Motor" },
+                    { value: "CT-3 Fan", label: "CT-3 Fan" },
+                    { value: "DU-03 Pump", label: "DU-03 Pump" },
+                    { value: "BP-03 Pump", label: "BP-03 Pump" },
+                    { value: "PREP-03 Pump", label: "PREP-03 Pump" },
+                    { value: "Washing Motor", label: "Washing Motor" },
+                    { value: "Minilab Motor", label: "Minilab Motor" }
+                  ].map((eq) => (
+                    <option key={eq.value} value={eq.value}>
+                      {eq.label}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
           </div>
-          
+
+          {/* Live 3-Axis Vibration Readout Strip (Responsive Grid) */}
+          {activeVibMetrics && (
+            <div className="mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-lg border border-sky-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Velocity (ISO Peak)</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold ${
+                      activeVibMetrics.peakSpeed === null
+                        ? "bg-slate-200 text-slate-600"
+                        : activeVibMetrics.peakSpeed >= 11.2
+                          ? "bg-rose-500/15 text-rose-500"
+                          : activeVibMetrics.peakSpeed >= 7.1
+                            ? "bg-orange-500/15 text-orange-500"
+                            : activeVibMetrics.peakSpeed >= 4.5
+                              ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                              : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                    }`}
+                  >
+                    {activeVibMetrics.peakSpeed === null
+                      ? "—"
+                      : activeVibMetrics.peakSpeed >= 11.2
+                        ? "CRITICAL"
+                        : activeVibMetrics.peakSpeed >= 7.1
+                          ? "HIGH"
+                          : activeVibMetrics.peakSpeed >= 4.5
+                            ? "WARNING"
+                            : "NORMAL"}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-sky-600 dark:text-sky-400">
+                  {activeVibMetrics.peakSpeed !== null ? `${activeVibMetrics.peakSpeed.toFixed(2)} mm/s` : "—"}
+                </div>
+                <div className="mt-1 font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                  X {activeVibMetrics.xSpeed?.toFixed(1) ?? "—"} · Y {activeVibMetrics.ySpeed?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zSpeed?.toFixed(1) ?? "—"}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-amber-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Acceleration (m/s²)</div>
+                <div className="mt-1 font-mono text-base font-extrabold text-amber-600 dark:text-amber-400">
+                  X {activeVibMetrics.xAccel?.toFixed(1) ?? "—"} · Y {activeVibMetrics.yAccel?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zAccel?.toFixed(1) ?? "—"}
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  3-Axis RMS Acceleration
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-emerald-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Displacement (µm)</div>
+                <div className="mt-1 font-mono text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+                  X {activeVibMetrics.xDisp?.toFixed(1) ?? "—"} · Y {activeVibMetrics.yDisp?.toFixed(1) ?? "—"} · Z {activeVibMetrics.zDisp?.toFixed(1) ?? "—"}
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  3-Axis Peak-to-Peak Amplitude
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-rose-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Motor / Bearing Temp</div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-rose-600 dark:text-rose-400">
+                  {activeVibMetrics.temp !== null ? `${activeVibMetrics.temp.toFixed(1)} °C` : "—"}
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  Live Sensor Surface Temp
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Oscilloscope Container */}
           <div className="h-64 rounded-xl overflow-hidden border border-[#acd3ff] dark:border-slate-800">
-            <VibrationOscilloscope equipmentName={selectedEq} />
+            <VibrationOscilloscope
+              equipmentName={selectedEq}
+              metrics={activeVibMetrics}
+              history={activeVibHistory}
+            />
           </div>
         </div>
       )}

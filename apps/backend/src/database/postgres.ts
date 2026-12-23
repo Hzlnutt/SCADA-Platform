@@ -778,6 +778,29 @@ export const ensurePostgresTables = async () => {
       ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS ph NUMERIC;
       ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS humidity NUMERIC;
       ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS ambient_temp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS ambient_illuminance NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_x_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_y_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_z_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_peak_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_x_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_y_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_z_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_x_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_y_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_vib_z_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p11_temp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_x_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_y_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_z_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_peak_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_x_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_y_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_z_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_x_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_y_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_vib_z_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS p3_temp NUMERIC;
       ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS makeup_vol NUMERIC;
       ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS makeup_tds NUMERIC;
       ALTER TABLE cooling_tower_telemetry ADD COLUMN IF NOT EXISTS blowdown_vol NUMERIC;
@@ -801,6 +824,29 @@ export const ensurePostgresTables = async () => {
         ph NUMERIC,
         humidity NUMERIC,
         ambient_temp NUMERIC,
+        ambient_illuminance NUMERIC,
+        p11_vib_x_speed NUMERIC,
+        p11_vib_y_speed NUMERIC,
+        p11_vib_z_speed NUMERIC,
+        p11_vib_peak_speed NUMERIC,
+        p11_vib_x_accel NUMERIC,
+        p11_vib_y_accel NUMERIC,
+        p11_vib_z_accel NUMERIC,
+        p11_vib_x_disp NUMERIC,
+        p11_vib_y_disp NUMERIC,
+        p11_vib_z_disp NUMERIC,
+        p11_temp NUMERIC,
+        p3_vib_x_speed NUMERIC,
+        p3_vib_y_speed NUMERIC,
+        p3_vib_z_speed NUMERIC,
+        p3_vib_peak_speed NUMERIC,
+        p3_vib_x_accel NUMERIC,
+        p3_vib_y_accel NUMERIC,
+        p3_vib_z_accel NUMERIC,
+        p3_vib_x_disp NUMERIC,
+        p3_vib_y_disp NUMERIC,
+        p3_vib_z_disp NUMERIC,
+        p3_temp NUMERIC,
         makeup_vol NUMERIC,
         makeup_tds NUMERIC,
         blowdown_vol NUMERIC,
@@ -812,6 +858,29 @@ export const ensurePostgresTables = async () => {
       );
       CREATE INDEX IF NOT EXISTS idx_ct_minute_t_stamp ON cooling_tower_telemetry_minute (t_stamp);
       ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS ambient_temp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS ambient_illuminance NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_x_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_y_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_z_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_peak_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_x_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_y_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_z_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_x_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_y_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_vib_z_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p11_temp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_x_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_y_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_z_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_peak_speed NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_x_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_y_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_z_accel NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_x_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_y_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_vib_z_disp NUMERIC;
+      ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS p3_temp NUMERIC;
       ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS makeup_vol NUMERIC;
       ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS makeup_tds NUMERIC;
       ALTER TABLE cooling_tower_telemetry_minute ADD COLUMN IF NOT EXISTS blowdown_vol NUMERIC;
@@ -845,10 +914,109 @@ export const ensurePostgresTables = async () => {
 
       -- Clean up any empty rows where all sensor values are null
       DELETE FROM cooling_tower_telemetry
-      WHERE return_temp IS NULL AND supply_temp IS NULL AND st3_return_temp IS NULL AND flow IS NULL AND tds IS NULL AND ph IS NULL AND humidity IS NULL;
+      WHERE return_temp IS NULL AND supply_temp IS NULL AND st3_return_temp IS NULL
+        AND flow IS NULL AND tds IS NULL AND ph IS NULL AND humidity IS NULL
+        AND ambient_temp IS NULL AND ambient_illuminance IS NULL
+        AND p11_vib_peak_speed IS NULL AND p3_vib_peak_speed IS NULL;
     `).catch((err) => {
       logger.warn({ err }, "Failed to migrate and clean minute data in cooling_tower_telemetry");
     });
+
+    // Idempotent auto-hydration of newly available Cooling WF1-U3 Ambient & Vibration API tags in global_configs
+    // Only fills empty ("") or missing mappings — never overwrites user-customized endpoints/keys.
+    try {
+      const cooling3Url = "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3";
+      const coolingNewTagDefaults: { tagKey: string; tagName: string; unit: string; jsonKey: string }[] = [
+        { tagKey: "cooling-water/ambient_temp", tagName: "Ambient Temp", unit: "°C", jsonKey: "7_Ambi_Temp0" },
+        { tagKey: "cooling-water/ambient_humidity", tagName: "Ambient Humidity", unit: "%", jsonKey: "7_Ambi_Humy0" },
+        { tagKey: "cooling-water/ambient_illuminance", tagName: "Ambient Illuminance", unit: "lux", jsonKey: "7_Ambi_Iluminance0" },
+        { tagKey: "cooling-water/ct3_vibra_motor", tagName: "CT-3 Vibration Motor Sirk", unit: "mm/s", jsonKey: "1_P11_X_Speed0_Scale" },
+        { tagKey: "cooling-water/eq_vib_st03", tagName: "MTR-7 Vibration ST-3", unit: "mm/s", jsonKey: "1_P3_X_Speed0_Scale" },
+        { tagKey: "cooling-water/p11_vib_x_speed", tagName: "CT-3 Motor (P11) Vib Speed X", unit: "mm/s", jsonKey: "1_P11_X_Speed0_Scale" },
+        { tagKey: "cooling-water/p11_vib_y_speed", tagName: "CT-3 Motor (P11) Vib Speed Y", unit: "mm/s", jsonKey: "1_P11_Y_Speed0_Scale" },
+        { tagKey: "cooling-water/p11_vib_z_speed", tagName: "CT-3 Motor (P11) Vib Speed Z", unit: "mm/s", jsonKey: "1_P11_Z_Speed0_Scale" },
+        { tagKey: "cooling-water/p11_vib_x_accel", tagName: "CT-3 Motor (P11) Vib Accel X", unit: "m/s²", jsonKey: "1_P11_X_Acceleration0_Scale" },
+        { tagKey: "cooling-water/p11_vib_y_accel", tagName: "CT-3 Motor (P11) Vib Accel Y", unit: "m/s²", jsonKey: "1_P11_Y_Acceleration0_Scale" },
+        { tagKey: "cooling-water/p11_vib_z_accel", tagName: "CT-3 Motor (P11) Vib Accel Z", unit: "m/s²", jsonKey: "1_P11_Z_Acceleration0_Scale" },
+        { tagKey: "cooling-water/p11_vib_x_disp", tagName: "CT-3 Motor (P11) Vib Disp X", unit: "µm", jsonKey: "1_P11_X_Displacement0_Scale" },
+        { tagKey: "cooling-water/p11_vib_y_disp", tagName: "CT-3 Motor (P11) Vib Disp Y", unit: "µm", jsonKey: "1_P11_Y_Displacement0_Scale" },
+        { tagKey: "cooling-water/p11_vib_z_disp", tagName: "CT-3 Motor (P11) Vib Disp Z", unit: "µm", jsonKey: "1_P11_Z_Displacement0_Scale" },
+        { tagKey: "cooling-water/p11_temp", tagName: "CT-3 Motor (P11) Bearing Temp", unit: "°C", jsonKey: "1_P11_Temperature0_Scale" },
+        { tagKey: "cooling-water/p3_vib_x_speed", tagName: "ST-3 Motor (P3) Vib Speed X", unit: "mm/s", jsonKey: "1_P3_X_Speed0_Scale" },
+        { tagKey: "cooling-water/p3_vib_y_speed", tagName: "ST-3 Motor (P3) Vib Speed Y", unit: "mm/s", jsonKey: "1_P3_Y_Speed0_Scale" },
+        { tagKey: "cooling-water/p3_vib_z_speed", tagName: "ST-3 Motor (P3) Vib Speed Z", unit: "mm/s", jsonKey: "1_P3_Z_Speed0_Scale" },
+        { tagKey: "cooling-water/p3_vib_x_accel", tagName: "ST-3 Motor (P3) Vib Accel X", unit: "m/s²", jsonKey: "1_P3_X_Acceleration0_Scale" },
+        { tagKey: "cooling-water/p3_vib_y_accel", tagName: "ST-3 Motor (P3) Vib Accel Y", unit: "m/s²", jsonKey: "1_P3_Y_Acceleration0_Scale" },
+        { tagKey: "cooling-water/p3_vib_z_accel", tagName: "ST-3 Motor (P3) Vib Accel Z", unit: "m/s²", jsonKey: "1_P3_Z_Acceleration0_Scale" },
+        { tagKey: "cooling-water/p3_vib_x_disp", tagName: "ST-3 Motor (P3) Vib Disp X", unit: "µm", jsonKey: "1_P3_X_Displacement0_Scale" },
+        { tagKey: "cooling-water/p3_vib_y_disp", tagName: "ST-3 Motor (P3) Vib Disp Y", unit: "µm", jsonKey: "1_P3_Y_Displacement0_Scale" },
+        { tagKey: "cooling-water/p3_vib_z_disp", tagName: "ST-3 Motor (P3) Vib Disp Z", unit: "µm", jsonKey: "1_P3_Z_Displacement0_Scale" },
+        { tagKey: "cooling-water/p3_temp", tagName: "ST-3 Motor (P3) Bearing Temp", unit: "°C", jsonKey: "1_P3_Temperature0_Scale" }
+      ];
+
+      const listRes = await pool.query(
+        "SELECT value FROM global_configs WHERE key = $1",
+        ["api_sources_list_cooling-water-1"]
+      );
+      if (listRes.rows.length > 0 && Array.isArray(listRes.rows[0].value)) {
+        const rows: any[] = [...listRes.rows[0].value];
+        let changed = false;
+        for (const def of coolingNewTagDefaults) {
+          const idx = rows.findIndex((r) => r?.tagKey === def.tagKey);
+          if (idx >= 0) {
+            const cur = rows[idx];
+            if (!String(cur.url || "").trim() || !String(cur.jsonKey || "").trim()) {
+              rows[idx] = {
+                ...cur,
+                url: String(cur.url || "").trim() || cooling3Url,
+                jsonKey: String(cur.jsonKey || "").trim() || def.jsonKey
+              };
+              changed = true;
+            }
+          } else {
+            rows.push({
+              tagKey: def.tagKey,
+              tagName: def.tagName,
+              url: cooling3Url,
+              unit: def.unit,
+              jsonKey: def.jsonKey
+            });
+            changed = true;
+          }
+        }
+        if (changed) {
+          await pool.query(
+            "UPDATE global_configs SET value = $2::jsonb, updated_at = NOW() WHERE key = $1",
+            ["api_sources_list_cooling-water-1", JSON.stringify(rows)]
+          );
+          logger.info("Hydrated Cooling WF1-U3 ambient & vibration mappings in api_sources_list_cooling-water-1");
+        }
+      }
+
+      const mapRes = await pool.query(
+        "SELECT value FROM global_configs WHERE key = $1",
+        ["api_sources_map_cooling-water-1"]
+      );
+      if (mapRes.rows.length > 0 && mapRes.rows[0].value && typeof mapRes.rows[0].value === "object") {
+        const mapObj: Record<string, string> = { ...mapRes.rows[0].value };
+        let mapChanged = false;
+        for (const def of coolingNewTagDefaults) {
+          if (!String(mapObj[def.tagKey] || "").trim()) {
+            mapObj[def.tagKey] = cooling3Url;
+            mapChanged = true;
+          }
+        }
+        if (mapChanged) {
+          await pool.query(
+            "UPDATE global_configs SET value = $2::jsonb, updated_at = NOW() WHERE key = $1",
+            ["api_sources_map_cooling-water-1", JSON.stringify(mapObj)]
+          );
+          logger.info("Hydrated Cooling WF1-U3 ambient & vibration URLs in api_sources_map_cooling-water-1");
+        }
+      }
+    } catch (hydrateErr: any) {
+      logger.warn({ err: hydrateErr?.message }, "Cooling WF1-U3 ambient & vibration config hydration skipped");
+    }
 
     // Create trigger to automatically intercept and redirect any minute-level insert to cooling_tower_telemetry_minute
     await pool.query(`

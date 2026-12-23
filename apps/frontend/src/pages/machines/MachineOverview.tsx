@@ -43,7 +43,18 @@ export default function MachineOverview() {
         "cooling-water/eq_status_bp03", "cooling-water/eq_press_bp03",
         "cooling-water/eq_status_prep03", "cooling-water/eq_press_prep03",
         "cooling-water/eq_status_st03", "cooling-water/eq_press_st03",
-        "cooling-water/eq_status_washing", "cooling-water/eq_press_washing"
+        "cooling-water/eq_status_washing", "cooling-water/eq_press_washing",
+        "cooling-water/ambient_temp", "cooling-water/ambient_humidity", "cooling-water/ambient_illuminance",
+        "cooling-water/ct3_vibra_motor", "cooling-water/p11_vib_peak_speed",
+        "cooling-water/p11_vib_x_speed", "cooling-water/p11_vib_y_speed", "cooling-water/p11_vib_z_speed",
+        "cooling-water/p11_vib_x_accel", "cooling-water/p11_vib_y_accel", "cooling-water/p11_vib_z_accel",
+        "cooling-water/p11_vib_x_disp", "cooling-water/p11_vib_y_disp", "cooling-water/p11_vib_z_disp",
+        "cooling-water/p11_temp",
+        "cooling-water/eq_vib_st03", "cooling-water/p3_vib_peak_speed",
+        "cooling-water/p3_vib_x_speed", "cooling-water/p3_vib_y_speed", "cooling-water/p3_vib_z_speed",
+        "cooling-water/p3_vib_x_accel", "cooling-water/p3_vib_y_accel", "cooling-water/p3_vib_z_accel",
+        "cooling-water/p3_vib_x_disp", "cooling-water/p3_vib_y_disp", "cooling-water/p3_vib_z_disp",
+        "cooling-water/p3_temp"
       );
     }
     if (tagIds.length > 0) {
@@ -102,15 +113,38 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_temp_washing": "Scaled_Temp_Washing",
   "cooling-water/eq_temp_st03_supply": "Scaled_Temp_ST3_Supply",
   "cooling-water/st3_return_temp": "Scaled_Temp_ST3_Return",
-  "cooling-water/st3_heating": "Status_Machine_Heating_ST3",
-  "cooling-water/st3_cooling": "Status_Machine_Cooling_ST3",
-  "cooling-water/st3_steril": "Status_Machine_Steril_ST3",
-  "cooling-water/jumo_pieces": "Jumo Pieces",
+  "cooling-water/st3_heating": "Status_Machine__Heating_ST3",
+  "cooling-water/st3_cooling": "Status_Machine__Cooling_ST3",
+  "cooling-water/st3_steril": "Status_Machine__Steril_ST3",
+  "cooling-water/jumo_pieces": "Jumo_Pieces",
   "cooling-water/basin_lvl": "Scaled_Level_tank_cooling3",
   "cooling-water/cooling_tank_level": "Scaled_Level_tank_cooling3",
-  "cooling-water/ambient_temp": "ambient_temp",
-  "cooling-water/ambient_humidity": "ambient_humidity",
-  "cooling-water/fan_status_1": "Status_Fan_C11",
+  "cooling-water/ambient_temp": "7_Ambi_Temp0",
+  "cooling-water/ambient_humidity": "7_Ambi_Humy0",
+  "cooling-water/ambient_illuminance": "7_Ambi_Iluminance0",
+  "cooling-water/ct3_vibra_motor": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_x_speed": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_y_speed": "1_P11_Y_Speed0_Scale",
+  "cooling-water/p11_vib_z_speed": "1_P11_Z_Speed0_Scale",
+  "cooling-water/p11_vib_x_accel": "1_P11_X_Acceleration0_Scale",
+  "cooling-water/p11_vib_y_accel": "1_P11_Y_Acceleration0_Scale",
+  "cooling-water/p11_vib_z_accel": "1_P11_Z_Acceleration0_Scale",
+  "cooling-water/p11_vib_x_disp": "1_P11_X_Displacement0_Scale",
+  "cooling-water/p11_vib_y_disp": "1_P11_Y_Displacement0_Scale",
+  "cooling-water/p11_vib_z_disp": "1_P11_Z_Displacement0_Scale",
+  "cooling-water/p11_temp": "1_P11_Temperature0_Scale",
+  "cooling-water/eq_vib_st03": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_x_speed": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_y_speed": "1_P3_Y_Speed0_Scale",
+  "cooling-water/p3_vib_z_speed": "1_P3_Z_Speed0_Scale",
+  "cooling-water/p3_vib_x_accel": "1_P3_X_Acceleration0_Scale",
+  "cooling-water/p3_vib_y_accel": "1_P3_Y_Acceleration0_Scale",
+  "cooling-water/p3_vib_z_accel": "1_P3_Z_Acceleration0_Scale",
+  "cooling-water/p3_vib_x_disp": "1_P3_X_Displacement0_Scale",
+  "cooling-water/p3_vib_y_disp": "1_P3_Y_Displacement0_Scale",
+  "cooling-water/p3_vib_z_disp": "1_P3_Z_Displacement0_Scale",
+  "cooling-water/p3_temp": "1_P3_Temperature0_Scale",
+  "cooling-water/fan_status_1": "Status_Fan_CT1",
   "cooling-water/fan_status_2": "Status_Fan_CT2",
   "cooling-water/fan_status_3": "Status_Fan_CT3",
   "cooling-water/motor_status_1": "Status_MTR_CT_P1",
@@ -177,7 +211,7 @@ function StandardMachineOverview({
     const isBoiler5Unit = unitId === "boiler-5" || unitId === "boiler-factory-2";
     const defaultMap: Record<string, string> = {};
     if (unitId.startsWith("cooling-water")) {
-      const defaultUrl = "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/cooling3";
+      const defaultUrl = "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3";
       const sensorList = getDefaultSensorConfigs(unitId);
       sensorList.forEach((s) => {
         defaultMap[s.tagKey] = defaultUrl;
@@ -265,43 +299,53 @@ function StandardMachineOverview({
 
   useEffect(() => {
     let isMounted = true;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const fetchActiveApiData = async () => {
+      if (!isPageActive || inFlight) return;
       const uniqueUrls = Array.from(new Set(Object.values(apiSourceUrls).filter((u) => u.trim())));
       if (uniqueUrls.length === 0) {
         if (isMounted) setApiLiveData({});
         return;
       }
 
-      const aggregatedData: Record<string, any> = {};
-      await Promise.all(
-        uniqueUrls.map(async (url) => {
-          try {
-            const res = await postJson<{ success: boolean; data?: any }>("/config/api-sources/test", {
-              url,
-              method: "GET"
-            });
-            if (res && res.success && res.data) {
-              aggregatedData[url] = res.data;
-            } else {
+      inFlight = true;
+      try {
+        const aggregatedData: Record<string, any> = {};
+        await Promise.all(
+          uniqueUrls.map(async (url) => {
+            try {
+              const res = await postJson<{ success: boolean; data?: any }>("/config/api-sources/test", {
+                url,
+                method: "GET"
+              });
+              if (res && res.success && res.data) {
+                aggregatedData[url] = res.data;
+              } else {
+                aggregatedData[url] = null;
+              }
+            } catch (err) {
+              console.error(`Live API poll error on overview for URL ${url}:`, err);
               aggregatedData[url] = null;
             }
-          } catch (err) {
-            console.error(`Live API poll error on overview for URL ${url}:`, err);
-            aggregatedData[url] = null;
-          }
-        })
-      );
+          })
+        );
 
-      if (isMounted) {
-        setApiLiveData(aggregatedData);
+        if (isMounted) {
+          setApiLiveData(aggregatedData);
+        }
+      } finally {
+        inFlight = false;
+        if (isMounted) {
+          timer = setTimeout(fetchActiveApiData, 1000);
+        }
       }
     };
 
     fetchActiveApiData();
-    const interval = setInterval(fetchActiveApiData, 1000);
     return () => {
       isMounted = false;
-      clearInterval(interval);
+      if (timer) clearTimeout(timer);
     };
   }, [apiSourceUrls, isPageActive]);
 
@@ -608,16 +652,61 @@ function StandardMachineOverview({
           return "xx";
         }
 
+        // ISO 10816-3 peak vibration speed (max of X, Y, Z) for CT-3 Motor (P11) and ST-3 Motor (P3)
+        if (tagKey === "cooling-water/ct3_vibra_motor" || tagKey === "cooling-water/eq_vib_st03") {
+          const prefix = tagKey === "cooling-water/ct3_vibra_motor" ? "1_P11" : "1_P3";
+          const coolingUrl =
+            apiSourceUrls[tagKey] ||
+            apiSourceUrls["cooling-water/supply_temp"] ||
+            Object.values(apiSourceUrls).find((u) => u.includes("cooling3")) ||
+            "";
+          const rawObj = coolingUrl ? apiLiveData[coolingUrl] : undefined;
+          if (rawObj && typeof rawObj === "object") {
+            const axes = [
+              rawObj[`${prefix}_X_Speed0_Scale`],
+              rawObj[`${prefix}_Y_Speed0_Scale`],
+              rawObj[`${prefix}_Z_Speed0_Scale`]
+            ].filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+            if (axes.length > 0) return Number(Math.max(...axes).toFixed(2));
+          }
+          const sockVal = latest[tagKey]?.value;
+          if (typeof sockVal === "number" && Number.isFinite(sockVal)) {
+            return Number(sockVal.toFixed(2));
+          }
+          if (coolingUrl && apiLiveData[coolingUrl] === null) return "Gagal Polling API";
+          return coolingUrl ? "xx" : "Belum Ada API";
+        }
+
         const url = apiSourceUrls[tagKey] || "";
-        if (!url.trim()) return "Belum Ada API";
-
         const jsonKey = jsonKeyMap[tagKey] || TAG_KEY_TO_API_JSON_KEY[tagKey] || tagKey.split("/")[1];
-        if (!jsonKey) return "xx";
+        if (url.trim() && jsonKey) {
+          if (apiLiveData[url] === null) {
+            const sockVal = latest[tagKey]?.value;
+            if (sockVal !== undefined && sockVal !== null) return sockVal;
+            return "Gagal Polling API";
+          }
+          const val = apiLiveData[url]?.[jsonKey];
+          if (val !== undefined && val !== null) return val;
+        }
+        // Fallback to live Socket.IO telemetry stream (handles newly added API sensors before DB config cache updates)
+        const sockPoint = latest[tagKey];
+        if (sockPoint && sockPoint.quality === "good" && sockPoint.value !== undefined && sockPoint.value !== null && sockPoint.value !== "") {
+          return sockPoint.value;
+        }
+        if (!url.trim()) return "Belum Ada API";
+        return "xx";
+      };
 
-        if (apiLiveData[url] === null) return "Gagal Polling API";
-        const val = apiLiveData[url]?.[jsonKey];
-        if (val === undefined || val === null) return "xx";
-        return val;
+      const readRawCoolingNum = (rawKey: string, sockTagKey: string): number | null => {
+        const coolingUrl =
+          apiSourceUrls["cooling-water/supply_temp"] ||
+          Object.values(apiSourceUrls).find((u) => u.includes("cooling3")) ||
+          "";
+        const rawVal = coolingUrl ? apiLiveData[coolingUrl]?.[rawKey] : undefined;
+        if (typeof rawVal === "number" && Number.isFinite(rawVal)) return Number(rawVal.toFixed(2));
+        const sockVal = latest[sockTagKey]?.value;
+        if (typeof sockVal === "number" && Number.isFinite(sockVal)) return Number(sockVal.toFixed(2));
+        return null;
       };
 
       const formatStatus = (tagKey: string) => {
@@ -660,10 +749,24 @@ function StandardMachineOverview({
         return num;
       };
 
+      const p11Vib = {
+        x: readRawCoolingNum("1_P11_X_Speed0_Scale", "cooling-water/p11_vib_x_speed"),
+        y: readRawCoolingNum("1_P11_Y_Speed0_Scale", "cooling-water/p11_vib_y_speed"),
+        z: readRawCoolingNum("1_P11_Z_Speed0_Scale", "cooling-water/p11_vib_z_speed"),
+        temp: readRawCoolingNum("1_P11_Temperature0_Scale", "cooling-water/p11_temp")
+      };
+      const p3Vib = {
+        x: readRawCoolingNum("1_P3_X_Speed0_Scale", "cooling-water/p3_vib_x_speed"),
+        y: readRawCoolingNum("1_P3_Y_Speed0_Scale", "cooling-water/p3_vib_y_speed"),
+        z: readRawCoolingNum("1_P3_Z_Speed0_Scale", "cooling-water/p3_vib_z_speed"),
+        temp: readRawCoolingNum("1_P3_Temperature0_Scale", "cooling-water/p3_temp")
+      };
+
       return {
         supplyTemp: formatNum("cooling-water/supply_temp"),
         returnTemp: formatNum("cooling-water/return_temp"),
         ambientTemp: formatNum("cooling-water/ambient_temp"),
+        ambientIlluminance: formatNum("cooling-water/ambient_illuminance"),
         ctEfficiency: formatNum("cooling-water/ct_efficiency"),
         totalEnergy: formatNum("cooling-water/total_energy"),
         supplyFlow: formatNum("cooling-water/flow_1"),
@@ -685,6 +788,7 @@ function StandardMachineOverview({
           vibration: formatNum("cooling-water/ct1_vibra_fan"),
           vibraFan: formatNum("cooling-water/ct1_vibra_fan"),
           vibraMotor: formatNum("cooling-water/ct1_vibra_motor"),
+          vibraAxes: null as { x: number | null; y: number | null; z: number | null; temp: number | null } | null,
           basinTemp: formatNum("cooling-water/ct1_basin_temp"),
           runningHours: formatNum("cooling-water/ct1_running_hours"),
           sirkCurrent: formatNum("cooling-water/ct1_sirk_current")
@@ -700,6 +804,7 @@ function StandardMachineOverview({
           vibration: formatNum("cooling-water/ct2_vibra_fan"),
           vibraFan: formatNum("cooling-water/ct2_vibra_fan"),
           vibraMotor: formatNum("cooling-water/ct2_vibra_motor"),
+          vibraAxes: null as { x: number | null; y: number | null; z: number | null; temp: number | null } | null,
           basinTemp: formatNum("cooling-water/ct2_basin_temp"),
           runningHours: formatNum("cooling-water/ct2_running_hours"),
           sirkCurrent: formatNum("cooling-water/ct2_sirk_current")
@@ -715,6 +820,7 @@ function StandardMachineOverview({
           vibration: formatNum("cooling-water/ct3_vibra_fan"),
           vibraFan: formatNum("cooling-water/ct3_vibra_fan"),
           vibraMotor: formatNum("cooling-water/ct3_vibra_motor"),
+          vibraAxes: p11Vib,
           basinTemp: formatNum("cooling-water/ct3_basin_temp"),
           runningHours: formatNum("cooling-water/ct3_running_hours"),
           sirkCurrent: formatNum("cooling-water/ct3_sirk_current")
@@ -753,8 +859,8 @@ function StandardMachineOverview({
           { area: "DU-03", status: formatStatus("cooling-water/eq_status_du03"), flow: formatNum("cooling-water/eq_flow_du03"), press: formatNum("cooling-water/eq_press_du03"), curr: formatNum("cooling-water/eq_curr_du03"), pow: formatNum("cooling-water/eq_pow_du03"), vib: formatNum("cooling-water/eq_vib_du03"), temp: formatNum("cooling-water/eq_temp_du03"), hrs: formatNum("cooling-water/eq_hrs_du03"), maint: formatStatus("cooling-water/eq_maint_du03") },
           { area: "BP-03", status: formatStatus("cooling-water/eq_status_bp03"), flow: formatNum("cooling-water/eq_flow_bp03"), press: formatNum("cooling-water/eq_press_bp03"), curr: formatNum("cooling-water/eq_curr_bp03"), pow: formatNum("cooling-water/eq_pow_bp03"), vib: formatNum("cooling-water/eq_vib_bp03"), temp: formatNum("cooling-water/eq_temp_bp03"), hrs: formatNum("cooling-water/eq_hrs_bp03"), maint: formatStatus("cooling-water/eq_maint_bp03") },
           { area: "PREP 03", status: formatStatus("cooling-water/eq_status_prep03"), flow: formatNum("cooling-water/eq_flow_prep03"), press: formatNum("cooling-water/eq_press_prep03"), curr: formatNum("cooling-water/eq_curr_prep03"), pow: formatNum("cooling-water/eq_pow_prep03"), vib: formatNum("cooling-water/eq_vib_prep03"), temp: formatNum("cooling-water/eq_temp_prep03"), hrs: formatNum("cooling-water/eq_hrs_prep03"), maint: formatStatus("cooling-water/eq_maint_prep03") },
-          { area: "S1-03", status: formatStatus("cooling-water/eq_status_st03"), flow: formatNum("cooling-water/eq_flow_st03"), press: formatNum("cooling-water/eq_press_st03"), curr: formatNum("cooling-water/eq_curr_st03"), pow: formatNum("cooling-water/eq_pow_st03"), vib: formatNum("cooling-water/eq_vib_st03"), temp: formatNum("cooling-water/st3_return_temp"), hrs: formatNum("cooling-water/eq_hrs_st03"), maint: formatStatus("cooling-water/eq_maint_st03") },
-          { area: "WASHING", status: formatStatus("cooling-water/eq_status_washing"), flow: formatNum("cooling-water/eq_flow_washing"), press: formatNum("cooling-water/eq_press_washing"), curr: formatNum("cooling-water/eq_curr_washing"), pow: formatNum("cooling-water/eq_pow_washing"), vib: formatNum("cooling-water/eq_vib_washing"), temp: formatNum("cooling-water/eq_temp_wash03"), hrs: formatNum("cooling-water/eq_hrs_washing"), maint: formatStatus("cooling-water/eq_maint_washing") },
+          { area: "S1-03", status: formatStatus("cooling-water/eq_status_st03"), flow: formatNum("cooling-water/eq_flow_st03"), press: formatNum("cooling-water/eq_press_st03"), curr: formatNum("cooling-water/eq_curr_st03"), pow: formatNum("cooling-water/eq_pow_st03"), vib: formatNum("cooling-water/eq_vib_st03"), vibAxes: p3Vib, temp: formatNum("cooling-water/st3_return_temp"), hrs: formatNum("cooling-water/eq_hrs_st03"), maint: formatStatus("cooling-water/eq_maint_st03") },
+          { area: "WASHING", status: formatStatus("cooling-water/eq_status_washing"), flow: formatNum("cooling-water/eq_flow_washing"), press: formatNum("cooling-water/eq_press_washing"), curr: formatNum("cooling-water/eq_curr_washing"), pow: formatNum("cooling-water/eq_pow_washing"), vib: formatNum("cooling-water/eq_vib_washing"), temp: formatNum("cooling-water/eq_temp_washing"), hrs: formatNum("cooling-water/eq_hrs_washing"), maint: formatStatus("cooling-water/eq_maint_washing") },
           { area: "MINI LAB", status: formatStatus("cooling-water/eq_status_minilab"), flow: formatNum("cooling-water/eq_flow_minilab"), press: formatNum("cooling-water/eq_press_minilab"), curr: formatNum("cooling-water/eq_curr_minilab"), pow: formatNum("cooling-water/eq_pow_minilab"), vib: formatNum("cooling-water/eq_vib_minilab"), temp: formatNum("cooling-water/eq_temp_minilab"), hrs: formatNum("cooling-water/eq_hrs_minilab"), maint: formatStatus("cooling-water/eq_maint_minilab") }
         ]
       };
@@ -1035,7 +1141,9 @@ function StandardMachineOverview({
         { name: "Makeup Water Vol", val: fmt(liveData.makeupWater.vol, 1, "m³"), avg: "—", base: "—", alert: false },
         { name: "Makeup Water TDS", val: fmt(liveData.makeupWater.tds, 1, "µS/cm"), avg: "—", base: `${baselines.MAKEUP_WTR_TDS.toFixed(1)} µS/cm`, alert: false },
         { name: "Makeup Water pH", val: fmt(liveData.makeupWater.ph, 1, "pH"), avg: "—", base: `${baselines.MAKEUP_WTR_PH.toFixed(1)} pH`, alert: false },
+        { name: "Ambient Temp", val: fmt(liveData.ambientTemp, 1, "°C"), avg: "—", base: "30.0 °C", alert: false },
         { name: "Ambient Humidity", val: fmt(liveData.ambientHumidity, 1, "%"), avg: "—", base: `${baselines.AMBIENT_HUMIDITY.toFixed(1)} %`, alert: false },
+        { name: "Ambient Illuminance", val: fmt((liveData as any).ambientIlluminance, 0, "lux"), avg: "—", base: "—", alert: false },
         { name: "Blowdown Vol", val: fmt(liveData.blowdown.vol, 1, "m³"), avg: "—", base: "—", alert: false }
       ];
     }
@@ -1674,7 +1782,10 @@ function StandardMachineOverview({
           { 
             label: "Ambient Temp", 
             val: typeof liveData.ambientTemp === "number" ? `${liveData.ambientTemp.toFixed(1)} °C` : liveData.ambientTemp, 
-            base: "30.0 °C", 
+            base:
+              typeof liveData.ambientHumidity === "number"
+                ? `RH ${liveData.ambientHumidity.toFixed(0)}%${typeof (liveData as any).ambientIlluminance === "number" ? ` · ${Math.round((liveData as any).ambientIlluminance).toLocaleString("id-ID")} lux` : ""}`
+                : "30.0 °C", 
             color: typeof liveData.ambientTemp === "number" ? "text-amber-600 dark:text-amber-400" : liveData.ambientTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
             bg: "bg-amber-500/10" 
           },
@@ -1866,7 +1977,22 @@ function StandardMachineOverview({
                       { label: "Motor Power", value: showVal(ct.data.motorPower, "kW"), base: "22.0 kW", highlight: isValErr(ct.data.motorPower) ? "text-rose-500 font-bold" : "" },
                       { label: "Discharge Press", value: showVal(ct.data.pressure, "bar"), base: "2.20 bar", highlight: isValErr(ct.data.pressure) ? "text-rose-500 font-bold" : "" },
                       { label: "Vibra Fan", value: showVal(ct.data.vibraFan, "mm/s"), base: "2.00 mm/s", highlight: isValErr(ct.data.vibraFan) ? "text-rose-500 font-bold" : "" },
-                      { label: "Vibra Motor Sirk", value: showVal(ct.data.vibraMotor, "mm/s"), base: "2.00 mm/s", highlight: isValErr(ct.data.vibraMotor) ? "text-rose-500 font-bold" : "" },
+                      {
+                        label: "Vibra Motor Sirk",
+                        value: showVal(ct.data.vibraMotor, "mm/s"),
+                        base:
+                          (ct.data as any).vibraAxes &&
+                          ((ct.data as any).vibraAxes.x !== null || (ct.data as any).vibraAxes.y !== null || (ct.data as any).vibraAxes.z !== null)
+                            ? `X ${(ct.data as any).vibraAxes.x ?? "—"} · Y ${(ct.data as any).vibraAxes.y ?? "—"} · Z ${(ct.data as any).vibraAxes.z ?? "—"}${(ct.data as any).vibraAxes.temp !== null ? ` · ${(ct.data as any).vibraAxes.temp}°C` : ""}`
+                            : "2.00 mm/s",
+                        highlight: isValErr(ct.data.vibraMotor)
+                          ? "text-rose-500 font-bold"
+                          : typeof ct.data.vibraMotor === "number" && ct.data.vibraMotor >= 7.1
+                            ? "text-rose-500 font-bold"
+                            : typeof ct.data.vibraMotor === "number" && ct.data.vibraMotor >= 4.5
+                              ? "text-amber-500 font-bold"
+                              : "text-emerald-600 dark:text-emerald-400 font-bold"
+                      },
                       { label: "Running Hours", value: typeof ct.data.runningHours === "number" ? `${ct.data.runningHours.toLocaleString()} hrs` : ct.data.runningHours, base: "—", highlight: isValErr(ct.data.runningHours) ? "text-rose-500 font-bold" : "" }
                     ].map((row, rIdx) => (
                       <div
@@ -2124,8 +2250,15 @@ function StandardMachineOverview({
                       <td className={`py-3 px-3 text-right font-mono ${isOfflineVal(row.pow) ? "text-rose-500 font-bold" : ""}`}>
                         {typeof row.pow === "number" ? row.pow.toFixed(1) : row.pow}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono font-bold ${isOfflineVal(row.vib) ? "text-rose-500" : "text-sky-500"}`}>
-                        {typeof row.vib === "number" ? row.vib.toFixed(1) : row.vib}
+                      <td className={`py-3 px-3 text-right font-mono font-bold ${isOfflineVal(row.vib) ? "text-rose-500" : typeof row.vib === "number" && row.vib >= 7.1 ? "text-rose-500" : typeof row.vib === "number" && row.vib >= 4.5 ? "text-amber-500" : "text-sky-500"}`}>
+                        <div>{typeof row.vib === "number" ? row.vib.toFixed(2) : row.vib}</div>
+                        {(row as any).vibAxes &&
+                          ((row as any).vibAxes.x !== null || (row as any).vibAxes.y !== null || (row as any).vibAxes.z !== null) && (
+                            <div className="text-[9.5px] font-normal text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                              X {(row as any).vibAxes.x ?? "—"} · Y {(row as any).vibAxes.y ?? "—"} · Z {(row as any).vibAxes.z ?? "—"}
+                              {(row as any).vibAxes.temp !== null ? ` · ${(row as any).vibAxes.temp}°C` : ""}
+                            </div>
+                          )}
                       </td>
                       <td className={`py-3 px-3 text-right font-mono font-bold ${isOfflineVal(row.temp) ? "text-rose-500" : "text-orange-500"}`}>
                         {typeof row.temp === "number" ? row.temp.toFixed(1) : row.temp}

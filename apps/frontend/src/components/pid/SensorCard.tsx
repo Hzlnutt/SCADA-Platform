@@ -89,15 +89,17 @@ const SensorCard: React.FC<SensorCardProps> = ({
     const parts = values.map((item) => {
       const valStr = formatSensorValue(item.value);
       if (valStr === "xx") return "xx";
-      return `${valStr}${item.unit ? " " + item.unit : ""}`;
+      const cleanUnit = item.unit ? item.unit.trim() : "";
+      return `${valStr}${cleanUnit ? " " + cleanUnit : ""}`;
     });
     displayContent = <tspan>{parts.join(" / ")}</tspan>;
   } else {
     const valStr = formatSensorValue(value);
+    const cleanUnit = unit ? unit.trim() : "";
     displayContent = (
       <tspan>
         {valStr}
-        {valStr !== "xx" && unit ? " " + unit : ""}
+        {valStr !== "xx" && cleanUnit ? " " + cleanUnit : ""}
       </tspan>
     );
   }
@@ -108,7 +110,7 @@ const SensorCard: React.FC<SensorCardProps> = ({
   const isOn = value === "ON" || value === "HEATING" || value === "COOLING" || value === "STERIL";
   const isStandby = value === "STANDBY";
 
-  const displayFontSize = String(valueFontSize ?? 28);
+  const displayFontSize = String(valueFontSize ?? (values && values.length > 1 ? 22 : 28));
   
   let displayTextColor = valueColorOverride ?? valueTextColor;
   if (!valueColorOverride) {

@@ -39,7 +39,7 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_temp_prep03": "Scaled_Tempt_Prep3_Return",
   "cooling-water/eq_temp_washing": "Scaled_Temp_Washing",
   "cooling-water/basin_lvl": "Scaled_Level_tank_cooling3",
-  "cooling-water/fan_status_1": "Status_Fan_C11",
+  "cooling-water/fan_status_1": "Status_Fan_CT1",
   "cooling-water/fan_status_2": "Status_Fan_CT2",
   "cooling-water/fan_status_3": "Status_Fan_CT3",
   "cooling-water/motor_status_1": "Status_MTR_CT_P1",
@@ -50,13 +50,26 @@ const TAG_KEY_TO_API_JSON_KEY: Record<string, string> = {
   "cooling-water/eq_status_prep03": "Status_MTR_Prep3",
   "cooling-water/eq_status_st03": "Status_MTR_ST3_P3",
   "cooling-water/eq_status_washing": "Status_MTR_Washing",
-  "cooling-water/st3_heating": "Status_Machine_Heating_ST3",
-  "cooling-water/st3_cooling": "Status_Machine_Cooling_ST3",
-  "cooling-water/st3_steril": "Status_Machine_Steril_ST3",
-  "cooling-water/jumo_pieces": "Jumo Pieces",
+  "cooling-water/st3_heating": "Status_Machine__Heating_ST3",
+  "cooling-water/st3_cooling": "Status_Machine__Cooling_ST3",
+  "cooling-water/st3_steril": "Status_Machine__Steril_ST3",
+  "cooling-water/jumo_pieces": "Jumo_Pieces",
   "cooling-water/pressure_1": "Scaled_Press_CT_P1",
   "cooling-water/pressure_2": "Scaled_Press_CT_P2",
   "cooling-water/pressure_3": "Scaled_Press_CT3_P11",
+  "cooling-water/ambient_temp": "7_Ambi_Temp0",
+  "cooling-water/ambient_humidity": "7_Ambi_Humy0",
+  "cooling-water/ambient_illuminance": "7_Ambi_Iluminance0",
+  "cooling-water/ct3_vibra_motor": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_x_speed": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_y_speed": "1_P11_Y_Speed0_Scale",
+  "cooling-water/p11_vib_z_speed": "1_P11_Z_Speed0_Scale",
+  "cooling-water/p11_temp": "1_P11_Temperature0_Scale",
+  "cooling-water/eq_vib_st03": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_x_speed": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_y_speed": "1_P3_Y_Speed0_Scale",
+  "cooling-water/p3_vib_z_speed": "1_P3_Z_Speed0_Scale",
+  "cooling-water/p3_temp": "1_P3_Temperature0_Scale",
   "cooling-water/cooling_tank_tds": "Scaled_TDS_Tank_Cooling",
   "cooling-water/cooling_tank_ph": "Scaled_PH_Tank_Cooling",
   "cooling-water/makeup_wtr_tds": "Scaled_TDS_Makeup",
@@ -231,7 +244,7 @@ export default function MachinePidDiagram() {
   useEffect(() => {
     const defaultMap: Record<string, string> = {};
     if (unitId.startsWith("cooling-water")) {
-      const defaultUrl = "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/cooling3";
+      const defaultUrl = "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3";
       const sensorList = getDefaultSensorConfigs(unitId);
       sensorList.forEach((s) => {
         defaultMap[s.tagKey] = defaultUrl;
@@ -309,44 +322,55 @@ export default function MachinePidDiagram() {
 
   useEffect(() => {
     let isMounted = true;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const fetchActiveApiData = async () => {
-      if (!isPageActive) return;
+      if (!isPageActive) {
+        if (isMounted) timer = setTimeout(fetchActiveApiData, 1000);
+        return;
+      }
+      if (inFlight) return;
       const uniqueUrls = Array.from(new Set(Object.values(apiSourceUrls).filter((u) => u.trim())));
       if (uniqueUrls.length === 0) {
         if (isMounted) setApiLiveData({});
         return;
       }
 
-      const aggregatedData: Record<string, any> = {};
-      await Promise.all(
-        uniqueUrls.map(async (url) => {
-          try {
-            const res = await postJson<{ success: boolean; data?: any }>("/config/api-sources/test", {
-              url,
-              method: "GET"
-            });
-            if (res && res.success && res.data) {
-              aggregatedData[url] = res.data;
-            } else {
+      inFlight = true;
+      try {
+        const aggregatedData: Record<string, any> = {};
+        await Promise.all(
+          uniqueUrls.map(async (url) => {
+            try {
+              const res = await postJson<{ success: boolean; data?: any }>("/config/api-sources/test", {
+                url,
+                method: "GET"
+              });
+              if (res && res.success && res.data) {
+                aggregatedData[url] = res.data;
+              } else {
+                aggregatedData[url] = null;
+              }
+            } catch (err) {
+              console.error(`Live API poll error on P&ID diagram for URL ${url}:`, err);
               aggregatedData[url] = null;
             }
-          } catch (err) {
-            console.error(`Live API poll error on P&ID diagram for URL ${url}:`, err);
-            aggregatedData[url] = null;
-          }
-        })
-      );
+          })
+        );
 
-      if (isMounted) {
-        setApiLiveData(aggregatedData);
+        if (isMounted) {
+          setApiLiveData(aggregatedData);
+        }
+      } finally {
+        inFlight = false;
+        if (isMounted) timer = setTimeout(fetchActiveApiData, 1000);
       }
     };
 
     fetchActiveApiData();
-    const interval = setInterval(fetchActiveApiData, 1000);
     return () => {
       isMounted = false;
-      clearInterval(interval);
+      if (timer) clearTimeout(timer);
     };
   }, [apiSourceUrls, isPageActive]);
 
@@ -390,6 +414,11 @@ export default function MachinePidDiagram() {
         }
 
         if (!url.trim()) {
+          // Keep live Socket.IO value if available (e.g. newly wired ambient/vibration tags before DB config refresh)
+          if (latest[tagKey] && latest[tagKey].quality === "good" && latest[tagKey].value !== null && latest[tagKey].value !== undefined) {
+            merged[tagKey] = latest[tagKey];
+            return;
+          }
           merged[tagKey] = {
             ts: new Date().toISOString(),
             value: "xx",
@@ -418,6 +447,7 @@ export default function MachinePidDiagram() {
           else if (jsonKey === "Scaled_Temp_Tank_Colling3_Return") val = apiLiveData[url]?.["Scaled_Temp_Tank_Cooling3_Return"];
           else if (jsonKey === "Scaled_Press_DUU3") val = apiLiveData[url]?.["Scaled_Press_DU3"];
           else if (jsonKey === "Scaled_Press_PrepU3") val = apiLiveData[url]?.["Scaled_Press_Prep3"];
+          else if (jsonKey === "Status_Fan_C11") val = apiLiveData[url]?.["Status_Fan_CT1"];
         }
 
         if (val !== undefined && val !== null) {
@@ -427,6 +457,8 @@ export default function MachinePidDiagram() {
             quality: "good",
             meta: { tagId: tagKey }
           };
+        } else if (latest[tagKey] && latest[tagKey].quality === "good" && latest[tagKey].value !== null && latest[tagKey].value !== undefined) {
+          merged[tagKey] = latest[tagKey];
         } else if (apiLiveData[url] === null) {
           merged[tagKey] = {
             ts: new Date().toISOString(),

@@ -31,7 +31,7 @@ const DEFAULT_JSON_KEYS: Record<string, string> = {
   "cooling-water/eq_temp_prep03": "Scaled_Tempt_Prep3_Return",
   "cooling-water/eq_temp_washing": "Scaled_Temp_Washing",
   "cooling-water/basin_lvl": "Scaled_Level_tank_cooling3",
-  "cooling-water/fan_status_1": "Status_Fan_C11",
+  "cooling-water/fan_status_1": "Status_Fan_CT1",
   "cooling-water/fan_status_2": "Status_Fan_CT2",
   "cooling-water/fan_status_3": "Status_Fan_CT3",
   "cooling-water/motor_status_1": "Status_MTR_CT_P1",
@@ -42,13 +42,38 @@ const DEFAULT_JSON_KEYS: Record<string, string> = {
   "cooling-water/eq_status_prep03": "Status_MTR_Prep3",
   "cooling-water/eq_status_st03": "Status_MTR_ST3_P3",
   "cooling-water/eq_status_washing": "Status_MTR_Washing",
-  "cooling-water/st3_heating": "Status_Machine_Heating_ST3",
-  "cooling-water/st3_cooling": "Status_Machine_Cooling_ST3",
-  "cooling-water/st3_steril": "Status_Machine_Steril_ST3",
-  "cooling-water/jumo_pieces": "Jumo Pieces",
+  "cooling-water/st3_heating": "Status_Machine__Heating_ST3",
+  "cooling-water/st3_cooling": "Status_Machine__Cooling_ST3",
+  "cooling-water/st3_steril": "Status_Machine__Steril_ST3",
+  "cooling-water/jumo_pieces": "Jumo_Pieces",
   "cooling-water/pressure_1": "Scaled_Press_CT_P1",
   "cooling-water/pressure_2": "Scaled_Press_CT_P2",
   "cooling-water/pressure_3": "Scaled_Press_CT3_P11",
+  "cooling-water/ambient_temp": "7_Ambi_Temp0",
+  "cooling-water/ambient_humidity": "7_Ambi_Humy0",
+  "cooling-water/ambient_illuminance": "7_Ambi_Iluminance0",
+  "cooling-water/ct3_vibra_motor": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_x_speed": "1_P11_X_Speed0_Scale",
+  "cooling-water/p11_vib_y_speed": "1_P11_Y_Speed0_Scale",
+  "cooling-water/p11_vib_z_speed": "1_P11_Z_Speed0_Scale",
+  "cooling-water/p11_vib_x_accel": "1_P11_X_Acceleration0_Scale",
+  "cooling-water/p11_vib_y_accel": "1_P11_Y_Acceleration0_Scale",
+  "cooling-water/p11_vib_z_accel": "1_P11_Z_Acceleration0_Scale",
+  "cooling-water/p11_vib_x_disp": "1_P11_X_Displacement0_Scale",
+  "cooling-water/p11_vib_y_disp": "1_P11_Y_Displacement0_Scale",
+  "cooling-water/p11_vib_z_disp": "1_P11_Z_Displacement0_Scale",
+  "cooling-water/p11_temp": "1_P11_Temperature0_Scale",
+  "cooling-water/eq_vib_st03": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_x_speed": "1_P3_X_Speed0_Scale",
+  "cooling-water/p3_vib_y_speed": "1_P3_Y_Speed0_Scale",
+  "cooling-water/p3_vib_z_speed": "1_P3_Z_Speed0_Scale",
+  "cooling-water/p3_vib_x_accel": "1_P3_X_Acceleration0_Scale",
+  "cooling-water/p3_vib_y_accel": "1_P3_Y_Acceleration0_Scale",
+  "cooling-water/p3_vib_z_accel": "1_P3_Z_Acceleration0_Scale",
+  "cooling-water/p3_vib_x_disp": "1_P3_X_Displacement0_Scale",
+  "cooling-water/p3_vib_y_disp": "1_P3_Y_Displacement0_Scale",
+  "cooling-water/p3_vib_z_disp": "1_P3_Z_Displacement0_Scale",
+  "cooling-water/p3_temp": "1_P3_Temperature0_Scale",
   "boiler-5/flowmeter_gas": "flowmeterGas",
   "boiler-5/flowmeter_gas_view": "flowmeterGasView",
   "boiler-5/gas_total": "gasTotal",
@@ -67,7 +92,7 @@ const DEFAULT_JSON_KEYS: Record<string, string> = {
 };
 
 const getDefaultApiSourceConfigs = (unitId: string): ApiSourceRow[] => {
-  const defaultUrl = "http://10.3.161.3:8088/system/webdev/Utility_Dashboard/cooling3";
+  const defaultUrl = "http://10.3.164.3:8088/system/webdev/Utility_Dashboard/cooling3";
   const isCooling = unitId === "cooling-water-1" || unitId === "cooling-water-2" || unitId === "cooling-water-3";
   const isBoiler5 = unitId === "boiler-5" || unitId === "boiler-factory-2";
 
@@ -99,6 +124,7 @@ const getDefaultApiSourceConfigs = (unitId: string): ApiSourceRow[] => {
     { tagKey: "cooling-water/delta_temp", tagName: "Delta Temp", url: defaultUrl, unit: "°C" },
     { tagKey: "cooling-water/ambient_temp", tagName: "Ambient Temp", url: defaultUrl, unit: "°C" },
     { tagKey: "cooling-water/ambient_humidity", tagName: "Ambient Humidity", url: defaultUrl, unit: "%" },
+    { tagKey: "cooling-water/ambient_illuminance", tagName: "Ambient Illuminance", url: defaultUrl, unit: "lux" },
 
     // Part: MTR Pressure
     { tagKey: "cooling-water/pressure_1", tagName: "MTR-1 Press Bar (CT-1)", url: defaultUrl, unit: "BAR" },
@@ -1905,6 +1931,15 @@ export default function MachineConfig() {
                   const apiFieldKey = sensor.jsonKey || TAG_KEY_TO_API_JSON_KEY[sensor.tagKey] || sensor.tagKey.split("/")[1];
                   const urlData = url ? apiLiveData[url] : undefined;
                   let rawVal = (apiFieldKey && urlData) ? urlData[apiFieldKey] : undefined;
+                  if ((sensor.tagKey === "cooling-water/ct3_vibra_motor" || sensor.tagKey === "cooling-water/eq_vib_st03") && urlData) {
+                    const prefix = sensor.tagKey === "cooling-water/ct3_vibra_motor" ? "1_P11" : "1_P3";
+                    const axes = [
+                      urlData[`${prefix}_X_Speed0_Scale`],
+                      urlData[`${prefix}_Y_Speed0_Scale`],
+                      urlData[`${prefix}_Z_Speed0_Scale`]
+                    ].filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+                    if (axes.length > 0) rawVal = Number(Math.max(...axes).toFixed(2));
+                  }
 
                   let liveValStr = "xx";
                   const isValPresent = hasUrl && rawVal !== undefined && rawVal !== null;
