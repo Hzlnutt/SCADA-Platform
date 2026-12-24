@@ -601,9 +601,17 @@ function StandardMachineMaintenance() {
 
       {/* 2. Equipment Health Matrix */}
       <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm transition-colors duration-300">
-        <h3 className="text-base font-extrabold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide border-b border-[#acd3ff]/30 pb-2.5 mb-4">
-          Equipment Health Matrix
-        </h3>
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#acd3ff]/30 pb-2.5 mb-4">
+          <h3 className="text-base font-extrabold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide">
+            Equipment Health Matrix
+          </h3>
+          {isCooling && (
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              <strong className="text-slate-700 dark:text-slate-300">Before PM</strong> = jam jalan sejak PM terakhir (reset ke 0 saat PM di-close) •{" "}
+              <strong className="text-slate-700 dark:text-slate-300">Lifetime</strong> = total akumulasi DB
+            </span>
+          )}
+        </div>
         {healthMatrixItems.length > 0 ? (
           <div className={`grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 max-h-[600px] overflow-y-auto pr-1 scrollbar-thin`}>
             {healthMatrixItems.map((item, idx) => (
@@ -640,15 +648,24 @@ function StandardMachineMaintenance() {
                     <div className={`h-full ${item.barColor} rounded-full`} style={{ width: `${item.health}%` }} />
                   </div>
                   <div className="grid grid-cols-3 gap-2 mt-3 text-center">
-                    <div className="bg-white dark:bg-slate-800/60 rounded-xl px-2 py-2 border border-slate-200/70 dark:border-slate-700/50 flex flex-col items-center justify-center">
+                    <div
+                      title="Akumulasi jam jalan berjalan sejak Preventive Maintenance (PM) terakhir menuju target limit. Otomatis reset ke 0j 0m saat task PM selesai di-close."
+                      className="bg-white dark:bg-slate-800/60 rounded-xl px-2 py-2 border border-slate-200/70 dark:border-slate-700/50 flex flex-col items-center justify-center"
+                    >
                       <span className="text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">Before PM</span>
                       <span className="text-base font-extrabold text-slate-900 dark:text-slate-100 font-mono mt-0.5">{(item as any).beforePmText || `${item.beforePm.toFixed(1)} j`}</span>
                     </div>
-                    <div className="bg-white dark:bg-slate-800/60 rounded-xl px-2 py-2 border border-slate-200/70 dark:border-slate-700/50 flex flex-col items-center justify-center">
+                    <div
+                      title="Total jam operasi aktual kumulatif mesin yang tersimpan di database (equipment_run_sessions), tidak pernah di-reset saat PM."
+                      className="bg-white dark:bg-slate-800/60 rounded-xl px-2 py-2 border border-slate-200/70 dark:border-slate-700/50 flex flex-col items-center justify-center"
+                    >
                       <span className="text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">Lifetime</span>
                       <span className="text-base font-extrabold text-slate-900 dark:text-slate-100 font-mono mt-0.5">{(item as any).lifetimeText || `${item.lifetime.toFixed(1)} j`}</span>
                     </div>
-                    <div className="bg-white dark:bg-slate-800/60 rounded-xl px-2 py-2 border border-slate-200/70 dark:border-slate-700/50 flex flex-col items-center justify-center">
+                    <div
+                      title="Batas interval jam jalan sebelum jadwal Preventive Maintenance (PM) berikutnya jatuh tempo."
+                      className="bg-white dark:bg-slate-800/60 rounded-xl px-2 py-2 border border-slate-200/70 dark:border-slate-700/50 flex flex-col items-center justify-center"
+                    >
                       <span className="text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">Limit</span>
                       <span className="text-base font-extrabold text-[#002b5c] dark:text-sky-400 font-mono mt-0.5">{(item as any).limitText || `${item.limit.toLocaleString("id-ID")} j`}</span>
                     </div>

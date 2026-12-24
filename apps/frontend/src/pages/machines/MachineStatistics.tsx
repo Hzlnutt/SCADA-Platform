@@ -637,6 +637,10 @@ function StandardMachineStatistics() {
   if (!machine) return null;
   const theme = useSystemStore((state) => state.theme);
   const isDark = theme === "dark";
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+  const externalTooltipHandler = useMemo(() => createPltsExternalTooltipHandler(isDarkRef), []);
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
   const latest = useTelemetryStore((state) => state.latest);
 
   // Vibration selector state (default to CT-3 Motor which has live P11 3-axis vibration sensor)
@@ -1091,30 +1095,39 @@ function StandardMachineStatistics() {
     };
   }, []);
 
-  const ctEffectivenessOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        labels: {
-          color: isDark ? "#cbd5e1" : "#47729f",
-          font: { family: "Plus Jakarta Sans", size: 11 }
+  const ctEffectivenessOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index" as const, intersect: false },
+      plugins: {
+        legend: {
+          labels: {
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { family: "Plus Jakarta Sans", size: 11.5, weight: "bold" as const }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item: any) => item.raw !== null && item.raw !== undefined
+        }
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 11 }, maxTicksLimit: 15 }
+        },
+        y: {
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(203, 213, 225, 0.4)" },
+          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 11 } },
+          min: 50,
+          max: 90
         }
       }
-    },
-    scales: {
-      x: {
-        grid: { display: false },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 }, maxTicksLimit: 15 }
-      },
-      y: {
-        grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(203, 213, 225, 0.4)" },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 } },
-        min: 50,
-        max: 90
-      }
-    }
-  };
+    }),
+    [isDark, externalTooltipHandler]
+  );
 
   // 2. Daily Volume Makeup & Blowdown (Empty - only loads from DB once configured)
   const dailyVolumeData = useMemo(() => {
@@ -1139,28 +1152,37 @@ function StandardMachineStatistics() {
     };
   }, []);
 
-  const dailyVolumeOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        labels: {
-          color: isDark ? "#cbd5e1" : "#47729f",
-          font: { family: "Plus Jakarta Sans", size: 11 }
+  const dailyVolumeOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index" as const, intersect: false },
+      plugins: {
+        legend: {
+          labels: {
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { family: "Plus Jakarta Sans", size: 11.5, weight: "bold" as const }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item: any) => item.raw !== null && item.raw !== undefined
+        }
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 11 }, maxTicksLimit: 15 }
+        },
+        y: {
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(203, 213, 225, 0.4)" },
+          ticks: { color: isDark ? "#94a3b8" : "#47729f", font: { size: 11 } }
         }
       }
-    },
-    scales: {
-      x: {
-        grid: { display: false },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 }, maxTicksLimit: 15 }
-      },
-      y: {
-        grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(203, 213, 225, 0.4)" },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 } }
-      }
-    }
-  };
+    }),
+    [isDark, externalTooltipHandler]
+  );
 
   const parametersList = useMemo(() => {
     if (isHvacRetain || isHvac) {
@@ -1605,61 +1627,93 @@ function StandardMachineStatistics() {
     };
   }, [activeParam, aggregatedComparison, showComparison, unitMap]);
 
-  const parameterTrendOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    interaction: {
-      mode: "index" as const,
-      intersect: false
-    },
-    plugins: {
-      legend: {
-        display: true,
-        position: "top" as const,
-        align: "end" as const,
-        labels: {
-          color: isDark ? "#cbd5e1" : "#47729f",
-          font: { family: "Plus Jakarta Sans", size: 10, weight: "bold" as const },
-          usePointStyle: true,
-          boxWidth: 7,
-          boxHeight: 7
+  const parameterTrendOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {
+        mode: "index" as const,
+        intersect: false
+      },
+      plugins: {
+        legend: {
+          display: true,
+          position: "top" as const,
+          align: "end" as const,
+          labels: {
+            color: isDark ? "#e2e8f0" : "#1e293b",
+            font: { family: "Plus Jakarta Sans", size: 11.5, weight: "bold" as const },
+            usePointStyle: true,
+            pointStyle: "circle" as const,
+            boxWidth: 9,
+            boxHeight: 9,
+            padding: 14
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: externalTooltipHandler,
+          filter: (item: any) => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: (items: any[]) => {
+              const lbl = items?.[0]?.label ?? "";
+              return lbl ? `${lbl} • ${activeParam}` : activeParam;
+            },
+            label: (ctx: any) => {
+              const val = ctx.parsed.y;
+              const unit = unitMap[activeParam] ? ` ${unitMap[activeParam]}` : "";
+              const cleanLabel = String(ctx.dataset.label || "").replace(/\s*\([^)]*\)\s*$/, "");
+              if (val === null || val === undefined) return `${cleanLabel}: —`;
+              const formatted = Number(val).toLocaleString("id-ID", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+              });
+              return `${cleanLabel}: ${formatted}${unit}`;
+            },
+            afterBody: (items: any[]) => {
+              if (items.length >= 2) {
+                const cur = items[0]?.parsed?.y;
+                const prev = items[1]?.parsed?.y;
+                if (typeof cur === "number" && typeof prev === "number") {
+                  const diff = Number((cur - prev).toFixed(2));
+                  const sign = diff > 0 ? "+" : "";
+                  const unit = unitMap[activeParam] ? ` ${unitMap[activeParam]}` : "";
+                  const pctStr =
+                    prev !== 0
+                      ? ` (${diff > 0 ? "+" : ""}${((diff / prev) * 100).toFixed(1)}%)`
+                      : "";
+                  const diffFmt = diff.toLocaleString("id-ID", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                  });
+                  return ["────", `Selisih: ${sign}${diffFmt}${unit}${pctStr}`];
+                }
+              }
+              return [];
+            }
+          }
         }
       },
-      tooltip: {
-        callbacks: {
-          label: (ctx: any) => {
-            const val = ctx.parsed.y;
-            const unit = unitMap[activeParam] ? ` ${unitMap[activeParam]}` : "";
-            if (val === null || val === undefined) return ` ${ctx.dataset.label}: —`;
-            return ` ${ctx.dataset.label}: ${val}${unit}`;
-          },
-          afterBody: (items: any[]) => {
-            if (items.length >= 2) {
-              const cur = items[0]?.parsed?.y;
-              const prev = items[1]?.parsed?.y;
-              if (typeof cur === "number" && typeof prev === "number") {
-                const diff = Number((cur - prev).toFixed(2));
-                const sign = diff > 0 ? "+" : "";
-                const unit = unitMap[activeParam] ? ` ${unitMap[activeParam]}` : "";
-                return `\nSelisih: ${sign}${diff}${unit}`;
-              }
-            }
-            return "";
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: {
+            color: isDark ? "#cbd5e1" : "#475569",
+            font: { size: 11, weight: "bold" as const, family: "'IBM Plex Mono', monospace" },
+            maxTicksLimit: 14
+          }
+        },
+        y: {
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(203, 213, 225, 0.45)" },
+          ticks: {
+            color: isDark ? "#cbd5e1" : "#334155",
+            font: { size: 11, weight: "bold" as const, family: "'IBM Plex Mono', monospace" }
           }
         }
       }
-    },
-    scales: {
-      x: {
-        grid: { display: false },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 }, maxTicksLimit: 14 }
-      },
-      y: {
-        grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(203, 213, 225, 0.4)" },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 } }
-      }
-    }
-  };
+    }),
+    [isDark, activeParam, externalTooltipHandler]
+  );
 
   const handleExportParameters = () => {
     const intervals = computeIntervals(

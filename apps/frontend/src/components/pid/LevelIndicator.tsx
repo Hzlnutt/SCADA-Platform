@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useId } from "react";
 
 interface LevelIndicatorProps {
   x: number;
@@ -9,10 +9,19 @@ interface LevelIndicatorProps {
   minThreshold?: number;
   warningThreshold?: number;
   showThresholdLine?: boolean;
-  type?: 'cold' | 'warm';
+  type?: "cold" | "warm";
 }
 
-export function LevelIndicator({
+const BUBBLE_SPECS = [
+  { xFrac: 0.25, yFrac: 0.88, rFrac: 0.06, cls: "pid-bubble-a", dur: "14s", delay: "-2.1s" },
+  { xFrac: 0.48, yFrac: 0.78, rFrac: 0.05, cls: "pid-bubble-b", dur: "16s", delay: "-6.4s" },
+  { xFrac: 0.74, yFrac: 0.84, rFrac: 0.055, cls: "pid-bubble-a", dur: "18s", delay: "-11.2s" },
+  { xFrac: 0.18, yFrac: 0.72, rFrac: 0.042, cls: "pid-bubble-b", dur: "12s", delay: "-4.7s" },
+  { xFrac: 0.64, yFrac: 0.92, rFrac: 0.068, cls: "pid-bubble-a", dur: "15s", delay: "-9.3s" },
+  { xFrac: 0.36, yFrac: 0.68, rFrac: 0.04, cls: "pid-bubble-b", dur: "13s", delay: "-1.5s" }
+] as const;
+
+export const LevelIndicator = React.memo(function LevelIndicator({
   x,
   y,
   value,
@@ -21,76 +30,45 @@ export function LevelIndicator({
   minThreshold = 70,
   warningThreshold = 75,
   showThresholdLine = true,
-  type = 'cold',
+  type = "cold",
 }: LevelIndicatorProps) {
-  const [displayValue, setDisplayValue] = useState(value);
-
-  useEffect(() => {
-    setDisplayValue(value);
-  }, [value]);
-
-  const clampedValue = Math.max(0, Math.min(100, displayValue));
+  const uid = useId().replace(/:/g, "_");
+  const clampedValue = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   const fillHeight = (clampedValue / 100) * h;
   const fillY = y + (h - fillHeight);
 
-  // ── Warna ────────────────────────────────────────────────────────────────────
-  const getColor = () => {
-    if (clampedValue < minThreshold) {
-      // Alarm
-      return type === 'cold' ? "#0044cc" : "#cc0000";
-    }
-    if (clampedValue < warningThreshold) {
-      // Warning
-      return type === 'cold' ? "#0099ff" : "#ff6600";
-    }
-    // Normal
-    return type === 'cold' ? "#00ccff" : "#ff9900";
-  };
+  const color =
+    clampedValue < minThreshold
+      ? type === "cold" ? "#0044cc" : "#cc0000"
+      : clampedValue < warningThreshold
+        ? type === "cold" ? "#0099ff" : "#ff6600"
+        : type === "cold" ? "#00ccff" : "#ff9900";
 
-  const getGradientId = () => {
-    const prefix = type === 'cold' ? 'cold' : 'warm';
-    if (clampedValue < minThreshold) return `grad-${prefix}-alarm`;
-    if (clampedValue < warningThreshold) return `grad-${prefix}-warning`;
-    return `grad-${prefix}-normal`;
-  };
+  const highlightColor =
+    clampedValue < minThreshold
+      ? type === "cold" ? "#4488ff" : "#ff4444"
+      : clampedValue < warningThreshold
+        ? type === "cold" ? "#66bbff" : "#ff8844"
+        : type === "cold" ? "#aaddff" : "#ffcc55";
 
-  const getHighlightColor = () => {
-    if (clampedValue < minThreshold) {
-      return type === 'cold' ? "#4488ff" : "#ff4444";
-    }
-    if (clampedValue < warningThreshold) {
-      return type === 'cold' ? "#66bbff" : "#ff8844";
-    }
-    return type === 'cold' ? "#aaddff" : "#ffcc55";
-  };
+  const gradientStops =
+    type === "cold"
+      ? clampedValue < minThreshold
+        ? { stop1: "#4488ff", stop2: "#0044cc" }
+        : clampedValue < warningThreshold
+          ? { stop1: "#66bbff", stop2: "#0099ff" }
+          : { stop1: "#aaddff", stop2: "#00ccff" }
+      : clampedValue < minThreshold
+        ? { stop1: "#ff4444", stop2: "#cc0000" }
+        : clampedValue < warningThreshold
+          ? { stop1: "#ff8844", stop2: "#ff6600" }
+          : { stop1: "#ffcc55", stop2: "#ff9900" };
 
-  const color = getColor();
-  const gradIdUnique = `${getGradientId()}-${Math.random().toString(36).substr(2, 9)}`;
-  const clipId = `clip-level-${Math.random().toString(36).substr(2, 9)}`;
-
+  // Stable IDs per component instance (never regenerated on telemetry ticks)
+  const gradId = `lvl_grad_${uid}`;
+  const clipId = `lvl_clip_${uid}`;
   const borderRadius = Math.max(1, w * 0.08);
   const borderWidth = Math.max(1, w * 0.03);
-
-  // ── Gradient Stops ──────────────────────────────────────────────────────────
-  const getGradientStops = () => {
-    if (type === 'cold') {
-      if (clampedValue < minThreshold) return { stop1: "#4488ff", stop2: "#0044cc" };
-      if (clampedValue < warningThreshold) return { stop1: "#66bbff", stop2: "#0099ff" };
-      return { stop1: "#aaddff", stop2: "#00ccff" };
-    } else {
-      // Warm tetap pakai warna panas
-      if (clampedValue < minThreshold) return { stop1: "#ff4444", stop2: "#cc0000" };
-      if (clampedValue < warningThreshold) return { stop1: "#ff8844", stop2: "#ff6600" };
-      return { stop1: "#ffcc55", stop2: "#ff9900" };
-    }
-  };
-
-  const gradientStops = getGradientStops();
-
-  // ── Generate random negative delay untuk setiap bubble ─────────────────────
-  const getRandomNegativeDelay = (duration: number) => {
-    return `-${(Math.random() * duration).toFixed(2)}s`;
-  };
 
   return (
     <g>
@@ -99,59 +77,10 @@ export function LevelIndicator({
           <rect x={x} y={y} width={w} height={h} rx={borderRadius} />
         </clipPath>
 
-        <linearGradient id={gradIdUnique} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" style={{ stopColor: gradientStops.stop1, stopOpacity: 0.3 }} />
-          <stop offset="100%" style={{ stopColor: gradientStops.stop2, stopOpacity: 1 }} />
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor={gradientStops.stop1} stopOpacity={0.3} />
+          <stop offset="100%" stopColor={gradientStops.stop2} stopOpacity={1} />
         </linearGradient>
-
-        <style>{`
-          /* ── Bubble Lambat dengan Gerakan Menyamping ── */
-          @keyframes bubbleRise1 {
-            0%   { opacity: 0.9; transform: translateY(0)    translateX(0); }
-            25%  { opacity: 0.9; transform: translateY(-30%) translateX(${w * 0.15}px); }
-            50%  { opacity: 0.8; transform: translateY(-60%) translateX(${-w * 0.1}px); }
-            75%  { opacity: 0.5; transform: translateY(-85%) translateX(${w * 0.12}px); }
-            100% { opacity: 0;   transform: translateY(-100%) translateX(${w * 0.05}px); }
-          }
-          @keyframes bubbleRise2 {
-            0%   { opacity: 0.8; transform: translateY(0)    translateX(0); }
-            30%  { opacity: 0.8; transform: translateY(-35%) translateX(${-w * 0.12}px); }
-            60%  { opacity: 0.6; transform: translateY(-70%) translateX(${w * 0.08}px); }
-            100% { opacity: 0;   transform: translateY(-100%) translateX(${-w * 0.06}px); }
-          }
-          @keyframes bubbleRise3 {
-            0%   { opacity: 0.9; transform: translateY(0)    translateX(0); }
-            20%  { opacity: 0.9; transform: translateY(-25%) translateX(${w * 0.1}px); }
-            50%  { opacity: 0.7; transform: translateY(-60%) translateX(${-w * 0.15}px); }
-            80%  { opacity: 0.4; transform: translateY(-85%) translateX(${w * 0.08}px); }
-            100% { opacity: 0;   transform: translateY(-100%) translateX(${-w * 0.04}px); }
-          }
-          @keyframes bubbleRise4 {
-            0%   { opacity: 0.7; transform: translateY(0)    translateX(0); }
-            35%  { opacity: 0.7; transform: translateY(-40%) translateX(${-w * 0.08}px); }
-            70%  { opacity: 0.5; transform: translateY(-75%) translateX(${w * 0.2}px); }
-            100% { opacity: 0;   transform: translateY(-100%) translateX(${-w * 0.03}px); }
-          }
-          @keyframes bubbleRise5 {
-            0%   { opacity: 0.9; transform: translateY(0)    translateX(0); }
-            30%  { opacity: 0.9; transform: translateY(-30%) translateX(${w * 0.2}px); }
-            60%  { opacity: 0.6; transform: translateY(-65%) translateX(${-w * 0.1}px); }
-            100% { opacity: 0;   transform: translateY(-100%) translateX(${w * 0.15}px); }
-          }
-          @keyframes bubbleRise6 {
-            0%   { opacity: 0.8; transform: translateY(0)    translateX(0); }
-            25%  { opacity: 0.8; transform: translateY(-30%) translateX(${-w * 0.2}px); }
-            55%  { opacity: 0.6; transform: translateY(-65%) translateX(${w * 0.1}px); }
-            100% { opacity: 0;   transform: translateY(-100%) translateX(${-w * 0.12}px); }
-          }
-
-          @keyframes shimmer {
-            0%, 100% { opacity: 0.15; }
-            50% { opacity: 0.5; }
-          }
-
-          .liquid-shimmer { animation: shimmer 3s ease-in-out infinite; }
-        `}</style>
       </defs>
 
       {/* Container border */}
@@ -183,92 +112,43 @@ export function LevelIndicator({
       {/* Liquid fill */}
       {clampedValue > 0 && (
         <g clipPath={`url(#${clipId})`}>
-          {/* Base liquid */}
           <rect
             x={x}
             y={fillY}
             width={w}
             height={fillHeight}
-            fill={`url(#${gradIdUnique})`}
+            fill={`url(#${gradId})`}
+            style={{ transition: "y 0.55s ease, height 0.55s ease" }}
           />
 
-          {/* Shimmer overlay (untuk kedua jenis) */}
           <rect
             x={x}
             y={fillY}
             width={w}
             height={fillHeight}
-            fill={getHighlightColor()}
-            className="liquid-shimmer"
+            fill={highlightColor}
+            className="pid-liquid-shimmer"
+            style={{ transition: "y 0.55s ease, height 0.55s ease" }}
           />
 
-          {/* ── 6 BUBBLE UNTUK WARM (random start, lambat & menyamping) ── */}
-          {type === 'warm' && (
-            <>
+          {/* Warm tank rising bubbles using GPU-composited global CSS keyframes */}
+          {type === "warm" &&
+            BUBBLE_SPECS.map((b, idx) => (
               <circle
-                cx={x + w * 0.25}
-                cy={fillY + fillHeight * 0.85}
-                r={Math.max(0.8, w * 0.07)}
+                key={idx}
+                cx={x + w * b.xFrac}
+                cy={y + h * b.yFrac}
+                r={Math.max(0.8, w * b.rFrac)}
                 fill="#ffffff"
+                className={b.cls}
                 style={{
-                  animation: `bubbleRise1 14s ease-out infinite`,
-                  animationDelay: getRandomNegativeDelay(14),
+                  animationDuration: b.dur,
+                  animationDelay: b.delay,
                 }}
               />
-              <circle
-                cx={x + w * 0.45}
-                cy={fillY + fillHeight * 0.65}
-                r={Math.max(0.6, w * 0.055)}
-                fill="#ffffff"
-                style={{
-                  animation: `bubbleRise2 16s ease-out infinite`,
-                  animationDelay: getRandomNegativeDelay(16),
-                }}
-              />
-              <circle
-                cx={x + w * 0.75}
-                cy={fillY + fillHeight * 0.75}
-                r={Math.max(0.7, w * 0.06)}
-                fill="#ffffff"
-                style={{
-                  animation: `bubbleRise3 18s ease-out infinite`,
-                  animationDelay: getRandomNegativeDelay(18),
-                }}
-              />
-              <circle
-                cx={x + w * 0.15}
-                cy={fillY + fillHeight * 0.55}
-                r={Math.max(0.5, w * 0.045)}
-                fill="#ffffff"
-                style={{
-                  animation: `bubbleRise4 12s ease-out infinite`,
-                  animationDelay: getRandomNegativeDelay(12),
-                }}
-              />
-              <circle
-                cx={x + w * 0.65}
-                cy={fillY + fillHeight * 0.95}
-                r={Math.max(0.9, w * 0.08)}
-                fill="#ffffff"
-                style={{
-                  animation: `bubbleRise5 15s ease-out infinite`,
-                  animationDelay: getRandomNegativeDelay(15),
-                }}
-              />
-              <circle
-                cx={x + w * 0.35}
-                cy={fillY + fillHeight * 0.45}
-                r={Math.max(0.5, w * 0.04)}
-                fill="#ffffff"
-                style={{
-                  animation: `bubbleRise6 13s ease-out infinite`,
-                  animationDelay: getRandomNegativeDelay(13),
-                }}
-              />
-            </>
-          )}
+            ))}
         </g>
       )}
     </g>
   );
-}
+});

@@ -182,6 +182,121 @@ function computeOverlapSeconds(segStartMs: number, segEndMs: number, winStartMs:
   return e > s ? (e - s) / 1000 : 0;
 }
 
+/**
+ * Sweep-line interval union on sorted or unsorted [startMs, endMs] intervals.
+ * Guarantees mathematically zero double-counting even if concurrent processes ever write overlapping sessions.
+ */
+function mergeIntervalsMs(intervals: Array<[number, number]>): Array<[number, number]> {
+  if (intervals.length <= 1) return intervals;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const [curS, curE] = sorted[i];
+    const last = merged[merged.length - 1];
+    if (curS <= last[1]) {
+      if (curE > last[1]) last[1] = curE;
+    } else {
+      merged.push([curS, curE]);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Idempotent DB cleanup: merges any genuinely overlapping closed rows (`started_at < prev_ended_at`)
+ * for the same `tag_id` in `equipment_run_sessions`, recalculating exact wall duration so the DB
+ * itself stores strictly disjoint, accurate ON->OFF intervals.
+ */
+export async function deduplicateOverlappingRunSessions(
+  poolArg?: ReturnType<typeof getPostgresPool>
+): Promise<{ tagsCleaned: number; mergedGroups: number; deletedRows: number }> {
+  const pool = poolArg || getPostgresPool();
+  const res = await pool.query(
+    `SELECT
+       id,
+       tag_id,
+       to_char(started_at, 'YYYY-MM-DD HH24:MI:SS') AS started_str,
+       to_char(ended_at, 'YYYY-MM-DD HH24:MI:SS') AS ended_str
+     FROM equipment_run_sessions
+     WHERE ended_at IS NOT NULL
+       AND source <> 'legacy_carryover'
+     ORDER BY tag_id ASC, started_at ASC, id ASC`
+  );
+
+  type RowRec = { id: number; tagId: string; sMs: number; eMs: number };
+  const byTag = new Map<string, RowRec[]>();
+  for (const r of res.rows) {
+    const sMs = wibStampToEpochMs(r.started_str);
+    const eMs = wibStampToEpochMs(r.ended_str);
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
+    const tagId = String(r.tag_id || "");
+    if (!tagId) continue;
+    let list = byTag.get(tagId);
+    if (!list) {
+      list = [];
+      byTag.set(tagId, list);
+    }
+    list.push({ id: Number(r.id), tagId, sMs, eMs });
+  }
+
+  let tagsCleaned = 0;
+  let mergedGroups = 0;
+  let deletedRows = 0;
+
+  for (const [, rows] of byTag.entries()) {
+    if (rows.length <= 1) continue;
+    let tagHadOverlap = false;
+    let i = 0;
+    while (i < rows.length) {
+      let groupStart = rows[i].sMs;
+      let groupEnd = rows[i].eMs;
+      const keepId = rows[i].id;
+      const deleteIds: number[] = [];
+
+      let j = i + 1;
+      while (j < rows.length && rows[j].sMs < groupEnd) {
+        if (rows[j].eMs > groupEnd) groupEnd = rows[j].eMs;
+        deleteIds.push(rows[j].id);
+        j++;
+      }
+
+      if (deleteIds.length > 0) {
+        tagHadOverlap = true;
+        mergedGroups += 1;
+        deletedRows += deleteIds.length;
+        const startStr = formatWibStamp(new Date(groupStart));
+        const endStr = formatWibStamp(new Date(groupEnd));
+        const durSec = Number(Math.max(0, (groupEnd - groupStart) / 1000).toFixed(2));
+
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          await client.query(
+            `UPDATE equipment_run_sessions
+             SET started_at = $1::timestamp, ended_at = $2::timestamp, duration_seconds = $3
+             WHERE id = $4`,
+            [startStr, endStr, durSec, keepId]
+          );
+          await client.query(
+            `DELETE FROM equipment_run_sessions WHERE id = ANY($1::bigint[])`,
+            [deleteIds]
+          );
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      }
+      i = j;
+    }
+    if (tagHadOverlap) tagsCleaned += 1;
+  }
+
+  return { tagsCleaned, mergedGroups, deletedRows };
+}
+
 function toFiniteNum(val: any): number | null {
   if (val === null || val === undefined || val === "") return null;
   const n = Number(val);
@@ -290,6 +405,7 @@ export async function refreshEquipmentTagBase(tagId: string, nowDate: Date = new
     let cyclesToday = 0;
     let latestStart: string | null = null;
     let latestStop: string | null = null;
+    const rawIntervals: Array<[number, number]> = [];
 
     for (const r of res.rows) {
       const src = String(r.source || "");
@@ -302,6 +418,12 @@ export async function refreshEquipmentTagBase(tagId: string, nowDate: Date = new
       const eMs = wibStampToEpochMs(r.ended_str);
       if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
 
+      rawIntervals.push([sMs, eMs]);
+      latestStart = String(r.started_str);
+      latestStop = String(r.ended_str);
+    }
+
+    for (const [sMs, eMs] of mergeIntervalsMs(rawIntervals)) {
       const dur = (eMs - sMs) / 1000;
       sumTotal += dur;
 
@@ -314,9 +436,6 @@ export async function refreshEquipmentTagBase(tagId: string, nowDate: Date = new
       if (ovMonth > 0) {
         sumMonth += ovMonth;
       }
-
-      latestStart = String(r.started_str);
-      latestStop = String(r.ended_str);
     }
 
     state.completedTodaySeconds = sumToday;
@@ -360,10 +479,8 @@ async function refreshAllTagBasesFromDb(nowDate: Date = new Date()): Promise<voi
     {
       unitId: string;
       category: string;
-      sumToday: number;
-      sumMonth: number;
-      sumTotal: number;
-      cyclesToday: number;
+      carryTotal: number;
+      rawIntervals: Array<[number, number]>;
       latestStart: string | null;
       latestStop: string | null;
     }
@@ -377,10 +494,8 @@ async function refreshAllTagBasesFromDb(nowDate: Date = new Date()): Promise<voi
       bucket = {
         unitId: String(r.unit_id || inferEquipmentMetadata(tagId).unitId),
         category: String(r.category || inferEquipmentMetadata(tagId).category),
-        sumToday: 0,
-        sumMonth: 0,
-        sumTotal: 0,
-        cyclesToday: 0,
+        carryTotal: 0,
+        rawIntervals: [],
         latestStart: null,
         latestStop: null
       };
@@ -389,7 +504,7 @@ async function refreshAllTagBasesFromDb(nowDate: Date = new Date()): Promise<voi
 
     const src = String(r.source || "");
     if (src === "legacy_carryover") {
-      bucket.sumTotal += Math.max(0, toFiniteNum(r.duration_seconds) ?? 0);
+      bucket.carryTotal += Math.max(0, toFiniteNum(r.duration_seconds) ?? 0);
       continue;
     }
 
@@ -397,19 +512,7 @@ async function refreshAllTagBasesFromDb(nowDate: Date = new Date()): Promise<voi
     const eMs = wibStampToEpochMs(r.ended_str);
     if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
 
-    const dur = (eMs - sMs) / 1000;
-    bucket.sumTotal += dur;
-
-    const ovToday = computeOverlapSeconds(sMs, eMs, todayStartMs, todayEndMs);
-    if (ovToday > 0) {
-      bucket.sumToday += ovToday;
-      bucket.cyclesToday += 1;
-    }
-    const ovMonth = computeOverlapSeconds(sMs, eMs, monthStartMs, monthEndMs);
-    if (ovMonth > 0) {
-      bucket.sumMonth += ovMonth;
-    }
-
+    bucket.rawIntervals.push([sMs, eMs]);
     bucket.latestStart = String(r.started_str);
     bucket.latestStop = String(r.ended_str);
   }
@@ -417,10 +520,26 @@ async function refreshAllTagBasesFromDb(nowDate: Date = new Date()): Promise<voi
   for (const [tagId, b] of accByTag.entries()) {
     const state = getOrCreateTagState(tagId, b.unitId, b.category);
     if (state.pendingCloseCount > 0) continue;
-    state.completedTodaySeconds = b.sumToday;
-    state.completedMonthSeconds = b.sumMonth;
-    state.completedTotalSeconds = b.sumTotal;
-    state.completedTodayCycles = b.cyclesToday;
+    let sumToday = 0;
+    let sumMonth = 0;
+    let sumTotal = b.carryTotal;
+    let cyclesToday = 0;
+    for (const [sMs, eMs] of mergeIntervalsMs(b.rawIntervals)) {
+      sumTotal += (eMs - sMs) / 1000;
+      const ovToday = computeOverlapSeconds(sMs, eMs, todayStartMs, todayEndMs);
+      if (ovToday > 0) {
+        sumToday += ovToday;
+        cyclesToday += 1;
+      }
+      const ovMonth = computeOverlapSeconds(sMs, eMs, monthStartMs, monthEndMs);
+      if (ovMonth > 0) {
+        sumMonth += ovMonth;
+      }
+    }
+    state.completedTodaySeconds = sumToday;
+    state.completedMonthSeconds = sumMonth;
+    state.completedTotalSeconds = sumTotal;
+    state.completedTodayCycles = cyclesToday;
     state.trackedBaseDateIso = cal.todayIso;
     state.trackedBaseMonthIso = cal.monthIso;
     if (b.latestStart) state.lastKnownStartedAt = b.latestStart;
@@ -882,22 +1001,46 @@ export async function getAllEquipmentRunningHoursMap(nowDate: Date = new Date())
   const res = await pool.query(
     `SELECT
        tag_id,
-       COALESCE(SUM(
-         CASE
-           WHEN source = 'legacy_carryover' THEN GREATEST(0, COALESCE(duration_seconds, 0))
-           WHEN ended_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (ended_at - started_at)))
-           ELSE 0
-         END
-       ), 0)::float AS closed_sec
+       to_char(started_at, 'YYYY-MM-DD HH24:MI:SS') AS started_str,
+       to_char(ended_at, 'YYYY-MM-DD HH24:MI:SS') AS ended_str,
+       duration_seconds::float AS duration_seconds,
+       source
      FROM equipment_run_sessions
-     GROUP BY tag_id`
+     WHERE ended_at IS NOT NULL OR source = 'legacy_carryover'
+     ORDER BY tag_id ASC, started_at ASC`
   );
 
-  const secondsByTag = new Map<string, number>();
+  const carryByTag = new Map<string, number>();
+  const intervalsByTag = new Map<string, Array<[number, number]>>();
   for (const r of res.rows) {
     const tagId = String(r.tag_id || "");
     if (!tagId) continue;
-    secondsByTag.set(tagId, Math.max(0, toFiniteNum(r.closed_sec) ?? 0));
+    if (String(r.source || "") === "legacy_carryover") {
+      carryByTag.set(tagId, (carryByTag.get(tagId) ?? 0) + Math.max(0, toFiniteNum(r.duration_seconds) ?? 0));
+      continue;
+    }
+    const sMs = wibStampToEpochMs(r.started_str);
+    const eMs = wibStampToEpochMs(r.ended_str);
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
+    let list = intervalsByTag.get(tagId);
+    if (!list) {
+      list = [];
+      intervalsByTag.set(tagId, list);
+    }
+    list.push([sMs, eMs]);
+  }
+
+  const secondsByTag = new Map<string, number>();
+  const allDbTags = new Set<string>([...carryByTag.keys(), ...intervalsByTag.keys()]);
+  for (const tagId of allDbTags) {
+    let sec = carryByTag.get(tagId) ?? 0;
+    const ivs = intervalsByTag.get(tagId);
+    if (ivs) {
+      for (const [sMs, eMs] of mergeIntervalsMs(ivs)) {
+        sec += (eMs - sMs) / 1000;
+      }
+    }
+    secondsByTag.set(tagId, Math.max(0, sec));
   }
 
   // Overlay live in-progress sessions and pending-close totals for exact monotonic live values
@@ -1059,6 +1202,7 @@ export async function queryEquipmentMonthlyRunHours(
 
   const state = tagStates.get(tagId);
   const active = state?.activeSession ?? null;
+  const rawSegments: Array<[number, number]> = [];
 
   for (const r of sessionsRes.rows) {
     if (!r.ended_str) {
@@ -1067,16 +1211,25 @@ export async function queryEquipmentMonthlyRunHours(
       }
       const sMs = wibStampToEpochMs(r.started_str);
       const dur = Math.max(0, toFiniteNum(r.duration_seconds) ?? 0);
-      accumulateSegment(sMs, sMs + dur * 1000);
+      if (Number.isFinite(sMs) && dur > 0) rawSegments.push([sMs, sMs + dur * 1000]);
       continue;
     }
     const sMs = wibStampToEpochMs(r.started_str);
     const eMs = wibStampToEpochMs(r.ended_str);
-    accumulateSegment(sMs, eMs);
+    if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs) {
+      rawSegments.push([sMs, eMs]);
+    }
   }
 
   if (active) {
-    accumulateSegment(active.startedAtMs, getActiveEffectiveEndMs(active));
+    const activeEnd = getActiveEffectiveEndMs(active);
+    if (activeEnd > active.startedAtMs) {
+      rawSegments.push([active.startedAtMs, activeEnd]);
+    }
+  }
+
+  for (const [sMs, eMs] of mergeIntervalsMs(rawSegments)) {
+    accumulateSegment(sMs, eMs);
   }
 
   const monthNamesId = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];

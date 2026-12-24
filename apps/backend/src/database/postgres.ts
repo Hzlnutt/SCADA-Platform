@@ -2193,6 +2193,17 @@ export const ensurePostgresTables = async () => {
       logger.warn({ err: err.message }, "Cooling WF1-U3 legacy baseline cleanup deferred");
     }
 
+    // 8. Idempotent interval-union deduplication of any historical overlapping closed sessions in equipment_run_sessions
+    try {
+      const { deduplicateOverlappingRunSessions } = await import("../modules/telemetry/running-hours.service");
+      const dedupRes = await deduplicateOverlappingRunSessions(getPostgresPool());
+      if (dedupRes.deletedRows > 0) {
+        logger.info({ dedupRes }, "Merged historical overlapping equipment_run_sessions intervals cleanly");
+      }
+    } catch (err: any) {
+      logger.warn({ err: err.message }, "Equipment run sessions overlap deduplication deferred");
+    }
+
     logger.info("postgres tables ensured and migrated to NUMERIC successfully");
   } catch (err: any) {
     logger.error({ err }, "failed to ensure postgres tables");

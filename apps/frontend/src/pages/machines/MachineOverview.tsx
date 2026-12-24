@@ -1965,10 +1965,11 @@ function StandardMachineOverview({
           { 
             label: "Ambient Temp", 
             val: typeof liveData.ambientTemp === "number" ? `${liveData.ambientTemp.toFixed(1)} °C` : liveData.ambientTemp, 
-            base:
+            base: typeof liveData.ambientHumidity === "number" ? null : "30.0 °C",
+            subtext:
               typeof liveData.ambientHumidity === "number"
                 ? `RH ${liveData.ambientHumidity.toFixed(0)}%${typeof (liveData as any).ambientIlluminance === "number" ? ` · ${Math.round((liveData as any).ambientIlluminance).toLocaleString("id-ID")} lux` : ""}`
-                : "30.0 °C", 
+                : undefined,
             color: typeof liveData.ambientTemp === "number" ? "text-amber-600 dark:text-amber-400" : liveData.ambientTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-amber-500/10" 
           },
@@ -1999,7 +2000,7 @@ function StandardMachineOverview({
             </div>
             <div className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium">
               <span className={`w-2 h-2 rounded-full shrink-0 ${card.bg}`} />
-              <span>Base: {card.base}</span>
+              <span>{(card as any).subtext ? (card as any).subtext : `Base: ${card.base}`}</span>
             </div>
           </div>
         ))}
@@ -2163,11 +2164,12 @@ function StandardMachineOverview({
                       {
                         label: "Vibra Motor Sirk",
                         value: showVal(ct.data.vibraMotor, "mm/s"),
-                        base:
+                        base: "≤ 4.50 mm/s",
+                        vibAxes:
                           (ct.data as any).vibraAxes &&
                           ((ct.data as any).vibraAxes.x !== null || (ct.data as any).vibraAxes.y !== null || (ct.data as any).vibraAxes.z !== null)
-                            ? `X ${(ct.data as any).vibraAxes.x ?? "—"} · Y ${(ct.data as any).vibraAxes.y ?? "—"} · Z ${(ct.data as any).vibraAxes.z ?? "—"}${(ct.data as any).vibraAxes.temp !== null ? ` · ${(ct.data as any).vibraAxes.temp}°C` : ""}`
-                            : "2.00 mm/s",
+                            ? (ct.data as any).vibraAxes
+                            : null,
                         highlight: isValErr(ct.data.vibraMotor)
                           ? "text-rose-500 font-bold"
                           : typeof ct.data.vibraMotor === "number" && ct.data.vibraMotor >= 7.1
@@ -2177,10 +2179,10 @@ function StandardMachineOverview({
                               : "text-emerald-600 dark:text-emerald-400 font-bold"
                       },
                       { label: "Running Hours", value: typeof ct.data.runningHours === "number" ? `${ct.data.runningHours.toLocaleString()} hrs` : ct.data.runningHours, base: "—", highlight: isValErr(ct.data.runningHours) ? "text-rose-500 font-bold" : "" }
-                    ].map((row, rIdx) => (
+                    ].map((row: any, rIdx) => (
                       <div
                         key={rIdx}
-                        className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-900/50 flex flex-col justify-between"
+                        className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-900/50 flex flex-col justify-between min-w-0"
                       >
                         <span className="text-xs text-[#47729f] dark:text-slate-400 font-semibold">
                           {row.label}
@@ -2188,9 +2190,25 @@ function StandardMachineOverview({
                         <span className={`mt-1 font-bold font-mono text-[15px] ${row.highlight ?? "text-[#002b5c] dark:text-slate-200"}`}>
                           {row.value}
                         </span>
-                        <span className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-                          Base: {row.base}
-                        </span>
+                        {row.vibAxes ? (
+                          <div className="mt-1 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-400 font-mono leading-snug">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="whitespace-nowrap">X {row.vibAxes.x ?? "—"}</span>
+                              <span className="whitespace-nowrap">Y {row.vibAxes.y ?? "—"}</span>
+                              <span className="whitespace-nowrap">Z {row.vibAxes.z ?? "—"}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 text-[10.5px] text-slate-500 dark:text-slate-400">
+                              {row.vibAxes.temp !== null && (
+                                <span className="whitespace-nowrap">Temp: {row.vibAxes.temp}°C</span>
+                              )}
+                              <span className="whitespace-nowrap">Base: {row.base}</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                            Base: {row.base}
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>

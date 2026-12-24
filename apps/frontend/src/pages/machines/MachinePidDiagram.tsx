@@ -358,7 +358,14 @@ export default function MachinePidDiagram() {
         );
 
         if (isMounted) {
-          setApiLiveData(aggregatedData);
+          setApiLiveData((prev) => {
+            try {
+              if (JSON.stringify(prev) === JSON.stringify(aggregatedData)) return prev;
+            } catch {
+              // fall through
+            }
+            return aggregatedData;
+          });
         }
       } finally {
         inFlight = false;
@@ -960,7 +967,7 @@ export default function MachinePidDiagram() {
     return () => clearInterval(rhInterval);
   }, [isPageActive]);
 
-  // 3. Poll latest telemetry every 4 seconds
+  // 3. Fallback latest telemetry sync every 10s (Socket.IO already pushes live 1s updates; avoids triple re-renders)
   useEffect(() => {
     const fetchLatestTelemetry = async () => {
       if (!isPageActive) return;
@@ -980,7 +987,7 @@ export default function MachinePidDiagram() {
       }
     };
     fetchLatestTelemetry();
-    const telInterval = setInterval(fetchLatestTelemetry, 1000);
+    const telInterval = setInterval(fetchLatestTelemetry, 10000);
     return () => clearInterval(telInterval);
   }, [isPageActive]);
 

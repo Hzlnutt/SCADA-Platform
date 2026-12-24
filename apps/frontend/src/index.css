@@ -337,3 +337,96 @@ html.dark .scada-content {
 .scada-content .fixed.inset-0.bg-slate-950\/80 {
   background-color: rgba(2, 6, 23, 0.8);
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   GPU-Accelerated Smooth P&ID SVG Animations (Zero SMIL / Zero Inline <style> Stutter)
+═══════════════════════════════════════════════════════════════════════════ */
+@keyframes pid-flow-fwd {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -30;
+  }
+}
+
+@keyframes pid-flow-rev {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 30;
+  }
+}
+
+.pid-flow-fwd {
+  animation: pid-flow-fwd 0.55s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
+.pid-flow-rev {
+  animation: pid-flow-rev 0.55s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
+@keyframes pid-spin-360 {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pid-spin-smooth {
+  animation: pid-spin-360 1s linear infinite;
+  will-change: transform;
+}
+
+@keyframes pid-stroke-pulse {
+  0%, 100% {
+    stroke: #3a3b3c;
+  }
+  50% {
+    stroke: #00E676;
+  }
+}
+
+.pid-stroke-pulse {
+  animation: pid-stroke-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes pid-liquid-shimmer {
+  0%, 100% {
+    opacity: 0.14;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.pid-liquid-shimmer {
+  animation: pid-liquid-shimmer 3s ease-in-out infinite;
+}
+
+@keyframes pid-bubble-rise-a {
+  0% { opacity: 0.85; transform: translate3d(0, 0, 0); }
+  50% { opacity: 0.7; transform: translate3d(5px, -45px, 0); }
+  100% { opacity: 0; transform: translate3d(-3px, -95px, 0); }
+}
+
+@keyframes pid-bubble-rise-b {
+  0% { opacity: 0.8; transform: translate3d(0, 0, 0); }
+  50% { opacity: 0.65; transform: translate3d(-5px, -48px, 0); }
+  100% { opacity: 0; transform: translate3d(4px, -98px, 0); }
+}
+
+.pid-bubble-a {
+  animation: pid-bubble-rise-a 14s ease-out infinite;
+  will-change: transform, opacity;
+}
+
+.pid-bubble-b {
+  animation: pid-bubble-rise-b 16s ease-out infinite;
+  will-change: transform, opacity;
+}
