@@ -399,7 +399,7 @@ function parseDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer; ext:
 
 function normalizeParamValue(key: CrosscheckParamKey, rawVal: number, rawUnit?: string): number {
   let val = Number(rawVal);
-  if (!Number.isFinite(val)) return rawVal;
+  if (!Number.isFinite(val) || Math.abs(val) >= 1e20) return Number.NaN;
   const u = (rawUnit || "").trim().toLowerCase();
 
   // Status flag (1 = Online, 0 = Offline)
@@ -408,7 +408,9 @@ function normalizeParamValue(key: CrosscheckParamKey, rawVal: number, rawUnit?: 
   }
 
   // Power factor 4-quadrant Schneider normalization (e.g., 1.05 -> 0.95, -0.95 -> 0.95)
+  // Reject IEEE-754 FLT_MAX sentinel / overflow values (|val| > 2.0) as invalid/no-load
   if (key === "power_factor") {
+    if (Math.abs(val) > 2.0) return Number.NaN;
     if (val > 1.0 && val <= 2.0) val = 2.0 - val;
     else if (val < -1.0 && val >= -2.0) val = -2.0 - val;
     val = Math.min(1.0, Math.abs(val));
@@ -1558,6 +1560,20 @@ class PmCrosscheckLocalStore {
         continue;
       }
       const normalized = normalizeParamValue(spec.key, rawNum, spec.unit);
+      if (!Number.isFinite(normalized)) {
+        mapped[spec.key] = {
+          key: spec.key,
+          value: null,
+          isNull: true,
+          unit: spec.unit,
+          rawText: customRawText || `${rawNum} (No-Load / Sentinel)`,
+          confidence: "high",
+          imageId: "__live_endpoint__",
+          imageName: `${label} (${tStamp || nowWib})`,
+          isLiveEndpoint: true
+        };
+        continue;
+      }
       mapped[spec.key] = {
         key: spec.key,
         value: normalized,
@@ -1632,16 +1648,20 @@ class PmCrosscheckLocalStore {
       delete rec.manualOverrides[source]![paramKey];
     } else {
       const normalized = normalizeParamValue(paramKey, value, spec.unit);
-      rec.manualOverrides[source]![paramKey] = {
-        key: paramKey,
-        value: normalized,
-        unit: spec.unit,
-        rawText: `${normalized}${spec.unit ? ` ${spec.unit}` : ""} (Edit Manual)`,
-        confidence: "high",
-        imageId: "__manual__",
-        imageName: "Input / Koreksi Manual",
-        manualOverride: true
-      };
+      if (!Number.isFinite(normalized)) {
+        delete rec.manualOverrides[source]![paramKey];
+      } else {
+        rec.manualOverrides[source]![paramKey] = {
+          key: paramKey,
+          value: normalized,
+          unit: spec.unit,
+          rawText: `${normalized}${spec.unit ? ` ${spec.unit}` : ""} (Edit Manual)`,
+          confidence: "high",
+          imageId: "__manual__",
+          imageName: "Input / Koreksi Manual",
+          manualOverride: true
+        };
+      }
     }
 
     rec.updatedAt = nowWib;
@@ -1774,6 +1794,7 @@ class PmCrosscheckLocalStore {
             if (!Number.isFinite(num)) continue;
 
             const normalized = normalizeParamValue(spec.key, num, p.unit);
+            if (!Number.isFinite(normalized)) continue;
             extracted[spec.key] = {
               key: spec.key,
               value: normalized,

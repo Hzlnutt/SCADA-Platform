@@ -1,6 +1,7 @@
 import { Pool } from "pg";
 import { env } from "../../config/env.config";
 import { logger } from "../../config/logger.config";
+import { normalizePowerFactor, sanitizeIeeeFloat } from "../../core/scheduler";
 import { ensureDynamicPmCatalogLoaded, getCatalogPmIds } from "./pm-health.catalog";
 import type { RawPmReading, SourceTable } from "./pm-health.types";
 
@@ -47,9 +48,7 @@ async function queryReadOnly<T = any>(sql: string, params: any[] = []): Promise<
 }
 
 function toNum(v: unknown): number | null {
-  if (v === null || v === undefined || v === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
+  return sanitizeIeeeFloat(v);
 }
 
 function mapRawRow(row: any, table: SourceTable): RawPmReading {
@@ -66,7 +65,7 @@ function mapRawRow(row: any, table: SourceTable): RawPmReading {
     active_power_total: toNum(row.active_power_total),
     reactive_power_total: toNum(row.reactive_power_total),
     apparent_power_total: toNum(row.apparent_power_total),
-    power_factor: toNum(row.power_factor),
+    power_factor: normalizePowerFactor(row.power_factor),
     frequency: toNum(row.frequency),
     active_energy: toNum(row.active_energy),
     kvah: toNum(row.kvah),
@@ -598,7 +597,7 @@ export async function fetchLatestFullAllPms(): Promise<Record<string, FullPmTele
           active_power_total: toNum(row.active_power_total),
           reactive_power_total: toNum(row.reactive_power_total),
           apparent_power_total: toNum(row.apparent_power_total),
-          power_factor: toNum(row.power_factor),
+          power_factor: normalizePowerFactor(row.power_factor),
           voltage_unbalance: toNum(row.voltage_unbalance),
           current_unbalance: toNum(row.current_unbalance),
           thd_volt_a: toNum(row.thd_volt_a),

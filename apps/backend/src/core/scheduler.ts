@@ -155,13 +155,21 @@ let latestHvacRetainLiveState: HvacRetainLiveState = {
 export const getHvacRetainLiveState = (): HvacRetainLiveState => latestHvacRetainLiveState;
 
 
+// Reject IEEE-754 32-bit float sentinel / overflow values (e.g., Schneider PM5xxx FLT_MAX ±3.4028235e+38 on no-load/invalid register)
+export const sanitizeIeeeFloat = (raw: any): number | null => {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || Math.abs(num) >= 1e20) return null;
+  return num;
+};
+
 export const normalizePowerFactor = (raw: any): number | null => {
-  if (raw === undefined || raw === null || isNaN(Number(raw))) return null;
+  if (raw === undefined || raw === null || raw === "") return null;
   let val = Number(raw);
-  // Rejection of register overflow / corrupted values
-  if (Math.abs(val) > 2.0) return null;
-  // Schneider 4-quadrant IEC 62053 Capacitive (Quadrant 4) decode:
-  // In capacitive mode (leading), PM registers store (2.0 - PF)
+  // Rejection of IEEE-754 FLT_MAX sentinel / register overflow / corrupted values
+  if (!Number.isFinite(val) || Math.abs(val) > 2.0) return null;
+  // Schneider 4-quadrant IEC 62053 Capacitive (Quadrant 2/4) decode:
+  // In capacitive mode (leading), PM registers store (2.0 - PF) or (-2.0 + PF)
   if (val > 1.0 && val <= 2.0) val = 2.0 - val;
   else if (val < -1.0 && val >= -2.0) val = -2.0 - val;
   // Standard signed load/generator convention to scalar magnitude:
@@ -913,8 +921,7 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
       for (const p of prefixList) {
         // Direct key
         if (obj[p] !== undefined && obj[p] !== null && obj[p] !== "") {
-          const num = Number(obj[p]);
-          return Number.isFinite(num) ? num : null;
+          return sanitizeIeeeFloat(obj[p]);
         }
         // With PM suffix e.g. Active_Power_Total_PM327, Active_Power_Total_pm327, Active_Power_Total_327
         const candidateKeys = [
@@ -928,16 +935,15 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
         ];
         for (const ck of candidateKeys) {
           if (obj[ck] !== undefined && obj[ck] !== null && obj[ck] !== "") {
-            const num = Number(obj[ck]);
-            return Number.isFinite(num) ? num : null;
+            return sanitizeIeeeFloat(obj[ck]);
           }
         }
       }
       if (regexFallback) {
         for (const k of Object.keys(obj)) {
           if (regexFallback.test(k) && obj[k] !== undefined && obj[k] !== null && obj[k] !== "") {
-            const num = Number(obj[k]);
-            if (Number.isFinite(num)) return num;
+            const num = sanitizeIeeeFloat(obj[k]);
+            if (num !== null) return num;
           }
         }
       }
@@ -968,7 +974,7 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
 
     const pmStatus = getStatus();
 
-    // Pure raw pass-through: store exact values directly from Ignition endpoint JSON without sanitization, rescaling, or offline overrides
+    // Pass actual endpoint values through while filtering IEEE-754 FLT_MAX sentinels & decoding 4-quadrant Schneider PF
     return {
       t_stamp: ts,
       group_id: groupId,
@@ -989,7 +995,7 @@ export const parseEwApi = (data: any, ts: Date, groupId: string): ElectricPmReco
       active_power_total: getVal(["Active_Power_Total", "Active_Power", "ActivePower", "KW", "kW", "kw", "Power", "Power_Total"]),
       reactive_power_total: getVal(["Reactive_Power_Total", "Reactive_Power"]),
       apparent_power_total: getVal(["Apparent_Power_Total", "Apparent_Power"]),
-      power_factor: getVal(["Power_Factor", "PF"]),
+      power_factor: normalizePowerFactor(getVal(["Power_Factor", "PF"])),
       voltage_unbalance: getVal(["Volatage_Unbalance", "Voltage_Unbalance"]),
       current_unbalance: getVal(["Current_Umbalance", "Current_Unbalance"]),
       thd_volt_a: getVal(["THD_Volt_A"]),
@@ -4121,19 +4127,26 @@ export const runElectricityRollupAndCleanup = async () => {
             AVG(current_a) as current_a,
             AVG(current_b) as current_b,
             AVG(current_c) as current_c,
-            AVG(frequency) as frequency,
-            AVG(active_power_total) as active_power_total,
-            AVG(reactive_power_total) as reactive_power_total,
-            AVG(apparent_power_total) as apparent_power_total,
-            ROUND(AVG(power_factor) FILTER (WHERE power_factor IS NOT NULL AND power_factor != 'NaN'::numeric)::numeric, 5) as power_factor,
-            AVG(voltage_unbalance) as voltage_unbalance,
-            AVG(current_unbalance) as current_unbalance,
-            AVG(thd_volt_a) as thd_volt_a,
-            AVG(thd_volt_b) as thd_volt_b,
-            AVG(thd_volt_c) as thd_volt_c,
-            AVG(thd_current_a) as thd_current_a,
-            AVG(thd_current_b) as thd_current_b,
-            AVG(thd_current_c) as thd_current_c,
+            AVG(frequency) FILTER (WHERE frequency IS NOT NULL AND ABS(frequency) < 1e20) as frequency,
+            AVG(active_power_total) FILTER (WHERE active_power_total IS NOT NULL AND ABS(active_power_total) < 1e20) as active_power_total,
+            AVG(reactive_power_total) FILTER (WHERE reactive_power_total IS NOT NULL AND ABS(reactive_power_total) < 1e20) as reactive_power_total,
+            AVG(apparent_power_total) FILTER (WHERE apparent_power_total IS NOT NULL AND ABS(apparent_power_total) < 1e20) as apparent_power_total,
+            ROUND(AVG(
+              CASE
+                WHEN ABS(power_factor) > 2.0 THEN NULL
+                WHEN power_factor > 1.0 THEN 2.0 - power_factor
+                WHEN power_factor < -1.0 THEN ABS(-2.0 - power_factor)
+                ELSE ABS(power_factor)
+              END
+            ) FILTER (WHERE power_factor IS NOT NULL AND power_factor != 'NaN'::numeric AND ABS(power_factor) <= 2.0)::numeric, 3) as power_factor,
+            AVG(voltage_unbalance) FILTER (WHERE voltage_unbalance IS NOT NULL AND ABS(voltage_unbalance) < 1e20) as voltage_unbalance,
+            AVG(current_unbalance) FILTER (WHERE current_unbalance IS NOT NULL AND ABS(current_unbalance) < 1e20) as current_unbalance,
+            AVG(thd_volt_a) FILTER (WHERE thd_volt_a IS NOT NULL AND ABS(thd_volt_a) < 1e20) as thd_volt_a,
+            AVG(thd_volt_b) FILTER (WHERE thd_volt_b IS NOT NULL AND ABS(thd_volt_b) < 1e20) as thd_volt_b,
+            AVG(thd_volt_c) FILTER (WHERE thd_volt_c IS NOT NULL AND ABS(thd_volt_c) < 1e20) as thd_volt_c,
+            AVG(thd_current_a) FILTER (WHERE thd_current_a IS NOT NULL AND ABS(thd_current_a) < 1e20) as thd_current_a,
+            AVG(thd_current_b) FILTER (WHERE thd_current_b IS NOT NULL AND ABS(thd_current_b) < 1e20) as thd_current_b,
+            AVG(thd_current_c) FILTER (WHERE thd_current_c IS NOT NULL AND ABS(thd_current_c) < 1e20) as thd_current_c,
             (ARRAY_AGG(active_energy ORDER BY t_stamp ASC) FILTER (WHERE active_energy IS NOT NULL))[1] as active_energy,
             (ARRAY_AGG(kvarh ORDER BY t_stamp ASC) FILTER (WHERE kvarh IS NOT NULL))[1] as kvarh,
             (ARRAY_AGG(kvah ORDER BY t_stamp ASC) FILTER (WHERE kvah IS NOT NULL))[1] as kvah

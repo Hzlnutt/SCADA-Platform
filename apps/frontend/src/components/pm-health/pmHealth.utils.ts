@@ -8,11 +8,25 @@ import type {
 } from "./pmHealth.types";
 
 export function fmtNumber(val: number | null | undefined, digits = 2): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  if (val === null || val === undefined || !Number.isFinite(val) || Math.abs(val) >= 1e20) return "—";
   return val.toLocaleString("id-ID", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits
   });
+}
+
+/**
+ * Decodes Schneider PM5xxx 4-quadrant IEC 62053 Power Factor into standard [0.000, 1.000]
+ * and rejects IEEE-754 FLT_MAX sentinel / overflow values (e.g. 3.4028235e+38 on no-load).
+ */
+export function normalizePfDisplay(val: number | null | undefined): number | null {
+  if (val === null || val === undefined) return null;
+  let num = Number(val);
+  if (!Number.isFinite(num) || Math.abs(num) > 2.0) return null;
+  if (num > 1.0 && num <= 2.0) num = 2.0 - num;
+  else if (num < -1.0 && num >= -2.0) num = -2.0 - num;
+  num = Math.min(1.0, Math.abs(num));
+  return Number(num.toFixed(3));
 }
 
 export function fmtDelta(val: number | null | undefined, unit = "kWh"): string {

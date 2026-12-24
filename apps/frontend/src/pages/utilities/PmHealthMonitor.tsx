@@ -29,6 +29,7 @@ import {
   getDaysAgoIso,
   getEmptyChecklistItem,
   getLocalTodayIso,
+  normalizePfDisplay,
   resolveSimplePmStatus,
   simpleStatusMeta,
   sourceTableShort
@@ -1699,7 +1700,7 @@ export default function PmHealthMonitor() {
                       const kvaVal = live?.apparent_power_total ?? null;
                       const kvarVal = live?.reactive_power_total ?? null;
                       const vllVal = live?.volt_ll ?? pm.latestVoltLl;
-                      const pfVal = live?.power_factor ?? pm.latestPowerFactor;
+                      const pfVal = normalizePfDisplay(live?.power_factor ?? pm.latestPowerFactor);
                       const freqVal = live?.frequency ?? null;
 
                       return (
@@ -1944,7 +1945,7 @@ export default function PmHealthMonitor() {
                     const energyVal = live?.active_energy ?? pm.latestEnergy;
                     const kwVal = live?.active_power_total ?? pm.latestPowerKw;
                     const vllVal = live?.volt_ll ?? pm.latestVoltLl;
-                    const pfVal = live?.power_factor ?? pm.latestPowerFactor;
+                    const pfVal = normalizePfDisplay(live?.power_factor ?? pm.latestPowerFactor);
                     const freqVal = live?.frequency ?? null;
 
                     return (

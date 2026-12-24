@@ -500,10 +500,14 @@ export const RealtimePowerConsumption: React.FC = () => {
           telemetry?.apparent_power_total !== null && telemetry?.apparent_power_total !== undefined
             ? Math.max(0, Number(telemetry.apparent_power_total))
             : 0;
-        const pf =
-          telemetry?.power_factor !== null && telemetry?.power_factor !== undefined
-            ? Math.abs(Number(telemetry.power_factor))
-            : 0;
+        const pf = (() => {
+          if (telemetry?.power_factor === null || telemetry?.power_factor === undefined) return 0;
+          let v = Number(telemetry.power_factor);
+          if (!Number.isFinite(v) || Math.abs(v) > 2.0) return 0;
+          if (v > 1.0 && v <= 2.0) v = 2.0 - v;
+          else if (v < -1.0 && v >= -2.0) v = -2.0 - v;
+          return Number(Math.min(1.0, Math.abs(v)).toFixed(3));
+        })();
         const volt =
           telemetry?.volt_ll ?? telemetry?.volt_ab ?? telemetry?.volt_bc ?? telemetry?.volt_ca ?? 0;
         const online = Boolean(telemetry?.status);

@@ -2086,6 +2086,49 @@ export const ensurePostgresTables = async () => {
     } catch (err: any) {
       logger.warn({ err: err.message }, "Big Data tables startup check deferred");
     }
+
+    // 6. Idempotent cleanup of IEEE-754 FLT_MAX (±3.4028e+38) sentinels & raw 4-quadrant Schneider PF registers
+    try {
+      const sentinelCols = [
+        "volt_ab", "volt_bc", "volt_ca", "volt_ll", "volt_an", "volt_bn", "volt_cn", "volt_ln",
+        "current_a", "current_b", "current_c", "frequency",
+        "active_power_total", "reactive_power_total", "apparent_power_total",
+        "voltage_unbalance", "current_unbalance",
+        "thd_volt_a", "thd_volt_b", "thd_volt_c",
+        "thd_current_a", "thd_current_b", "thd_current_c"
+      ];
+      for (const tbl of ["electric_pm_telemetry", "electric_pm_telemetry_minute"]) {
+        const setClauses = sentinelCols
+          .map((c) => `${c} = CASE WHEN ABS(${c}) >= 1e20 THEN NULL ELSE ${c} END`)
+          .join(", ");
+        const whereAny = sentinelCols.map((c) => `ABS(${c}) >= 1e20`).join(" OR ");
+        await pool.query(`UPDATE ${tbl} SET ${setClauses} WHERE ${whereAny}`);
+      }
+
+      const pfTables = [
+        "electric_pm_telemetry",
+        "electric_pm_telemetry_minute",
+        "electric_trafo_rolling_3s",
+        "electric_pln_telemetry"
+      ];
+      for (const tbl of pfTables) {
+        await pool.query(`
+          UPDATE ${tbl}
+          SET power_factor = CASE
+            WHEN ABS(power_factor) > 2.0 THEN NULL
+            WHEN power_factor > 1.0 THEN ROUND((2.0 - power_factor)::numeric, 3)
+            WHEN power_factor < -1.0 THEN ROUND(ABS(-2.0 - power_factor)::numeric, 3)
+            ELSE ROUND(ABS(power_factor)::numeric, 3)
+          END
+          WHERE power_factor IS NOT NULL
+            AND (power_factor < 0 OR power_factor > 1.0)
+        `);
+      }
+      logger.info("Power meter IEEE-754 sentinels & 4-quadrant PF normalization verified");
+    } catch (err: any) {
+      logger.warn({ err: err.message }, "Power meter PF/sentinel startup cleanup deferred");
+    }
+
     logger.info("postgres tables ensured and migrated to NUMERIC successfully");
   } catch (err: any) {
     logger.error({ err }, "failed to ensure postgres tables");

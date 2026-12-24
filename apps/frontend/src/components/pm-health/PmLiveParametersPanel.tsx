@@ -1,6 +1,6 @@
 import { memo } from "react";
 import type { LivePmTelemetryItem, SimplePmStatus } from "./pmHealth.types";
-import { fmtNumber, simpleStatusMeta } from "./pmHealth.utils";
+import { fmtNumber, normalizePfDisplay, simpleStatusMeta } from "./pmHealth.utils";
 
 interface PmLiveParametersPanelProps {
   pmId: string;
@@ -62,7 +62,11 @@ function ParamRow({ row, hasLiveItem }: { row: ParamRowDef; hasLiveItem: boolean
     );
   }
 
-  const hasValue = row.value !== null && row.value !== undefined && Number.isFinite(row.value);
+  const hasValue =
+    row.value !== null &&
+    row.value !== undefined &&
+    Number.isFinite(row.value) &&
+    Math.abs(row.value) < 1e20;
   const anomalous = hasValue && isAnomalousMagnitude(row.value as number);
   const formatted = hasValue ? formatRawLiveNumber(row.value, row.digits ?? 2) : "—";
 
@@ -121,7 +125,7 @@ export const PmLiveParametersPanel = memo(function PmLiveParametersPanel({
     { label: "Active Power", value: liveItem?.active_power_total, unit: "kW", digits: 2, highlight: true },
     { label: "Reactive Power", value: liveItem?.reactive_power_total, unit: "kVAR", digits: 2 },
     { label: "Apparent Power", value: liveItem?.apparent_power_total, unit: "kVA", digits: 2 },
-    { label: "Power Factor", value: liveItem?.power_factor, unit: "", digits: 3 }
+    { label: "Power Factor", value: normalizePfDisplay(liveItem?.power_factor), unit: "", digits: 3 }
   ];
 
   const voltageRows: ParamRowDef[] = [

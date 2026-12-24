@@ -221,9 +221,14 @@ function mapPmToTransformer(
     ? Number(Number(pm.apparent_power_total).toFixed(1))
     : null;
 
-  const powerFactor = pm.power_factor !== null && pm.power_factor !== undefined
-    ? Number(pm.power_factor)
-    : null;
+  const powerFactor = (() => {
+    if (pm.power_factor === null || pm.power_factor === undefined) return null;
+    let v = Number(pm.power_factor);
+    if (!Number.isFinite(v) || Math.abs(v) > 2.0) return null;
+    if (v > 1.0 && v <= 2.0) v = 2.0 - v;
+    else if (v < -1.0 && v >= -2.0) v = -2.0 - v;
+    return Number(Math.min(1.0, Math.abs(v)).toFixed(3));
+  })();
 
   const frequencyHz = pm.frequency !== null && pm.frequency !== undefined
     ? Number(Number(pm.frequency).toFixed(2))

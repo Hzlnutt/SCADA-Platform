@@ -14,8 +14,10 @@ import {
   formatMinuteString,
   getLatestEwLiveRecords,
   getSyncedNow,
+  normalizePowerFactor,
   parseEwApi,
   refreshDynamicCustomPmSources,
+  sanitizeIeeeFloat,
   updateLatestPmRecords,
   type ElectricPmRecord
 } from "../../core/scheduler";
@@ -288,7 +290,7 @@ function hasAnyNumericLiveValue(r: ElectricPmRecord): boolean {
 
 function mapLiveRecordToFullRow(r: ElectricPmRecord): FullPmTelemetryRow {
   const toOptNum = (v: number | null | undefined): number | null =>
-    typeof v === "number" && Number.isFinite(v) ? v : null;
+    sanitizeIeeeFloat(v);
   return {
     pm_id: String(r.pm_id || "").trim().toUpperCase(),
     group_id: String(r.group_id || ""),
@@ -309,7 +311,7 @@ function mapLiveRecordToFullRow(r: ElectricPmRecord): FullPmTelemetryRow {
     active_power_total: toOptNum(r.active_power_total),
     reactive_power_total: toOptNum(r.reactive_power_total),
     apparent_power_total: toOptNum(r.apparent_power_total),
-    power_factor: toOptNum(r.power_factor),
+    power_factor: normalizePowerFactor(r.power_factor),
     voltage_unbalance: toOptNum(r.voltage_unbalance),
     current_unbalance: toOptNum(r.current_unbalance),
     thd_volt_a: toOptNum(r.thd_volt_a),
