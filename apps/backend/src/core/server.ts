@@ -7,6 +7,7 @@ import { createApp } from "./app";
 import { startScheduler } from "./scheduler";
 import { startRawWaterPoller } from "../services/raw-water.service";
 import { initEquipmentRunHoursTracker } from "../modules/telemetry/running-hours.service";
+import { initMachineProcessDurationTracker } from "../modules/telemetry/process-duration.service";
 import { initWaterPm293RunHoursTracker } from "../services/water-pm293.service";
 import { createSocketServer } from "./socket";
 import { startDummyGenerator } from "../services/dummy.generator";
@@ -20,6 +21,7 @@ const start = async () => {
   await ensureMongoCollections();
   await ensurePostgresTables();
   await initEquipmentRunHoursTracker();
+  await initMachineProcessDurationTracker();
   void initWaterPm293RunHoursTracker();
   startScheduler();
   startRawWaterPoller();

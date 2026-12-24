@@ -15,6 +15,7 @@ import {
 } from "../../components/electricity/pltsWeatherChart";
 import coolingSt3Data from "../../data/cooling_st3_data.json";
 import { getJson } from "../../services/api.client";
+import { logMachineAudit } from "../../services/audit.client";
 import { getSocket } from "../../services/socket.service";
 import Warehouse7TrendAnalysis from "./Warehouse7TrendAnalysis";
 
@@ -1786,6 +1787,13 @@ function StandardMachineStatistics() {
           : `${unitId}-parameters-${exportStart}-to-${exportEnd}.xlsx`;
 
         writeFile(workbook, fileName);
+        logMachineAudit(unitId, "export.excel_parameter", {
+          fileName,
+          parameters: targets,
+          dateRange: `${exportStart} s/d ${exportEnd}`,
+          rowCount: rows.length,
+          description: `Export Excel parameter (${targets.join(", ")}) rentang ${exportStart} s/d ${exportEnd}`
+        });
         setShowExportModal(false);
       } catch (err) {
         console.error("Export failed:", err);
@@ -1862,7 +1870,15 @@ function StandardMachineStatistics() {
         const worksheet = utils.json_to_sheet(rows);
         const workbook = utils.book_new();
         utils.book_append_sheet(workbook, worksheet, "Vibration History");
-        writeFile(workbook, `vibration-${selectedEq.toLowerCase().replace(/\s+/g, "-")}-${exportStart}-to-${exportEnd}.xlsx`);
+        const vibFileName = `vibration-${selectedEq.toLowerCase().replace(/\s+/g, "-")}-${exportStart}-to-${exportEnd}.xlsx`;
+        writeFile(workbook, vibFileName);
+        logMachineAudit(unitId, "export.excel_vibration", {
+          fileName: vibFileName,
+          equipment: selectedEq,
+          dateRange: `${exportStart} s/d ${exportEnd}`,
+          rowCount: rows.length,
+          description: `Export Excel data vibrasi ${selectedEq} rentang ${exportStart} s/d ${exportEnd}`
+        });
         setShowExportModal(false);
       } catch (err) {
         console.error("Vibration export failed:", err);

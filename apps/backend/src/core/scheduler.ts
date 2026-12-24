@@ -20,6 +20,11 @@ import {
 } from "../modules/pm-health/pm-health.catalog";
 import { updateAndBroadcastWaterPm293Live } from "../services/water-pm293.service";
 import {
+  extractJumoBatchNumberFromRaw,
+  parseJumoPiecesAndLot,
+  recordMachineProcessTick
+} from "../modules/telemetry/process-duration.service";
+import {
   GAS_PB_BAR,
   GAS_TB_C,
   GAS_K_COEFF,
@@ -6130,6 +6135,40 @@ export const startCoolingTowerPolling = () => {
 
       // Emit directly via WebSocket
       const hasAnyData = Object.keys(urlDataMap).length > 0;
+
+      // Record 24/7 ST-3 Process Duration (HEATING / STERIL / COOLING / STANDBY) + Jumo Batch/Pieces/LOT in PostgreSQL
+      const st3HeatingVal = getStatusVal("cooling-water/st3_heating");
+      const st3CoolingVal = getStatusVal("cooling-water/st3_cooling");
+      const st3SterilVal = getStatusVal("cooling-water/st3_steril");
+      const isSt3Online =
+        hasAnyData && (st3HeatingVal !== null || st3CoolingVal !== null || st3SterilVal !== null);
+      const st3Phase =
+        st3HeatingVal === 1
+          ? "HEATING"
+          : st3CoolingVal === 1
+            ? "COOLING"
+            : st3SterilVal === 1
+              ? "STERIL"
+              : "STANDBY";
+      const { jumoPieces: st3JumoPieces, lot: st3Lot } = parseJumoPiecesAndLot(
+        getVal("cooling-water/jumo_pieces")
+      );
+      const st3JumoBatchNumber = extractJumoBatchNumberFromRaw(urlDataMap[defaultUrl]);
+
+      recordMachineProcessTick({
+        unitId: "cooling-water-1",
+        machineCode: "ST-3",
+        isOnline: isSt3Online,
+        phase: st3Phase,
+        jumoBatchNumber: st3JumoBatchNumber,
+        jumoPieces: st3JumoPieces,
+        lot: st3Lot,
+        timestamp: ts,
+        source: "live_1s",
+        offlineGraceMs: 10_000,
+        maxTickGapMs: 20_000
+      });
+
       if (hasAnyData) {
         const p11VibMetrics: CoolingVibrationMetricsInput = {
           xSpeed: p11XSpeed,
@@ -6196,6 +6235,16 @@ export const startCoolingTowerPolling = () => {
         }
       }
     } catch (err: any) {
+      recordMachineProcessTick({
+        unitId: "cooling-water-1",
+        machineCode: "ST-3",
+        isOnline: false,
+        phase: "STANDBY",
+        timestamp: getSyncedNow(),
+        source: "live_1s",
+        offlineGraceMs: 10_000,
+        maxTickGapMs: 20_000
+      });
       const io = getSocketServer();
       if (io) {
         io.emit("cooling_tower:update", {

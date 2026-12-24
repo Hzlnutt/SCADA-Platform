@@ -20,10 +20,12 @@ import { computeGasMmbtu } from "../../utils/gasFormula";
 import { getIncomingTrend1hFromDb } from "./electricity.analytics";
 import { buildMaskedReportColumnSql, getReportCategoryParams, ReportTelemetryColumn } from "./report-parameter-cutoffs";
 import {
+  getAllEquipmentRunningHoursDetailedMap,
   getAllEquipmentRunningHoursMap,
   getWibCalendarParts,
   queryEquipmentMonthlyRunHours
 } from "../telemetry/running-hours.service";
+import { getMachineProcessDurations } from "../telemetry/process-duration.service";
 
 export const getAnalyticsSummaryHandler = async (
   _req: Request,
@@ -303,11 +305,19 @@ export const getSolarLatestHandler = async (
 
 
 export const getRunningHoursHandler = async (
-  _req: Request,
+  req: Request,
   res: Response,
   next: NextFunction
 ) => {
   try {
+    const detailed = req.query.detailed === "1" || req.query.detailed === "true";
+    const unitId = typeof req.query.unitId === "string" && req.query.unitId.trim()
+      ? req.query.unitId.trim()
+      : undefined;
+    if (detailed) {
+      const detailedMap = await getAllEquipmentRunningHoursDetailedMap(unitId);
+      return res.json({ data: detailedMap, serverNowMs: Date.now() });
+    }
     const runningHoursMap = await getAllEquipmentRunningHoursMap();
     res.json({ data: runningHoursMap });
   } catch (err) {
@@ -3590,6 +3600,30 @@ export const getCoolingVibrationTrend3sHandler = async (
         p3
       }
     });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getProcessDurationsHandler = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const unitId =
+      typeof req.query.unitId === "string" && req.query.unitId.trim()
+        ? req.query.unitId.trim()
+        : "cooling-water-1";
+    const machineCode =
+      typeof req.query.machineCode === "string" && req.query.machineCode.trim()
+        ? req.query.machineCode.trim().toUpperCase()
+        : "ST-3";
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 1000) : 300;
+
+    const data = await getMachineProcessDurations(unitId, machineCode, limit);
+    return res.json({ success: true, data });
   } catch (err) {
     next(err);
   }

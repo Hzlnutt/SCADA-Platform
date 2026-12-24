@@ -219,6 +219,7 @@ function StandardMachineEnergy() {
   });
 
   const isElectricityMeter = ["cubicle-pln", "cubicle-wf1", "cubicle-wf2"].includes(unitId || "");
+  const isCoolingUnmapped = Boolean(unitId && unitId.startsWith("cooling-water"));
   const [analyticsData, setAnalyticsData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
@@ -504,6 +505,166 @@ function StandardMachineEnergy() {
   }), [isDark, unitId]);
 
   if (!machine) return null;
+
+  // Clean zero-dummy empty state for Cooling Tower until Power Meter (PM) mapping is confirmed
+  if (isCoolingUnmapped) {
+    return (
+      <div className="space-y-6">
+        {/* Status Banner */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-amber-500/[0.08] px-4 py-3 text-xs font-medium text-amber-800 dark:text-amber-200">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0" />
+            <span>
+              <strong>Data Energi Kosong (Menunggu Konfirmasi Power Meter):</strong> Semua data dummy telah dibersihkan.
+              Dashboard energi <strong>{machine.name}</strong> akan otomatis menampilkan data aktual begitu mapping Power Meter (PM) dikonfirmasi.
+            </span>
+          </div>
+          <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300 whitespace-nowrap">
+            Menunggu Mapping PM
+          </span>
+        </div>
+
+        {/* Today / Monthly / Cost Highlights row */}
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+          {[
+            { label: "Today", change: "Menunggu mapping PM" },
+            { label: "Monthly", change: "Menunggu mapping PM" },
+            { label: "Yearly", change: "Menunggu mapping PM" },
+            { label: "CO2 Emitted", change: "Menunggu mapping PM" },
+            { label: "Energy Cost", change: "Menunggu mapping PM" }
+          ].map((card, idx) => (
+            <div
+              key={idx}
+              className="p-4 bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl shadow-sm"
+            >
+              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-bold text-[#47729f] dark:text-slate-500">
+                {card.label}
+              </span>
+              <div className="mt-2 text-xl font-extrabold tracking-tight font-mono text-slate-400 dark:text-slate-600">
+                —
+              </div>
+              <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500 font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+                <span>{card.change}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Power Quality & Grid Telemetry Empty Structure */}
+        <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-6 shadow-sm space-y-6">
+          <div className="space-y-3">
+            <div className="flex items-center border-l-4 border-sky-500 pl-2">
+              <span className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 uppercase tracking-wider">
+                Power & Energy
+              </span>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {["ACTIVE POWER (kW)", "REACTIVE POWER (kVAR)", "APPARENT POWER (kVA)", "POWER FACTOR"].map((lbl) => (
+                <div key={lbl} className="p-4 bg-[#f8fafc] dark:bg-slate-900/40 border border-slate-100 dark:border-slate-900 rounded-xl">
+                  <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">{lbl}</span>
+                  <div className="mt-1 text-lg font-extrabold text-slate-400 dark:text-slate-600 font-mono">—</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center border-l-4 border-sky-500 pl-2">
+              <span className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 uppercase tracking-wider">
+                Voltage & Current
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {[
+                { title: "VOLTAGE L-L (400 V)", nom: "Nominal 400 V" },
+                { title: "VOLTAGE L-N (230 V)", nom: "Nominal 230 V" },
+                { title: "CURRENT PER PHASE", nom: "Menunggu PM" }
+              ].map((blk) => (
+                <div key={blk.title} className="p-4 bg-[#f8fafc] dark:bg-slate-900/40 border border-slate-100 dark:border-slate-900 rounded-xl space-y-3">
+                  <div className="flex justify-between items-baseline">
+                    <span className="text-[10px] font-extrabold uppercase text-[#47729f] dark:text-slate-500">{blk.title}</span>
+                    <span className="text-[9px] font-bold text-slate-400">{blk.nom}</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {["L1", "L2", "L3"].map((ph) => (
+                      <div key={ph} className="space-y-1">
+                        <div className="flex justify-between items-center text-[10px] font-semibold text-slate-500">
+                          <span className="font-extrabold">{ph}</span>
+                          <span className="font-mono font-bold text-slate-400">—</span>
+                        </div>
+                        <div className="w-full bg-slate-100 dark:bg-slate-900 rounded-full h-2 border border-slate-200/30 dark:border-slate-800/40" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center border-l-4 border-sky-500 pl-2">
+              <span className="text-xs font-extrabold text-[#002b5c] dark:text-slate-100 uppercase tracking-wider">
+                Power Quality
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {["FREQUENCY (Hz)", "V UNBALANCE (%)", "I UNBALANCE (%)"].map((lbl) => (
+                <div key={lbl} className="flex flex-col items-center justify-center p-5 bg-[#f8fafc] dark:bg-slate-900/40 border border-slate-100 dark:border-slate-900 rounded-xl">
+                  <span className="text-lg font-extrabold font-mono text-slate-400 dark:text-slate-600">—</span>
+                  <span className="text-[9px] font-extrabold uppercase text-[#47729f] dark:text-slate-500 tracking-wider mt-1.5">
+                    {lbl}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Empty Chart Placeholders */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {[
+            "Power Trend (Real-time kW load)",
+            "Hourly Energy Consumption",
+            "Daily Energy Consumption",
+            "Monthly Energy Consumption",
+            "Energy Consumption Breakdown",
+            "Component Energy Breakdown (30 Days)"
+          ].map((title) => (
+            <div key={title} className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm">
+              <h4 className="text-xs font-extrabold uppercase tracking-wide text-slate-500 mb-3">{title}</h4>
+              <div className="h-40 rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col items-center justify-center text-center px-4">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Belum ada data energi</span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                  Menunggu konfirmasi mapping Power Meter (PM) untuk {machine.name}.
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Cost & Carbon Empty Cards */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm">
+            <h3 className="text-sm font-bold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide border-b border-[#acd3ff]/30 pb-2 mb-4">
+              Economic Cost Analysis & Tariff Settings
+            </h3>
+            <div className="py-10 text-center text-xs font-semibold text-slate-400">
+              Belum ada perhitungan biaya energi — menunggu konfirmasi Power Meter (PM).
+            </div>
+          </div>
+          <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm">
+            <h3 className="text-sm font-bold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide border-b border-[#acd3ff]/30 pb-2 mb-4">
+              Carbon Emission Estimation
+            </h3>
+            <div className="py-10 text-center text-xs font-semibold text-slate-400">
+              Belum ada estimasi emisi karbon — menunggu konfirmasi Power Meter (PM).
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Real calculated consumptions based on unit specs
   const hasDbData = isElectricityMeter && analyticsData;

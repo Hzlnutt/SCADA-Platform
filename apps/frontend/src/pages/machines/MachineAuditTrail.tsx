@@ -359,6 +359,49 @@ export default function MachineAuditTrail() {
       }
     }
     
+    // 3. Human-readable action summary (alarms, maintenance, shift reports, nameplates, exports)
+    if (meta.description || meta.taskName || meta.operatorAction || meta.fileName) {
+      const summaryPairs: Array<[string, string]> = [];
+      if (meta.motorKey) summaryPairs.push(["Mesin / Motor", String(meta.motorKey)]);
+      if (meta.taskName) summaryPairs.push(["Task PM", String(meta.taskName)]);
+      if (meta.completionStatus) summaryPairs.push(["Status Penyelesaian", String(meta.completionStatus)]);
+      if (meta.tagId) summaryPairs.push(["Tag Sensor", String(meta.tagId)]);
+      if (meta.operatorName) summaryPairs.push(["Operator", String(meta.operatorName)]);
+      if (meta.operatorAction) summaryPairs.push(["Tindakan Perbaikan", String(meta.operatorAction)]);
+      if (meta.approverName) summaryPairs.push(["Approver", String(meta.approverName)]);
+      if (meta.item) summaryPairs.push(["Item Maintenance", String(meta.item)]);
+      if (meta.technician) summaryPairs.push(["Teknisi", String(meta.technician)]);
+      if (meta.shift) summaryPairs.push(["Shift", String(meta.shift)]);
+      if (meta.fileName) summaryPairs.push(["File Export", String(meta.fileName)]);
+      if (meta.dateRange) summaryPairs.push(["Rentang Tanggal", String(meta.dateRange)]);
+      if (meta.rowCount !== undefined) summaryPairs.push(["Jumlah Baris", String(meta.rowCount)]);
+
+      return (
+        <div className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4 space-y-2.5">
+          {meta.description && (
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              {String(meta.description)}
+            </p>
+          )}
+          {summaryPairs.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              {summaryPairs.map(([label, value]) => (
+                <div
+                  key={label}
+                  className="rounded-lg bg-white dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800 px-3 py-2"
+                >
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">{label}</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100 break-words">
+                    {value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // Fallback simple view
     return (
       <pre className="mt-2 text-[11px] font-mono whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
@@ -380,13 +423,13 @@ export default function MachineAuditTrail() {
           </p>
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             placeholder="Cari aktivitas / user / IP..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 w-60"
+            className="px-3 py-1.5 text-xs rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-56"
           />
           <select
             value={actionFilter}
@@ -394,19 +437,40 @@ export default function MachineAuditTrail() {
             className="px-3 py-1.5 text-xs rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">Semua Aksi</option>
-            <option value="hvac.setpoint_change">Perubahan Setpoint</option>
-            <option value="hvac.control">Perintah Kontrol HVAC (ON/OFF)</option>
-            <option value="update_thresholds">Batas Threshold</option>
+            <option value="alarm.fix">Perbaikan Alarm (Operator)</option>
+            <option value="alarm.approve">Approval Alarm</option>
+            <option value="complete_maintenance_task">Penyelesaian Task PM (RH)</option>
+            <option value="maintenance.create">Input Catatan Maintenance</option>
+            <option value="maintenance.update">Edit Catatan Maintenance</option>
+            <option value="maintenance.approve">Approval Maintenance</option>
+            <option value="shift_report.create">Input Shift Report</option>
+            <option value="shift_report.update">Edit Shift Report</option>
+            <option value="shift_report.approve">Approval Shift Report</option>
+            <option value="update_sensor_rules">Sensor Rules & Threshold</option>
             <option value="update_api_sources">API Source Map</option>
-            <option value="update_sensor_rules">Sensor Rules</option>
             <option value="update_rh_task_rules">Running Hours Task Rules</option>
-            <option value="complete_maintenance_task">Penyelesaian Maintenance</option>
+            <option value="nameplate.add">Tambah Nameplate</option>
+            <option value="nameplate.update">Edit Nameplate</option>
+            <option value="nameplate.delete">Hapus Nameplate</option>
+            <option value="export.excel_parameter">Export Excel Parameter</option>
+            <option value="export.excel_vibration">Export Excel Vibrasi</option>
+            <option value="export.csv_st3_duration">Export CSV Durasi ST-3</option>
+            <option value="hvac.setpoint_change">Perubahan Setpoint HVAC</option>
+            <option value="hvac.control">Kontrol HVAC (ON/OFF)</option>
           </select>
           <button
             type="submit"
-            className="px-4 py-1.5 text-xs font-bold text-white bg-[#1f6fb5] hover:bg-[#155c99] rounded-lg transition"
+            className="px-4 py-1.5 text-xs font-bold text-white bg-[#1f6fb5] hover:bg-[#155c99] rounded-lg transition cursor-pointer"
           >
             Filter
+          </button>
+          <button
+            type="button"
+            onClick={() => fetchLogs(pagination.page)}
+            className="px-3 py-1.5 text-xs font-bold rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+            title="Muat ulang audit log terbaru"
+          >
+            ↻ Refresh
           </button>
         </form>
       </div>

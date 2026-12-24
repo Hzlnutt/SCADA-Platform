@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, Link } from "react-router-dom";
 import { usePageActive } from "../../hooks/usePageActive";
 import { Line } from "react-chartjs-2";
@@ -7,6 +7,10 @@ import { useTelemetryStore } from "../../store/telemetry.store";
 import { useSystemStore } from "../../store/system.store";
 import type { MachineOutletContext } from "./MachineLayout";
 import "../../components/charts/chartjs";
+import {
+  createPltsExternalTooltipHandler,
+  destroyPltsExternalTooltip
+} from "../../components/electricity/pltsWeatherChart";
 import { DEFAULT_HVAC_CONFIG, getDefaultEqConfigs, getDefaultSensorConfigs } from "../../data/equipment";
 import type { HvacConfig } from "../../data/equipment";
 
@@ -769,7 +773,7 @@ function StandardMachineOverview({
         ambientIlluminance: formatNum("cooling-water/ambient_illuminance"),
         ctEfficiency: formatNum("cooling-water/ct_efficiency"),
         totalEnergy: formatNum("cooling-water/total_energy"),
-        supplyFlow: formatNum("cooling-water/flow_1"),
+        supplyFlow: formatNum("cooling-water/supply_flow"),
         supplyTds: formatNum("cooling-water/cooling_tank_tds"),
         supplyPh: formatNum("cooling-water/cooling_tank_ph"),
         ambientHumidity: formatNum("cooling-water/ambient_humidity"),
@@ -1134,10 +1138,10 @@ function StandardMachineOverview({
 
       return [
         { name: "Supply Water Temp", val: fmt(liveData.supplyTemp, 1, "°C"), avg: "—", base: `${baselines.SPLY_WTR_TEMP.toFixed(1)} °C`, alert: false },
+        { name: "Return Water Temp", val: fmt(liveData.returnTemp, 1, "°C"), avg: "—", base: `${baselines.RTN_WTR_TEMP.toFixed(1)} °C`, alert: false },
         { name: "Supply Water TDS", val: fmt(liveData.supplyTds, 1, "µS/cm"), avg: "—", base: `${baselines.SPLY_WTR_TDS.toFixed(1)} µS/cm`, alert: false },
         { name: "Supply Water pH", val: fmt(liveData.supplyPh, 1, "pH"), avg: "—", base: `${baselines.SPLY_WTR_PH.toFixed(1)} pH`, alert: false },
         { name: "Supply Water Flow", val: fmt(liveData.supplyFlow, 1, "m³/h"), avg: "—", base: `${baselines.SPLY_WTR_FLOW.toFixed(1)} m³/h`, alert: false },
-        { name: "Return Water Temp", val: fmt(liveData.returnTemp, 1, "°C"), avg: "—", base: `${baselines.RTN_WTR_TEMP.toFixed(1)} °C`, alert: false },
         { name: "Makeup Water Vol", val: fmt(liveData.makeupWater.vol, 1, "m³"), avg: "—", base: "—", alert: false },
         { name: "Makeup Water TDS", val: fmt(liveData.makeupWater.tds, 1, "µS/cm"), avg: "—", base: `${baselines.MAKEUP_WTR_TDS.toFixed(1)} µS/cm`, alert: false },
         { name: "Makeup Water pH", val: fmt(liveData.makeupWater.ph, 1, "pH"), avg: "—", base: `${baselines.MAKEUP_WTR_PH.toFixed(1)} pH`, alert: false },
@@ -1166,10 +1170,10 @@ function StandardMachineOverview({
 
     return [
       { name: "Supply Water Temp", val: `${liveData.supplyTemp} °C`, avg: "29.8 °C", base: `${baselines.SPLY_WTR_TEMP.toFixed(1)} °C`, alert: false },
+      { name: "Return Water Temp", val: `${liveData.returnTemp} °C`, avg: "39.2 °C", base: `${baselines.RTN_WTR_TEMP.toFixed(1)} °C`, alert: false },
       { name: "Supply Water TDS", val: `${liveData.supplyTds} µS/cm`, avg: "272.0 µS/cm", base: `${baselines.SPLY_WTR_TDS.toFixed(1)} µS/cm`, alert: false },
       { name: "Supply Water pH", val: `${liveData.supplyPh} pH`, avg: "7.0 pH", base: `${baselines.SPLY_WTR_PH.toFixed(1)} pH`, alert: false },
       { name: "Supply Water Flow", val: `${liveData.supplyFlow} m³/h`, avg: "395.2 m³/h", base: `${baselines.SPLY_WTR_FLOW.toFixed(1)} m³/h`, alert: false },
-      { name: "Return Water Temp", val: `${liveData.returnTemp} °C`, avg: "39.2 °C", base: `${baselines.RTN_WTR_TEMP.toFixed(1)} °C`, alert: false },
       { name: "Makeup Water Vol", val: `${liveData.makeupVol} m³`, avg: "34.2 m³", base: "—", alert: false },
       { name: "Makeup Water TDS", val: `${liveData.makeupTds} µS/cm`, avg: "168.0 µS/cm", base: `${baselines.MAKEUP_WTR_TDS.toFixed(1)} µS/cm`, alert: typeof liveData.makeupTds === "number" && liveData.makeupTds > baselines.MAKEUP_WTR_TDS },
       { name: "Makeup Water pH", val: `${liveData.makeupPh} pH`, avg: "7.1 pH", base: `${baselines.MAKEUP_WTR_PH.toFixed(1)} pH`, alert: false },
@@ -1178,97 +1182,276 @@ function StandardMachineOverview({
     ];
   }, [category, machineConfig, latest, liveData, baselines]);
 
-  // pH, TDS, Temp Supply 24 Hours mock data for process chart
-  const processChartData = useMemo(() => {
-    const hours = Array.from({ length: 24 }, (_, i) => {
+  // Real 24-hour Supply Water Temp trend from PostgreSQL historian (pH & TDS left empty until their APIs exist)
+  const [supplyTempHistory24h, setSupplyTempHistory24h] = useState<
+    Array<{ key: string; label: string; fullLabel: string; temp: number | null }>
+  >([]);
+  const processTrendDarkRef = useRef(isDark);
+  processTrendDarkRef.current = isDark;
+  const processTrendTooltipHandler = useMemo(
+    () => createPltsExternalTooltipHandler(processTrendDarkRef),
+    []
+  );
+  useEffect(() => () => destroyPltsExternalTooltip(), []);
+
+  useEffect(() => {
+    if (!unitId.startsWith("cooling-water")) {
+      setSupplyTempHistory24h([]);
+      return;
+    }
+
+    let cancelled = false;
+    const pad = (n: number) => String(n).padStart(2, "0");
+
+    const build24hWibSlots = () => {
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Jakarta",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        hour12: false
+      }).formatToParts(now);
+      const get = (t: string) => parts.find((p) => p.type === t)?.value || "00";
+      const curEndUtcMs = Date.UTC(
+        Number(get("year")),
+        Number(get("month")) - 1,
+        Number(get("day")),
+        Number(get("hour")) % 24,
+        0,
+        0
+      );
+      const slots: Array<{ key: string; label: string; fullLabel: string }> = [];
+      for (let i = 23; i >= 0; i--) {
+        const d = new Date(curEndUtcMs - i * 3600 * 1000);
+        const y = d.getUTCFullYear();
+        const m = pad(d.getUTCMonth() + 1);
+        const day = pad(d.getUTCDate());
+        const h = pad(d.getUTCHours());
+        slots.push({
+          key: `${y}-${m}-${day} ${h}`,
+          label: `${h}:00`,
+          fullLabel: `${y}-${m}-${day} ${h}:00 WIB`
+        });
+      }
+      const fromStr = `${slots[0].key.slice(0, 10)}T${slots[0].label}:00.000Z`;
+      const toStr = `${slots[slots.length - 1].key.slice(0, 10)}T${slots[slots.length - 1].label.slice(0, 2)}:59:59.999Z`;
+      return { slots, fromStr, toStr };
+    };
+
+    const fetchSupplyTemp24h = async () => {
+      const { slots, fromStr, toStr } = build24hWibSlots();
+      try {
+        const params = new URLSearchParams({
+          tagId: "cooling-water/supply_temp",
+          from: fromStr,
+          to: toStr,
+          resolution: "1h",
+          limit: "48"
+        });
+        const res = await getJson<{ data?: Array<{ ts: string; value: number }> }>(
+          `/historian/range?${params.toString()}`
+        );
+        if (cancelled) return;
+        const valByKey = new Map<string, number>();
+        for (const pt of res?.data || []) {
+          if (pt?.ts === undefined || pt?.value === null || pt?.value === undefined) continue;
+          const v = Number(pt.value);
+          if (!Number.isFinite(v)) continue;
+          const d = new Date(pt.ts);
+          if (Number.isNaN(d.getTime())) continue;
+          const ptParts = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Jakarta",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            hour12: false
+          }).formatToParts(d);
+          const pg = (t: string) => ptParts.find((p) => p.type === t)?.value || "00";
+          const keyWib = `${pg("year")}-${pg("month")}-${pg("day")} ${pad(Number(pg("hour")) % 24)}`;
+          valByKey.set(keyWib, Number(v.toFixed(2)));
+        }
+        setSupplyTempHistory24h(
+          slots.map((s) => ({
+            ...s,
+            temp: valByKey.has(s.key) ? valByKey.get(s.key)! : null
+          }))
+        );
+      } catch {
+        if (!cancelled) {
+          setSupplyTempHistory24h(slots.map((s) => ({ ...s, temp: null })));
+        }
+      }
+    };
+
+    void fetchSupplyTemp24h();
+    const timer = window.setInterval(() => {
+      if (isPageActive) void fetchSupplyTemp24h();
+    }, 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [unitId, isPageActive]);
+
+  const processChartSlots = useMemo(() => {
+    if (supplyTempHistory24h.length > 0) {
+      return supplyTempHistory24h.map((slot, idx) => {
+        // Progressively show live current hour Supply Water Temp if hourly bucket hasn't landed yet
+        if (
+          idx === supplyTempHistory24h.length - 1 &&
+          slot.temp === null &&
+          typeof liveData.supplyTemp === "number" &&
+          Number.isFinite(liveData.supplyTemp)
+        ) {
+          return { ...slot, temp: Number(liveData.supplyTemp.toFixed(2)) };
+        }
+        return slot;
+      });
+    }
+    return Array.from({ length: 24 }, (_, i) => {
       const h = (new Date().getHours() - (23 - i) + 24) % 24;
-      return `${h.toString().padStart(2, "0")}:00`;
+      const lbl = `${h.toString().padStart(2, "0")}:00`;
+      return { key: lbl, label: lbl, fullLabel: `${lbl} WIB`, temp: null as number | null };
     });
+  }, [supplyTempHistory24h, liveData.supplyTemp]);
 
-    const tempSeries = hours.map(() => null);
-    const phSeries = hours.map(() => null);
-    const tdsSeries = hours.map(() => null);
+  const processChartSlotsRef = useRef(processChartSlots);
+  processChartSlotsRef.current = processChartSlots;
 
+  const processTempBounds = useMemo(() => {
+    const vals = processChartSlots
+      .map((s) => s.temp)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+    if (vals.length === 0) return { min: 25, max: 35 };
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
     return {
-      labels: hours,
+      min: Math.floor(Math.min(25, lo - 1.5)),
+      max: Math.ceil(Math.max(35, hi + 1.5))
+    };
+  }, [processChartSlots]);
+
+  // pH, TDS (Belum Ada API -> null), Supply Water Temp (real 24h PostgreSQL data)
+  const processChartData = useMemo(() => {
+    return {
+      labels: processChartSlots.map((s) => s.label),
       datasets: [
         {
-          label: "pH Level",
-          data: phSeries,
-          borderColor: "rgba(59, 130, 246, 0.85)", // Blue
+          label: "pH Level (Belum Ada API)",
+          data: processChartSlots.map(() => null),
+          borderColor: "rgba(59, 130, 246, 0.55)",
+          backgroundColor: "rgba(59, 130, 246, 0.1)",
           borderWidth: 2,
+          borderDash: [4, 4],
           pointRadius: 0,
           yAxisID: "yPh",
           tension: 0.3
         },
         {
-          label: "TDS Supply (ppm)",
-          data: tdsSeries,
-          borderColor: "rgba(249, 115, 22, 0.85)", // Orange
+          label: "TDS Supply (Belum Ada API)",
+          data: processChartSlots.map(() => null),
+          borderColor: "rgba(249, 115, 22, 0.55)",
+          backgroundColor: "rgba(249, 115, 22, 0.1)",
           borderWidth: 2,
+          borderDash: [4, 4],
           pointRadius: 0,
           yAxisID: "yTds",
           tension: 0.3
         },
         {
           label: "Supply Water Temp (°C)",
-          data: tempSeries,
-          borderColor: "rgba(16, 185, 129, 0.85)", // Green
-          borderWidth: 2,
-          pointRadius: 0,
+          data: processChartSlots.map((s) => s.temp),
+          borderColor: "#10b981",
+          backgroundColor: "rgba(16, 185, 129, 0.14)",
+          fill: true,
+          borderWidth: 2.5,
+          pointRadius: 2.5,
+          pointHoverRadius: 5.5,
+          pointBackgroundColor: "#10b981",
+          pointBorderColor: isDark ? "#0f172a" : "#ffffff",
+          pointBorderWidth: 1.5,
           yAxisID: "yTemp",
-          tension: 0.3
+          tension: 0.32,
+          spanGaps: false
         }
       ]
     };
-  }, []);
+  }, [processChartSlots, isDark]);
 
-  const chartOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        labels: {
-          color: isDark ? "#94a3b8" : "#47729f",
-          font: { size: 11, family: "Plus Jakarta Sans" }
+  const chartOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index" as const, intersect: false },
+      plugins: {
+        legend: {
+          labels: {
+            color: isDark ? "#cbd5e1" : "#334155",
+            usePointStyle: true,
+            pointStyle: "circle",
+            boxWidth: 9,
+            boxHeight: 9,
+            padding: 16,
+            font: { size: 11.5, weight: "bold" as const, family: "Plus Jakarta Sans" }
+          }
+        },
+        tooltip: {
+          enabled: false,
+          external: processTrendTooltipHandler,
+          filter: (item: any) => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: (items: any[]) => {
+              const idx = items?.[0]?.dataIndex ?? -1;
+              const slot = idx >= 0 ? processChartSlotsRef.current[idx] : null;
+              return slot?.fullLabel || items?.[0]?.label || "";
+            },
+            label: (ctx: any) => {
+              const v = ctx.parsed?.y;
+              if (v === null || v === undefined) return "";
+              return `${ctx.dataset.label}: ${Number(v).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            }
+          }
         }
       },
-      tooltip: { mode: "index" as const, intersect: false }
-    },
-    scales: {
-      x: {
-        grid: { display: false },
-        ticks: { color: isDark ? "#64748b" : "#47729f", font: { size: 9 } }
-      },
-      yPh: {
-        type: "linear" as const,
-        position: "left" as const,
-        min: 6,
-        max: 8.5,
-        grid: { display: false },
-        ticks: { color: "rgba(59, 130, 246, 0.85)", font: { size: 9 } },
-        title: { display: true, text: "pH", color: "rgba(59, 130, 246, 0.85)", font: { size: 10 } }
-      },
-      yTds: {
-        type: "linear" as const,
-        position: "right" as const,
-        min: 200,
-        max: 350,
-        grid: { display: false },
-        ticks: { color: "rgba(249, 115, 22, 0.85)", font: { size: 9 } },
-        title: { display: true, text: "TDS (ppm)", color: "rgba(249, 115, 22, 0.85)", font: { size: 10 } }
-      },
-      yTemp: {
-        type: "linear" as const,
-        position: "right" as const,
-        min: 25,
-        max: 35,
-        grid: { color: isDark ? "rgba(51, 65, 85, 0.3)" : "rgba(203, 213, 225, 0.4)" },
-        ticks: { color: "rgba(16, 185, 129, 0.85)", font: { size: 9 } },
-        title: { display: true, text: "Temp (°C)", color: "rgba(16, 185, 129, 0.85)", font: { size: 10 } }
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: { color: isDark ? "#94a3b8" : "#475569", font: { size: 10.5, weight: "bold" as const } }
+        },
+        yPh: {
+          type: "linear" as const,
+          position: "left" as const,
+          min: 6,
+          max: 8.5,
+          grid: { display: false },
+          ticks: { color: "rgba(59, 130, 246, 0.75)", font: { size: 10 } },
+          title: { display: true, text: "pH", color: "rgba(59, 130, 246, 0.75)", font: { size: 10.5, weight: "bold" as const } }
+        },
+        yTds: {
+          type: "linear" as const,
+          position: "right" as const,
+          min: 200,
+          max: 350,
+          grid: { display: false },
+          ticks: { color: "rgba(249, 115, 22, 0.75)", font: { size: 10 } },
+          title: { display: true, text: "TDS (ppm)", color: "rgba(249, 115, 22, 0.75)", font: { size: 10.5, weight: "bold" as const } }
+        },
+        yTemp: {
+          type: "linear" as const,
+          position: "right" as const,
+          min: processTempBounds.min,
+          max: processTempBounds.max,
+          grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(203, 213, 225, 0.45)" },
+          ticks: { color: "#10b981", font: { size: 10.5, weight: "bold" as const } },
+          title: { display: true, text: "Temp (°C)", color: "#10b981", font: { size: 10.5, weight: "bold" as const } }
+        }
       }
-    }
-  };
+    }),
+    [isDark, processTempBounds, processTrendTooltipHandler]
+  );
 
   if (!machine) return null;
 

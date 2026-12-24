@@ -13,7 +13,7 @@ import {
   approveAlarmPostgres
 } from "./alarms.service";
 import { publishAlarmEvents } from "../../services/alarms.publisher";
-import { recordAudit } from "../../services/audit.service";
+import { getClientIp, getClientMac, recordAudit } from "../../services/audit.service";
 
 export const ingestAlarmHandler = async (
   req: Request,
@@ -78,7 +78,29 @@ export const fixAlarmHandler = async (
     }
 
     const updated = await fixAlarmPostgres(id, operatorName, operatorAction);
-    
+
+    const user = (req as unknown as { user?: { id?: string; name?: string; role?: string } }).user;
+    const ip = getClientIp(req);
+    const mac = getClientMac(req, ip);
+    await recordAudit({
+      actorId: user?.name || operatorName || user?.id || "Operator",
+      action: "alarm.fix",
+      resourceType: "alarm",
+      resourceId: updated.unit_id || updated.device_id || String(id),
+      ip,
+      mac,
+      meta: {
+        unitId: updated.unit_id || updated.device_id,
+        alarmId: id,
+        tagId: updated.tag_id,
+        severity: updated.severity,
+        message: updated.message,
+        operatorName,
+        operatorAction,
+        description: `Tindakan perbaikan alarm (${updated.message || updated.tag_id}): ${operatorAction}`
+      }
+    });
+
     publishAlarmEvents([{
       alarmKey: updated.alarm_key,
       tagId: updated.tag_id,
@@ -113,6 +135,26 @@ export const approveAlarmHandler = async (
     }
 
     const updated = await approveAlarmPostgres(id, approverName);
+
+    const ip = getClientIp(req);
+    const mac = getClientMac(req, ip);
+    await recordAudit({
+      actorId: approverName,
+      action: "alarm.approve",
+      resourceType: "alarm",
+      resourceId: updated.unit_id || updated.device_id || String(id),
+      ip,
+      mac,
+      meta: {
+        unitId: updated.unit_id || updated.device_id,
+        alarmId: id,
+        tagId: updated.tag_id,
+        severity: updated.severity,
+        message: updated.message,
+        approverName,
+        description: `Approval penutupan alarm (${updated.message || updated.tag_id}) oleh ${approverName}`
+      }
+    });
 
     publishAlarmEvents([{
       alarmKey: updated.alarm_key,

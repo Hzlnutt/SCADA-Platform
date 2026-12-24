@@ -36,6 +36,11 @@ const getMachineId = (req: Request) => req.params.machineId;
 const getActorId = (req: Request) =>
   (req as unknown as { user?: { id: string } }).user?.id;
 
+const getActorDisplayName = (req: Request) => {
+  const u = (req as unknown as { user?: { id?: string; name?: string; email?: string } }).user;
+  return u?.name || u?.email || u?.id || "anonymous";
+};
+
 const getActorRole = (req: Request) =>
   (req as unknown as { user?: { role: string } }).user?.role ?? "user";
 
@@ -88,12 +93,25 @@ export const createMaintenanceHandler = async (
     const data = await createMaintenance(machineId, parsed, actorId);
 
     if (actorId) {
+      const ip = getClientIp(req);
       await recordAudit({
-        actorId,
+        actorId: getActorDisplayName(req),
         action: "maintenance.create",
         resourceType: "maintenance",
-        resourceId: data.id,
-        meta: { machineId }
+        resourceId: machineId,
+        ip,
+        mac: getClientMac(req, ip),
+        meta: {
+          unitId: machineId,
+          machineId,
+          recordId: data.id,
+          item: parsed.item,
+          actionTaken: parsed.action,
+          technician: parsed.technician,
+          downtimeHours: parsed.downtimeHours,
+          status: parsed.status,
+          description: `Input catatan maintenance: ${parsed.item} — ${parsed.action} (Teknisi: ${parsed.technician})`
+        }
       });
     }
 
@@ -116,12 +134,21 @@ export const updateMaintenanceHandler = async (
     const data = await updateMaintenance(machineId, recordId, parsed);
 
     if (actorId) {
+      const ip = getClientIp(req);
       await recordAudit({
-        actorId,
+        actorId: getActorDisplayName(req),
         action: "maintenance.update",
         resourceType: "maintenance",
-        resourceId: data.id,
-        meta: { machineId }
+        resourceId: machineId,
+        ip,
+        mac: getClientMac(req, ip),
+        meta: {
+          unitId: machineId,
+          machineId,
+          recordId: data.id,
+          after: parsed,
+          description: `Pembaruan catatan maintenance #${data.id}`
+        }
       });
     }
 
@@ -176,12 +203,24 @@ export const createShiftReportHandler = async (
     const data = await createShiftReport(machineId, parsed, actorId);
 
     if (actorId) {
+      const ip = getClientIp(req);
       await recordAudit({
-        actorId,
+        actorId: getActorDisplayName(req),
         action: "shift_report.create",
         resourceType: "shift_report",
-        resourceId: data.id,
-        meta: { machineId }
+        resourceId: machineId,
+        ip,
+        mac: getClientMac(req, ip),
+        meta: {
+          unitId: machineId,
+          machineId,
+          recordId: data.id,
+          shift: parsed.shift,
+          reportDate: parsed.reportDate,
+          runtimeHours: parsed.runtimeHours,
+          downtimeHours: parsed.downtimeHours,
+          description: `Input laporan shift (${parsed.shift}, ${parsed.reportDate}) oleh ${getActorDisplayName(req)}`
+        }
       });
     }
 
@@ -204,12 +243,21 @@ export const updateShiftReportHandler = async (
     const data = await updateShiftReport(machineId, recordId, parsed);
 
     if (actorId) {
+      const ip = getClientIp(req);
       await recordAudit({
-        actorId,
+        actorId: getActorDisplayName(req),
         action: "shift_report.update",
         resourceType: "shift_report",
-        resourceId: data.id,
-        meta: { machineId }
+        resourceId: machineId,
+        ip,
+        mac: getClientMac(req, ip),
+        meta: {
+          unitId: machineId,
+          machineId,
+          recordId: data.id,
+          after: parsed,
+          description: `Pembaruan laporan shift #${data.id}`
+        }
       });
     }
 
@@ -242,11 +290,23 @@ export const reviewMaintenanceHandler = async (
     const data = await reviewMaintenance(recordId, parsed, role, actorId);
 
     if (actorId) {
+      const ip = getClientIp(req);
+      const targetUnit = (data as any)?.machineId || data.id;
       await recordAudit({
-        actorId,
+        actorId: getActorDisplayName(req),
         action: `maintenance.${parsed.action}`,
         resourceType: "maintenance",
-        resourceId: data.id
+        resourceId: targetUnit,
+        ip,
+        mac: getClientMac(req, ip),
+        meta: {
+          unitId: targetUnit,
+          machineId: targetUnit,
+          recordId: data.id,
+          reviewAction: parsed.action,
+          note: parsed.note,
+          description: `Review maintenance #${data.id}: ${parsed.action}${parsed.note ? ` (${parsed.note})` : ""}`
+        }
       });
     }
 
@@ -279,11 +339,23 @@ export const reviewShiftReportHandler = async (
     const data = await reviewShiftReport(recordId, parsed, role, actorId);
 
     if (actorId) {
+      const ip = getClientIp(req);
+      const targetUnit = (data as any)?.machineId || data.id;
       await recordAudit({
-        actorId,
+        actorId: getActorDisplayName(req),
         action: `shift_report.${parsed.action}`,
         resourceType: "shift_report",
-        resourceId: data.id
+        resourceId: targetUnit,
+        ip,
+        mac: getClientMac(req, ip),
+        meta: {
+          unitId: targetUnit,
+          machineId: targetUnit,
+          recordId: data.id,
+          reviewAction: parsed.action,
+          note: parsed.note,
+          description: `Review shift report #${data.id}: ${parsed.action}${parsed.note ? ` (${parsed.note})` : ""}`
+        }
       });
     }
 

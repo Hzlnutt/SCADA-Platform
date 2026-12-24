@@ -4,6 +4,7 @@ import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { getUnitById } from "../../data/machines";
 import { DEFAULT_EQ_CONFIGS, DEFAULT_HVAC_EQ_CONFIGS, getDefaultEqConfigs, type ConfigEqRow } from "../../data/equipment";
 import { getJson, postJson } from "../../services/api.client";
+import { logMachineAudit } from "../../services/audit.client";
 import { useAuthStore } from "../../store/auth.store";
 import { useSystemStore } from "../../store/system.store";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -31,6 +32,31 @@ type MaintenanceListResponse = {
 type MaintenanceCreateResponse = {
   data: MaintenanceItem;
 };
+
+type DetailedRunHours = {
+  todaySeconds: number;
+  todayHours: number;
+  monthSeconds: number;
+  monthHours: number;
+  totalSeconds: number;
+  totalHours: number;
+  currentSessionSeconds: number;
+  todayCycles: number;
+  lastStartedAt: string | null;
+  lastStoppedAt: string | null;
+  isRunning: boolean;
+};
+
+function formatRunDurationDetailed(totalSeconds: number, includeSeconds = false): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (includeSeconds) {
+    return `${hrs}j ${mins}m ${secs}d`;
+  }
+  return `${hrs}j ${mins}m`;
+}
 
 const formatDate = (value: string) => {
   return new Date(value).toLocaleDateString("en-US", {
@@ -78,30 +104,70 @@ function StandardMachineMaintenance() {
 
   const [operators, setOperators] = useState<Array<{ id: string; name: string; role: string }>>([]);
   const [runningHours, setRunningHours] = useState<Record<string, number>>({});
+  const [detailedRh, setDetailedRh] = useState<Record<string, DetailedRunHours>>({});
+  const [rhSyncedAtMs, setRhSyncedAtMs] = useState<number>(() => Date.now());
+  const [rhTickNowMs, setRhTickNowMs] = useState<number>(() => Date.now());
   const [rhRules, setRhRules] = useState<any[]>([]);
   const [baselines, setBaselines] = useState<any[]>([]);
+  const [rhTasks, setRhTasks] = useState<any[]>([]);
+  const isCooling = unitId.startsWith("cooling-water");
 
   useEffect(() => {
-    if (unitId.startsWith("cooling-water")) {
-      getJson<{ data: Record<string, number> }>("/analytics/running-hours")
+    if (!isCooling) return;
+    let active = true;
+    const fetchRunHoursAndConfig = () => {
+      getJson<{ data: Record<string, DetailedRunHours>; serverNowMs?: number }>(
+        `/analytics/running-hours?detailed=1&unitId=${encodeURIComponent(unitId)}`
+      )
         .then((res) => {
-          if (res && res.data) setRunningHours(res.data);
+          if (!active || !res?.data) return;
+          setDetailedRh(res.data);
+          const flat: Record<string, number> = {};
+          for (const [k, v] of Object.entries(res.data)) {
+            flat[k] = Number(v.totalHours) || 0;
+          }
+          setRunningHours(flat);
+          const now = Date.now();
+          setRhSyncedAtMs(now);
+          setRhTickNowMs(now);
         })
-        .catch((err) => console.error("Failed to load running hours in maintenance:", err));
+        .catch((err) => console.error("Failed to load detailed running hours in maintenance:", err));
 
       getJson<{ data: any[] }>("/config/rh-task-rules")
         .then((res) => {
-          if (res && res.data) setRhRules(res.data);
+          if (active && res?.data) setRhRules(res.data);
         })
         .catch((err) => console.error("Failed to load task rules in maintenance:", err));
 
-      getJson<{ data: any[] }>(`/config/rh-baselines?unitId=${unitId}`)
+      getJson<{ data: any[] }>(`/config/rh-baselines?unitId=${encodeURIComponent(unitId)}`)
         .then((res) => {
-          if (res && res.data) setBaselines(res.data);
+          if (active && res?.data) setBaselines(res.data);
         })
         .catch((err) => console.error("Failed to load baselines in maintenance:", err));
-    }
-  }, [unitId]);
+
+      getJson<{ data: any[] }>(`/config/rh-tasks?unitId=${encodeURIComponent(unitId)}`)
+        .then((res) => {
+          if (active && Array.isArray(res?.data)) setRhTasks(res.data);
+        })
+        .catch(() => {});
+    };
+
+    fetchRunHoursAndConfig();
+    const pollId = window.setInterval(fetchRunHoursAndConfig, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(pollId);
+    };
+  }, [unitId, isCooling]);
+
+  // Smooth 1-second live tick for any currently running Cooling WF1-U3 motor/fan
+  useEffect(() => {
+    if (!isCooling) return;
+    const anyRunning = Object.values(detailedRh).some((d) => d.isRunning);
+    if (!anyRunning) return;
+    const timer = window.setInterval(() => setRhTickNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isCooling, detailedRh]);
 
   useEffect(() => {
     getJson<{ data: Array<{ id: string; name: string; role: string }> }>("/users/operators")
@@ -126,7 +192,8 @@ function StandardMachineMaintenance() {
   };
 
   const defaultNameplate = useMemo(() => {
-    if (isWh7) return null;
+    // No hardcoded dummy nameplate for Warehouse 7 or Cooling Water WF1-U3
+    if (isWh7 || isCooling) return null;
     if (unitId.includes("hvac") || unitId.includes("ahu")) {
       return {
         model: "AHU-QC-RETAINED-01",
@@ -139,17 +206,8 @@ function StandardMachineMaintenance() {
         refrigerant: "R410A / Air Loop"
       };
     }
-    return {
-      model: "CT-WF1-U3",
-      serial: "CW-2026-99381-CT",
-      manufacturer: "Widatra Industrial Cooling Ltd",
-      mfgDate: "October 12, 2023",
-      electrical: "380-415V / 3 Phase / 50Hz",
-      capacity: "450 kW",
-      flow: "120 m³/h",
-      refrigerant: "Water / Glycol Loop"
-    };
-  }, [unitId, isWh7]);
+    return null;
+  }, [unitId, isWh7, isCooling]);
 
   const [nameplates, setNameplates] = useState<any[]>(() => (defaultNameplate ? [defaultNameplate] : []));
   const [nameplateOpen, setNameplateOpen] = useState(false);
@@ -157,10 +215,25 @@ function StandardMachineMaintenance() {
   const [editIndex, setEditIndex] = useState<number | null>(null);
 
   useEffect(() => {
+    const stripLegacyDummyCoolingPlate = (list: any[]) =>
+      isCooling
+        ? list.filter(
+            (p) =>
+              !(
+                p?.serial === "CW-2026-99381-CT" &&
+                p?.manufacturer === "Widatra Industrial Cooling Ltd"
+              )
+          )
+        : list;
+
     const saved = localStorage.getItem(`scada.nameplates.${unitId}`);
     if (saved) {
       try {
-        setNameplates(JSON.parse(saved));
+        const cleaned = stripLegacyDummyCoolingPlate(JSON.parse(saved));
+        setNameplates(cleaned);
+        if (isCooling) {
+          localStorage.setItem(`scada.nameplates.${unitId}`, JSON.stringify(cleaned));
+        }
       } catch (e) {
         setNameplates(defaultNameplate ? [defaultNameplate] : []);
       }
@@ -169,7 +242,7 @@ function StandardMachineMaintenance() {
       const oldSaved = localStorage.getItem(`scada.nameplate.${unitId}`);
       if (oldSaved) {
         try {
-          setNameplates([JSON.parse(oldSaved)]);
+          setNameplates(stripLegacyDummyCoolingPlate([JSON.parse(oldSaved)]));
         } catch (e) {
           setNameplates(defaultNameplate ? [defaultNameplate] : []);
         }
@@ -177,7 +250,7 @@ function StandardMachineMaintenance() {
         setNameplates(defaultNameplate ? [defaultNameplate] : []);
       }
     }
-  }, [unitId, defaultNameplate]);
+  }, [unitId, defaultNameplate, isCooling]);
 
   useEffect(() => {
     if (!machine) return;
@@ -282,6 +355,8 @@ function StandardMachineMaintenance() {
 
   const handleNameplateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const isEdit = editIndex !== null;
+    const beforePlate = isEdit ? nameplates[editIndex] : null;
     let updated = [...nameplates];
     if (editIndex !== null) {
       updated[editIndex] = nameplateForm;
@@ -291,67 +366,79 @@ function StandardMachineMaintenance() {
     localStorage.setItem(`scada.nameplates.${unitId}`, JSON.stringify(updated));
     setNameplates(updated);
     setNameplateOpen(false);
+
+    logMachineAudit(unitId, isEdit ? "nameplate.update" : "nameplate.add", {
+      description: isEdit
+        ? `Memperbarui spesifikasi nameplate ${nameplateForm.model || ""}`
+        : `Menambahkan nameplate baru ${nameplateForm.model || ""}`,
+      before: beforePlate,
+      after: nameplateForm
+    });
   };
 
   const deleteNameplate = (index: number) => {
     if (confirm("Are you sure you want to delete this nameplate?")) {
+      const removed = nameplates[index];
       const updated = nameplates.filter((_, i) => i !== index);
       localStorage.setItem(`scada.nameplates.${unitId}`, JSON.stringify(updated));
       setNameplates(updated);
+
+      logMachineAudit(unitId, "nameplate.delete", {
+        description: `Menghapus nameplate ${removed?.model || ""}`,
+        before: removed,
+        after: null
+      });
     }
   };
 
   const healthMatrixItems = useMemo(() => {
     if (unitId.startsWith("cooling-water")) {
-      const components28 = [
-        { key: "FAN-1", type: "FAN", tagId: "cooling-water/fan_status_1" },
-        { key: "FAN-2", type: "FAN", tagId: "cooling-water/fan_status_2" },
-        { key: "FAN-3", type: "FAN", tagId: "cooling-water/fan_status_3" },
-        { key: "MTR-1", type: "MTR", tagId: "cooling-water/motor_status_1" },
-        { key: "MTR-2", type: "MTR", tagId: "cooling-water/motor_status_2" },
-        { key: "MTR-3", type: "MTR", tagId: "cooling-water/motor_status_3" },
-        { key: "MTR-4", type: "MTR", tagId: "cooling-water/eq_status_du03" },
-        { key: "MTR-5", type: "MTR", tagId: "cooling-water/eq_status_bp03" },
-        { key: "MTR-6", type: "MTR", tagId: "cooling-water/eq_status_prep03" },
-        { key: "MTR-7", type: "MTR", tagId: "cooling-water/eq_status_st03" },
-        { key: "MTR-8", type: "MTR", tagId: "cooling-water/eq_status_washing" },
-        { key: "MTR-9", type: "MTR", tagId: "cooling-water/eq_status_minilab" },
-        { key: "Dosing Pump 1", type: "Dosing Pump", tagId: "cooling-water/dosing_pump_1" },
-        { key: "Dosing Pump 2", type: "Dosing Pump", tagId: "cooling-water/dosing_pump_2" },
-        { key: "Strainer 1", type: "Strainer", tagId: "cooling-water/strainer_1" },
-        { key: "Strainer 2", type: "Strainer", tagId: "cooling-water/strainer_2" },
-        { key: "Strainer 3", type: "Strainer", tagId: "cooling-water/strainer_3" },
-        { key: "Strainer 4", type: "Strainer", tagId: "cooling-water/strainer_4" },
-        { key: "Strainer 5", type: "Strainer", tagId: "cooling-water/strainer_5" },
-        { key: "Strainer 6", type: "Strainer", tagId: "cooling-water/strainer_6" },
-        { key: "Strainer 7", type: "Strainer", tagId: "cooling-water/strainer_7" },
-        { key: "Strainer 8", type: "Strainer", tagId: "cooling-water/strainer_8" },
-        { key: "Strainer 9", type: "Strainer", tagId: "cooling-water/strainer_9" },
-        { key: "CT 1", type: "Cooling Tower", tagId: "cooling-water/ct_1" },
-        { key: "CT 2", type: "Cooling Tower", tagId: "cooling-water/ct_2" },
-        { key: "CT 3", type: "Cooling Tower", tagId: "cooling-water/ct_3" },
-        { key: "Cooling Tank", type: "Cooling Tank", tagId: "cooling-water/cooling_tank" },
-        { key: "Panel", type: "Panel", tagId: "cooling-water/panel" }
+      // Strictly real API-connected Cooling WF1-U3 machines tracked in unified `equipment_run_sessions`
+      const liveDeltaSec = Math.max(0, Math.floor((rhTickNowMs - rhSyncedAtMs) / 1000));
+      const realComponents = [
+        { key: "FAN-1", label: "FAN-1 (CT-1)", type: "FAN", tagId: "cooling-water/fan_status_1" },
+        { key: "FAN-2", label: "FAN-2 (CT-2)", type: "FAN", tagId: "cooling-water/fan_status_2" },
+        { key: "FAN-3", label: "FAN-3 (CT-3)", type: "FAN", tagId: "cooling-water/fan_status_3" },
+        { key: "MTR-1", label: "MTR-1 (CT-1 Pump)", type: "MTR", tagId: "cooling-water/motor_status_1" },
+        { key: "MTR-2", label: "MTR-2 (CT-2 Pump)", type: "MTR", tagId: "cooling-water/motor_status_2" },
+        { key: "MTR-3", label: "MTR-3 (CT-3 Pump)", type: "MTR", tagId: "cooling-water/motor_status_3" },
+        { key: "MTR-4", label: "MTR-4 (DU-3)", type: "MTR", tagId: "cooling-water/eq_status_du03" },
+        { key: "MTR-5", label: "MTR-5 (BP-3)", type: "MTR", tagId: "cooling-water/eq_status_bp03" },
+        { key: "MTR-6", label: "MTR-6 (SP-3 / Prep-3)", type: "MTR", tagId: "cooling-water/eq_status_prep03" },
+        { key: "MTR-7", label: "MTR-7 (ST-3)", type: "MTR", tagId: "cooling-water/eq_status_st03" },
+        { key: "MTR-8", label: "MTR-8 (Washing)", type: "MTR", tagId: "cooling-water/eq_status_washing" }
       ];
 
-      return components28.map((comp) => {
-        const lifetime = runningHours[comp.tagId] || 0.0;
-        const compBaselines = baselines.filter(b => b.motorKey === comp.key);
-        const ruleGroup = rhRules.find(r => r.itemKey === comp.type);
+      return realComponents.map((comp) => {
+        const d = detailedRh[comp.tagId];
+        const isRunning = Boolean(d?.isRunning);
+        const extraSec = isRunning ? liveDeltaSec : 0;
+        const totalSec = Math.max(0, (d?.totalSeconds ?? (runningHours[comp.tagId] || 0) * 3600) + extraSec);
+        const todaySec = Math.max(0, (d?.todaySeconds ?? 0) + extraSec);
+        const monthSec = Math.max(0, (d?.monthSeconds ?? 0) + extraSec);
+        const todayCycles = d?.todayCycles ?? 0;
+        const lifetime = totalSec / 3600;
+
+        const compBaselines = baselines.filter((b) => b.motorKey === comp.key);
+        const ruleGroup = rhRules.find((r) => r.itemKey === comp.type);
         const rulesList = ruleGroup ? ruleGroup.rules : [];
-        
-        let limit = 1000;
+
+        let limit = 500;
         let baselineHours = 0;
-        
+
         if (rulesList.length > 0) {
-          const sortedRules = [...rulesList].sort((a, b) => a.targetHours - b.targetHours);
+          const sortedRules = [...rulesList].sort((a: any, b: any) => a.targetHours - b.targetHours);
           let foundActive = false;
-          
+
           for (const rule of sortedRules) {
             const taskName = rule.tasks && rule.tasks[0] ? rule.tasks[0] : "";
-            const matchedBaseline = compBaselines.find(b => b.targetHours === rule.targetHours && b.taskName === taskName);
-            const baseVal = matchedBaseline ? matchedBaseline.baselineHours : 0.0;
-            
+            const matchedBaseline = compBaselines.find(
+              (b) => b.targetHours === rule.targetHours && b.taskName === taskName
+            );
+            // Guard against stale legacy baselines exceeding actual lifetime
+            const rawBase = matchedBaseline ? Number(matchedBaseline.baselineHours) || 0 : 0;
+            const baseVal = rawBase <= lifetime ? rawBase : 0;
+
             const accum = lifetime - baseVal;
             if (accum < rule.targetHours) {
               limit = rule.targetHours;
@@ -360,35 +447,45 @@ function StandardMachineMaintenance() {
               break;
             }
           }
-          
+
           if (!foundActive && sortedRules.length > 0) {
             const maxRule = sortedRules[sortedRules.length - 1];
             const taskName = maxRule.tasks && maxRule.tasks[0] ? maxRule.tasks[0] : "";
-            const matchedBaseline = compBaselines.find(b => b.targetHours === maxRule.targetHours && b.taskName === taskName);
+            const matchedBaseline = compBaselines.find(
+              (b) => b.targetHours === maxRule.targetHours && b.taskName === taskName
+            );
+            const rawBase = matchedBaseline ? Number(matchedBaseline.baselineHours) || 0 : 0;
             limit = maxRule.targetHours;
-            baselineHours = matchedBaseline ? matchedBaseline.baselineHours : 0.0;
+            baselineHours = rawBase <= lifetime ? rawBase : 0;
           }
         }
-        
+
         const beforePm = Math.max(0, lifetime - baselineHours);
-        const health = limit > 0
-          ? Math.max(0, Math.min(100, Math.round(((limit - beforePm) / limit) * 100)))
-          : 100;
-          
+        const beforePmSec = Math.round(beforePm * 3600);
+        const remainingSec = Math.max(0, Math.round((limit - beforePm) * 3600));
+        const health =
+          limit > 0
+            ? Math.max(0, Math.min(100, Math.round(((limit - beforePm) / limit) * 100)))
+            : 100;
+
         let barColor = "bg-emerald-500";
         if (health <= 50) barColor = "bg-rose-500";
         else if (health <= 70) barColor = "bg-orange-500";
         else if (health <= 85) barColor = "bg-amber-500";
-        
+
         return {
-          tag: comp.key,
-          sub: `Accumulated: ${beforePm.toFixed(1)} h · Baseline: ${baselineHours.toFixed(1)} h`,
+          tag: comp.label,
+          sub: `Hari ini: ${formatRunDurationDetailed(todaySec, true)} (${todayCycles}×) • Bulan ini: ${formatRunDurationDetailed(monthSec)}`,
           beforePm,
+          beforePmText: formatRunDurationDetailed(beforePmSec),
           lifetime,
+          lifetimeText: formatRunDurationDetailed(totalSec),
           limit,
+          limitText: `${limit.toLocaleString("id-ID")} j`,
           health,
           barColor,
-          rem: `${Math.max(0, Math.round(limit - beforePm)).toLocaleString()} h`
+          isRunning,
+          rem: formatRunDurationDetailed(remainingSec)
         };
       });
     }
@@ -416,21 +513,22 @@ function StandardMachineMaintenance() {
       else if (health <= 70) barColor = "bg-orange-500";
       else if (health <= 85) barColor = "bg-amber-500";
 
-      const lastService = "2026-03-10";
-      const nextService = "2026-09-10";
-
       return {
         tag: item.tagName,
-        sub: `Last service: ${lastService} · Next: ${nextService} · P&ID Status: ${item.status}`,
+        sub: `P&ID Status: ${item.status}`,
         beforePm,
+        beforePmText: `${beforePm.toLocaleString("id-ID")} j`,
         lifetime,
+        lifetimeText: `${lifetime.toLocaleString("id-ID")} j`,
         limit: item.highLimit,
+        limitText: `${item.highLimit.toLocaleString("id-ID")} j`,
         health,
         barColor,
-        rem: `${Math.max(0, item.highLimit - beforePm).toLocaleString()} h`
+        isRunning: item.status === "RUNNING",
+        rem: `${Math.max(0, item.highLimit - beforePm).toLocaleString("id-ID")} j`
       };
     });
-  }, [unitId, isWh7, runningHours, baselines, rhRules]);
+  }, [unitId, isWh7, runningHours, detailedRh, rhSyncedAtMs, rhTickNowMs, baselines, rhRules]);
 
   const overallHealth = useMemo(() => {
     if (healthMatrixItems.length === 0) return isWh7 ? null : 100;
@@ -455,21 +553,23 @@ function StandardMachineMaintenance() {
     if (overallHealth === null) {
       return [
         { label: "Overall Health", value: "—", cap: t("warehouse7.noHealthMatrix", "Belum ada data peralatan"), color: "text-slate-400", bg: "bg-slate-400/20" },
-        { label: "Running Hours (All)", value: "—", cap: "0 hrs", color: "text-slate-400", bg: "bg-slate-400/20" },
+        { label: "Running Hours (All)", value: "—", cap: "0j 0m", color: "text-slate-400", bg: "bg-slate-400/20" },
         { label: "PM Due This Month", value: "0", cap: "No pending PM Tasks", color: "text-slate-400", bg: "bg-slate-400/20" },
         { label: "Overdue Items", value: "0", cap: "All clear", color: "text-emerald-500", bg: "bg-emerald-500/10" }
       ];
     }
     const healthColor = overallHealth >= 80 ? "text-emerald-500" : overallHealth >= 60 ? "text-amber-500" : "text-rose-500";
     const healthCap = overallHealth >= 80 ? "Normal Range" : overallHealth >= 60 ? "Warning Range" : "Critical Range";
-    
+    const maxSec = Math.round(maxRunningHours * 3600);
+    const activeRunningCount = healthMatrixItems.filter((i) => (i as any).isRunning).length;
+
     return [
-      { label: "Overall Health", value: `${overallHealth}%`, cap: healthCap, color: healthColor, bg: "bg-emerald-500/10" },
-      { label: "Running Hours (All)", value: `${maxRunningHours.toLocaleString()} hrs`, cap: "Max Component Hours", color: "text-blue-500", bg: "bg-blue-500/10" },
+      { label: "Overall Health", value: `${overallHealth}%`, cap: `${healthCap} (${healthMatrixItems.length} mesin API)`, color: healthColor, bg: "bg-emerald-500/10" },
+      { label: "Max Running Hours", value: formatRunDurationDetailed(maxSec), cap: `${activeRunningCount} mesin sedang RUN (Live DB)`, color: "text-blue-500", bg: "bg-blue-500/10" },
       { label: "PM Due This Month", value: `${pmDueCount} Tasks`, cap: pmDueCount > 0 ? "Needs Scheduled PM" : "No pending PM Tasks", color: "text-amber-500", bg: "bg-amber-500/10" },
       { label: "Overdue Items", value: `${overdueCount} Critical`, cap: overdueCount > 0 ? "Requires Attention" : "All clear", color: overdueCount > 0 ? "text-rose-500" : "text-emerald-500", bg: overdueCount > 0 ? "bg-rose-500/10" : "bg-emerald-500/10" }
     ];
-  }, [overallHealth, maxRunningHours, pmDueCount, overdueCount, t]);
+  }, [overallHealth, maxRunningHours, pmDueCount, overdueCount, healthMatrixItems, t]);
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -511,11 +611,27 @@ function StandardMachineMaintenance() {
                 key={idx}
                 className="p-4 bg-slate-50 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-900 rounded-xl space-y-2 flex flex-col justify-between"
               >
-                <div className="space-y-0.5">
-                  <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
-                    {item.tag}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-extrabold text-[#002b5c] dark:text-slate-200">
+                      {item.tag}
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        (item as any).isRunning
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
+                          : "bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          (item as any).isRunning ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                        }`}
+                      />
+                      {(item as any).isRunning ? "RUN" : "STOP"}
+                    </span>
                   </div>
-                  <div className="text-[9px] text-[#47729f] dark:text-slate-500">
+                  <div className="text-[10.5px] font-mono text-[#47729f] dark:text-slate-400">
                     {item.sub}
                   </div>
                 </div>
@@ -524,17 +640,17 @@ function StandardMachineMaintenance() {
                     <div className={`h-full ${item.barColor} rounded-full`} style={{ width: `${item.health}%` }} />
                   </div>
                   <div className="grid grid-cols-3 gap-2 mt-3 text-center">
-                    <div className="bg-slate-100/80 dark:bg-slate-800/40 rounded-full px-2.5 py-1.5 border border-slate-200/60 dark:border-slate-700/40 flex flex-col items-center justify-center">
-                      <span className="text-[8px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Before PM</span>
-                      <span className="text-base font-extrabold text-slate-800 dark:text-slate-100 font-mono mt-0.5">{item.beforePm.toLocaleString()} h</span>
+                    <div className="bg-slate-100/80 dark:bg-slate-800/40 rounded-xl px-2 py-1.5 border border-slate-200/60 dark:border-slate-700/40 flex flex-col items-center justify-center">
+                      <span className="text-[9px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Before PM</span>
+                      <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100 font-mono mt-0.5">{(item as any).beforePmText || `${item.beforePm.toFixed(1)} j`}</span>
                     </div>
-                    <div className="bg-slate-100/80 dark:bg-slate-800/40 rounded-full px-2.5 py-1.5 border border-slate-200/60 dark:border-slate-700/40 flex flex-col items-center justify-center">
-                      <span className="text-[8px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Lifetime</span>
-                      <span className="text-base font-extrabold text-slate-800 dark:text-slate-100 font-mono mt-0.5">{item.lifetime.toLocaleString()} h</span>
+                    <div className="bg-slate-100/80 dark:bg-slate-800/40 rounded-xl px-2 py-1.5 border border-slate-200/60 dark:border-slate-700/40 flex flex-col items-center justify-center">
+                      <span className="text-[9px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Lifetime</span>
+                      <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100 font-mono mt-0.5">{(item as any).lifetimeText || `${item.lifetime.toFixed(1)} j`}</span>
                     </div>
-                    <div className="bg-slate-100/80 dark:bg-slate-800/40 rounded-full px-2.5 py-1.5 border border-slate-200/60 dark:border-slate-700/40 flex flex-col items-center justify-center">
-                      <span className="text-[8px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Limit</span>
-                      <span className="text-base font-extrabold text-[#002b5c] dark:text-sky-400 font-mono mt-0.5">{item.limit.toLocaleString()} h</span>
+                    <div className="bg-slate-100/80 dark:bg-slate-800/40 rounded-xl px-2 py-1.5 border border-slate-200/60 dark:border-slate-700/40 flex flex-col items-center justify-center">
+                      <span className="text-[9px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Limit</span>
+                      <span className="text-sm font-extrabold text-[#002b5c] dark:text-sky-400 font-mono mt-0.5">{(item as any).limitText || `${item.limit.toLocaleString("id-ID")} j`}</span>
                     </div>
                   </div>
                 </div>
@@ -559,10 +675,45 @@ function StandardMachineMaintenance() {
           <h3 className="text-sm font-bold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide border-b border-[#acd3ff]/30 pb-2 mb-3">
             Preventive Maintenance Schedule
           </h3>
-          {isWh7 ? (
-            <div className="py-8 text-center text-sm text-[#47729f] dark:text-slate-400">
-              {t("warehouse7.noPmSchedule", "Belum ada jadwal preventive maintenance.")}
-            </div>
+          {isWh7 || isCooling ? (
+            (() => {
+              const activePmTasks = rhTasks.filter((tItem) => tItem.status !== "close");
+              if (activePmTasks.length === 0) {
+                return (
+                  <div className="py-8 text-center text-sm text-[#47729f] dark:text-slate-400">
+                    Belum ada jadwal Preventive Maintenance yang jatuh tempo (berdasarkan run hours aktual).
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+                  {activePmTasks.map((task: any, idx: number) => (
+                    <div
+                      key={task.id || idx}
+                      className="flex items-center justify-between gap-2 p-2.5 bg-slate-50/50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-900 rounded-lg text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#002b5c] dark:text-slate-200 truncate">
+                          {task.motor_key || task.motorKey}: {task.task_name || task.taskName}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                          Target: {task.target_hours || task.targetHours} jam
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[9px] uppercase font-extrabold px-2 py-0.5 rounded-md shrink-0 ${
+                          task.status === "overdue"
+                            ? "bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30"
+                            : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                        }`}
+                      >
+                        {task.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()
           ) : (
             <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
               {[
@@ -631,7 +782,7 @@ function StandardMachineMaintenance() {
                       >
                         Edit
                       </button>
-                      {(isWh7 || nameplates.length > 1) && (
+                      {(isWh7 || isCooling || nameplates.length > 1) && (
                         <button
                           onClick={() => deleteNameplate(idx)}
                           className="text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-slate-700 px-2 py-0.5 rounded font-bold transition"
@@ -685,7 +836,7 @@ function StandardMachineMaintenance() {
             </div>
           )}
           
-          {!isWh7 && (
+          {!isWh7 && !isCooling && (
             <div className="text-[9px] text-slate-400 dark:text-slate-500 border-t border-slate-100 dark:border-slate-900 mt-auto pt-2 flex items-center justify-between">
               <span>QC Stamp Approved</span>
               <span>Support: +62 21-883-WIDATRA</span>

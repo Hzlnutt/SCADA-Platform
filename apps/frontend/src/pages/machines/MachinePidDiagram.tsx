@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useOutletContext, Navigate } from "react-router-dom";
 import { usePageActive } from "../../hooks/usePageActive";
 import { getUnitById } from "../../data/machines";
@@ -8,6 +8,7 @@ import type { Task, Alarm } from "./PidPageTemplate";
 import type { ApiSourceRow } from "./MachineConfig";
 import { useTelemetryStore } from "../../store/telemetry.store";
 import { getJson, postJson } from "../../services/api.client";
+import { getSocket } from "../../services/socket.service";
 import { telemetryTagIds } from "../../data/industrial-tags";
 import { getDefaultSensorConfigs } from "../../data/equipment";
 import CoolingWF1U3Pid from "./diagrams/CoolingWF1U3Pid";
@@ -18,10 +19,8 @@ import MachineUtilityPid from "./diagrams/MachineUtilityPid";
 import {
   St3DurationModal,
   formatDurationHms,
-  formatLocalDateIso,
-  formatLocalTimeHms,
-  type ActiveSt3Session,
   type St3ActiveProcess,
+  type St3BatchDurationRow,
   type St3DurationRecord,
 } from "../../components/pid/St3DurationModal";
 
@@ -508,13 +507,19 @@ export default function MachinePidDiagram() {
     "all" | "overdue" | "open" | "close"
   >("all");
 
-  // ── Frontend Temporary ST-3 Process Duration Timer & Local History ──
-  const durationStorageKey = `scada.cooling.st3_duration_state.${unitId}`;
+  // ── 24/7 Server-Persisted ST-3 Process Duration (PostgreSQL + Live Socket.IO Sync) ──
   const [durationModalOpen, setDurationModalOpen] = useState(false);
-  const [activeSt3Session, setActiveSt3Session] = useState<ActiveSt3Session | null>(null);
-  const [st3DurationRecords, setSt3DurationRecords] = useState<St3DurationRecord[]>([]);
-  const [durationNowMs, setDurationNowMs] = useState<number>(() => Date.now());
-  const durationHydratedRef = useRef(false);
+  const [activeSt3Session, setActiveSt3Session] = useState<St3DurationRecord | null>(null);
+  const [st3Batches, setSt3Batches] = useState<St3BatchDurationRow[]>([]);
+  const [st3Sessions, setSt3Sessions] = useState<St3DurationRecord[]>([]);
+  const [st3JumoBatchNumber, setSt3JumoBatchNumber] = useState<string | null>(null);
+  const [st3JumoPiecesFromDb, setSt3JumoPiecesFromDb] = useState<string | null>(null);
+  const [st3DurationLoading, setSt3DurationLoading] = useState(false);
+  const [liveSt3DurationSeconds, setLiveSt3DurationSeconds] = useState<number>(0);
+  const liveAnchorRef = useRef<{ baseSeconds: number; syncedAtMs: number }>({
+    baseSeconds: 0,
+    syncedAtMs: Date.now(),
+  });
 
   const currentSt3Process = useMemo<St3ActiveProcess | "STANDBY" | "xx">(() => {
     const heatVal = mergedLatest["cooling-water/st3_heating"]?.value;
@@ -539,167 +544,140 @@ export default function MachinePidDiagram() {
     return "STANDBY";
   }, [mergedLatest]);
 
-  const currentSt3Lot = useMemo<string>(() => {
+  const currentSt3JumoPieces = useMemo<string | null>(() => {
     const val = mergedLatest["cooling-water/jumo_pieces"]?.value;
-    if (val === undefined || val === null || val === "XX" || val === "xx" || val === "Belum Ada API") return "—";
+    if (val === undefined || val === null || val === "XX" || val === "xx" || val === "Belum Ada API") {
+      return st3JumoPiecesFromDb;
+    }
     const str = String(val).trim();
+    return str || st3JumoPiecesFromDb;
+  }, [mergedLatest, st3JumoPiecesFromDb]);
+
+  const currentSt3Lot = useMemo<string>(() => {
+    const str = currentSt3JumoPieces;
     if (!str) return "—";
     if (str.includes("/")) {
       const part = str.split("/")[1]?.trim();
       return part || str;
     }
     return str;
-  }, [mergedLatest]);
+  }, [currentSt3JumoPieces]);
 
-  // Hydrate persisted duration state from localStorage on unitId change
-  useEffect(() => {
-    durationHydratedRef.current = false;
+  const fetchSt3Durations = useCallback(async () => {
+    if (!unitId.startsWith("cooling-water")) return;
+    setSt3DurationLoading(true);
     try {
-      const raw = localStorage.getItem(durationStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        setActiveSt3Session(parsed?.activeSession ?? null);
-        setSt3DurationRecords(Array.isArray(parsed?.records) ? parsed.records : []);
-      } else {
-        setActiveSt3Session(null);
-        setSt3DurationRecords([]);
+      const res = await getJson<{
+        success?: boolean;
+        data?: {
+          current?: {
+            phase?: string;
+            jumoBatchNumber?: string | null;
+            jumoPieces?: string | null;
+            activeSession?: St3DurationRecord | null;
+          };
+          batches?: St3BatchDurationRow[];
+          sessions?: St3DurationRecord[];
+        };
+      }>(`/analytics/process-durations?unitId=${encodeURIComponent(unitId)}&machineCode=ST-3&limit=300`);
+      const payload = res?.data;
+      if (!payload) return;
+
+      const nextActive = payload.current?.activeSession ?? null;
+      setActiveSt3Session(nextActive);
+      setSt3Batches(Array.isArray(payload.batches) ? payload.batches : []);
+      setSt3Sessions(Array.isArray(payload.sessions) ? payload.sessions : []);
+      setSt3JumoBatchNumber(payload.current?.jumoBatchNumber ?? null);
+      if (payload.current?.jumoPieces) {
+        setSt3JumoPiecesFromDb(payload.current.jumoPieces);
       }
-    } catch {
-      setActiveSt3Session(null);
-      setSt3DurationRecords([]);
+
+      const baseSec = nextActive ? Math.max(0, Number(nextActive.durationSeconds) || 0) : 0;
+      liveAnchorRef.current = { baseSeconds: baseSec, syncedAtMs: Date.now() };
+      setLiveSt3DurationSeconds(baseSec);
+    } catch (err) {
+      console.warn("Failed to load ST-3 process durations from DB:", err);
     } finally {
-      durationHydratedRef.current = true;
+      setSt3DurationLoading(false);
     }
-  }, [durationStorageKey]);
+  }, [unitId]);
 
-  const activeSessionRef = useRef<ActiveSt3Session | null>(activeSt3Session);
-  activeSessionRef.current = activeSt3Session;
-  const durationRecordsRef = useRef<St3DurationRecord[]>(st3DurationRecords);
-  durationRecordsRef.current = st3DurationRecords;
-
-  const persistDurationState = (
-    nextActive: ActiveSt3Session | null,
-    nextRecords: St3DurationRecord[]
-  ) => {
-    try {
-      localStorage.setItem(
-        durationStorageKey,
-        JSON.stringify({
-          activeSession: nextActive,
-          records: nextRecords.slice(0, 200),
-        })
-      );
-    } catch {
-      // ignore storage quota error
-    }
-  };
-
-  // Track ST-3 process state transitions (HEATING / STERIL / COOLING / STANDBY)
+  // Clear obsolete browser-local timer key + hydrate from PostgreSQL + subscribe to Socket.IO updates
   useEffect(() => {
-    if (!unitId.startsWith("cooling-water") || !durationHydratedRef.current) return;
-    if (currentSt3Process === "xx") return;
+    if (!unitId.startsWith("cooling-water")) return;
+    try {
+      localStorage.removeItem(`scada.cooling.st3_duration_state.${unitId}`);
+    } catch {
+      // ignore
+    }
 
-    const now = Date.now();
-    const curActive = activeSessionRef.current;
-    const curRecords = durationRecordsRef.current;
-    const isActivePhase =
-      currentSt3Process === "HEATING" ||
-      currentSt3Process === "STERIL" ||
-      currentSt3Process === "COOLING";
+    void fetchSt3Durations();
 
-    const finalizeSession = (session: ActiveSt3Session): St3DurationRecord => {
-      const gapSinceLastSeen = now - session.lastSeenAtMs;
-      const endedAtMs = gapSinceLastSeen > 60_000 ? session.lastSeenAtMs : now;
-      const durationSeconds = Math.max(1, Math.round((endedAtMs - session.startedAtMs) / 1000));
-      return {
-        id: session.id,
-        date: session.date,
-        lot: session.lot,
-        process: session.process,
-        startedAtMs: session.startedAtMs,
-        endedAtMs,
-        startTime: session.startTime,
-        endTime: formatLocalTimeHms(endedAtMs),
-        durationSeconds,
-      };
+    const socket = getSocket();
+    const handleProcessDurationUpdate = (payload: any) => {
+      if (!payload || payload.unitId !== unitId || String(payload.machineCode || "").toUpperCase() !== "ST-3") {
+        return;
+      }
+      const nextActive: St3DurationRecord | null = payload.activeSession ?? null;
+      setActiveSt3Session(nextActive);
+      if (payload.jumoBatchNumber !== undefined) {
+        setSt3JumoBatchNumber(payload.jumoBatchNumber ?? null);
+      }
+      if (payload.jumoPieces) {
+        setSt3JumoPiecesFromDb(payload.jumoPieces);
+      }
+      const baseSec = nextActive ? Math.max(0, Number(nextActive.durationSeconds) || 0) : 0;
+      liveAnchorRef.current = { baseSeconds: baseSec, syncedAtMs: Date.now() };
+      setLiveSt3DurationSeconds(baseSec);
+      // Re-fetch authoritative aggregated batches & sessions from PostgreSQL on phase transitions
+      void fetchSt3Durations();
     };
 
-    const createSession = (proc: St3ActiveProcess): ActiveSt3Session => ({
-      id: `${proc}-${now}`,
-      date: formatLocalDateIso(now),
-      lot: currentSt3Lot,
-      process: proc,
-      startedAtMs: now,
-      startTime: formatLocalTimeHms(now),
-      lastSeenAtMs: now,
-    });
+    const handleReconnect = () => {
+      void fetchSt3Durations();
+    };
 
-    if (isActivePhase) {
-      if (!curActive) {
-        const nextActive = createSession(currentSt3Process);
-        setActiveSt3Session(nextActive);
-        setDurationNowMs(now);
-        persistDurationState(nextActive, curRecords);
-      } else if (
-        curActive.process !== currentSt3Process ||
-        (currentSt3Lot !== "—" && curActive.lot !== "—" && curActive.lot !== currentSt3Lot)
-      ) {
-        const closed = finalizeSession(curActive);
-        const nextRecords = [closed, ...curRecords].slice(0, 200);
-        const nextActive = createSession(currentSt3Process);
-        setSt3DurationRecords(nextRecords);
-        setActiveSt3Session(nextActive);
-        setDurationNowMs(now);
-        persistDurationState(nextActive, nextRecords);
-      } else if (curActive.lot === "—" && currentSt3Lot !== "—") {
-        const updatedActive: ActiveSt3Session = {
-          ...curActive,
-          lot: currentSt3Lot,
-          lastSeenAtMs: now,
-        };
-        setActiveSt3Session(updatedActive);
-        persistDurationState(updatedActive, curRecords);
+    socket.on("process_duration:update", handleProcessDurationUpdate);
+    socket.on("connect", handleReconnect);
+
+    const syncInterval = window.setInterval(() => {
+      if (isPageActive) {
+        void fetchSt3Durations();
       }
-    } else if (currentSt3Process === "STANDBY" && curActive) {
-      const closed = finalizeSession(curActive);
-      const nextRecords = [closed, ...curRecords].slice(0, 200);
-      setSt3DurationRecords(nextRecords);
-      setActiveSt3Session(null);
-      persistDurationState(null, nextRecords);
-    }
-  }, [unitId, currentSt3Process, currentSt3Lot]);
+    }, 30_000);
 
-  // 1-second live timer tick only while an ST-3 process phase is actively running
+    return () => {
+      socket.off("process_duration:update", handleProcessDurationUpdate);
+      socket.off("connect", handleReconnect);
+      window.clearInterval(syncInterval);
+    };
+  }, [unitId, isPageActive, fetchSt3Durations]);
+
+  // Strictly guarantee timer is NEVER active when PROSES ST is STANDBY
+  const isPhaseRunningLive =
+    currentSt3Process === "HEATING" ||
+    currentSt3Process === "STERIL" ||
+    currentSt3Process === "COOLING";
+  const isSt3TimerRunning = Boolean(activeSt3Session) && (currentSt3Process === "xx" || isPhaseRunningLive);
+
+  // Smooth 1-second display tick anchored to server duration while actively running
   useEffect(() => {
-    if (!activeSt3Session) return;
-    setDurationNowMs(Date.now());
-    let tickCount = 0;
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setDurationNowMs(now);
-      tickCount += 1;
-      if (tickCount % 10 === 0 && activeSessionRef.current) {
-        const touched: ActiveSt3Session = {
-          ...activeSessionRef.current,
-          lastSeenAtMs: now,
-        };
-        activeSessionRef.current = touched;
-        persistDurationState(touched, durationRecordsRef.current);
-      }
-    }, 1000);
+    if (!isSt3TimerRunning) {
+      setLiveSt3DurationSeconds(0);
+      return;
+    }
+    const updateTick = () => {
+      const { baseSeconds, syncedAtMs } = liveAnchorRef.current;
+      const elapsed = Math.max(0, Math.floor((Date.now() - syncedAtMs) / 1000));
+      setLiveSt3DurationSeconds(baseSeconds + elapsed);
+    };
+    updateTick();
+    const timer = window.setInterval(updateTick, 1000);
     return () => window.clearInterval(timer);
-  }, [activeSt3Session?.id]);
+  }, [isSt3TimerRunning, activeSt3Session?.id]);
 
-  const handleClearDurationHistory = () => {
-    setSt3DurationRecords([]);
-    persistDurationState(activeSessionRef.current, []);
-  };
-
-  const liveSt3DurationSeconds = activeSt3Session
-    ? Math.max(0, Math.floor((durationNowMs - activeSt3Session.startedAtMs) / 1000))
-    : 0;
-  const st3DurationText = activeSt3Session ? formatDurationHms(liveSt3DurationSeconds) : "00:00:00";
-  const st3DurationCount = st3DurationRecords.length + (activeSt3Session ? 1 : 0);
+  const st3DurationText = isSt3TimerRunning ? formatDurationHms(liveSt3DurationSeconds) : "00:00:00";
+  const st3DurationCount = st3Batches.length;
 
   if (!machine) return null;
 
@@ -1077,9 +1055,12 @@ export default function MachinePidDiagram() {
             sensorRulesMap={sensorRulesMap}
             latest={mergedLatest}
             durationText={st3DurationText}
-            durationActive={Boolean(activeSt3Session)}
+            durationActive={isSt3TimerRunning}
             durationCount={st3DurationCount}
-            onOpenListDuration={() => setDurationModalOpen(true)}
+            onOpenListDuration={() => {
+              setDurationModalOpen(true);
+              void fetchSt3Durations();
+            }}
           />
         ) : (
           <div className="flex items-center justify-center h-full text-slate-400">
@@ -1091,13 +1072,19 @@ export default function MachinePidDiagram() {
       {isCooling && (
         <St3DurationModal
           open={durationModalOpen}
+          unitId={unitId}
           machineName={machine.name}
           currentProcess={currentSt3Process}
           currentLot={currentSt3Lot}
+          currentJumoPieces={currentSt3JumoPieces}
+          currentJumoBatchNumber={st3JumoBatchNumber}
           liveDurationSeconds={liveSt3DurationSeconds}
+          isTimerRunning={isSt3TimerRunning}
           activeSession={activeSt3Session}
-          records={st3DurationRecords}
-          onClearHistory={handleClearDurationHistory}
+          batches={st3Batches}
+          sessions={st3Sessions}
+          loading={st3DurationLoading}
+          onRefresh={() => void fetchSt3Durations()}
           onClose={() => setDurationModalOpen(false)}
         />
       )}

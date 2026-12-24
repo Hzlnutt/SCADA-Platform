@@ -1,6 +1,10 @@
 import { Router } from "express";
 import { authenticate, authorize } from "../auth/auth.middleware";
-import { getAuditLogsHandler, getNetworkInfoHandler } from "./audit.controller";
+import {
+  createAuditEventHandler,
+  getAuditLogsHandler,
+  getNetworkInfoHandler
+} from "./audit.controller";
 
 export const auditRouter = Router();
 
@@ -17,6 +21,12 @@ auditRouter.get(
   authenticate,
   authorize(auditRoles),
   getAuditLogsHandler
+);
+
+auditRouter.post(
+  "/audit-trail/event",
+  authenticate,
+  createAuditEventHandler
 );
 
 auditRouter.get(

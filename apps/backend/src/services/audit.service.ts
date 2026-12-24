@@ -3,6 +3,7 @@ import os from "os";
 import { execSync } from "child_process";
 import { AUDIT_COLLECTION } from "../database/collections";
 import { getMongoDb } from "../database/mongo";
+import { getPostgresPool } from "../database/postgres";
 
 export type AuditEntry = {
   actorId: string;
@@ -105,38 +106,68 @@ export const getClientMac = (req?: Request, clientIp?: string): string => {
 };
 
 export const recordAudit = async (entry: AuditEntry) => {
-  const db = getMongoDb();
-  if (!db || typeof db.collection !== "function") {
-    return;
-  }
+  const ip = entry.ip || "127.0.0.1";
+  const mac = entry.mac || getClientMac(undefined, ip);
+  const now = new Date();
 
-  try {
-    const collection = db.collection(AUDIT_COLLECTION);
+  const resolvedUnitId =
+    (typeof entry.meta?.unitId === "string" && entry.meta.unitId.trim()) ||
+    (typeof entry.meta?.machineId === "string" && entry.meta.machineId.trim()) ||
+    (typeof entry.resourceId === "string" && entry.resourceId.trim()) ||
+    null;
 
-    const ip = entry.ip || "127.0.0.1";
-    const mac = entry.mac || getClientMac(undefined, ip);
-
-    const meta = {
-      ...(entry.meta || {}),
-      networkInfo: {
-        ip,
-        mac,
-        ...(entry.meta?.networkInfo && typeof entry.meta.networkInfo === "object" ? entry.meta.networkInfo : {})
-      }
-    };
-
-    await collection.insertOne({
-      actorId: entry.actorId,
-      action: entry.action,
-      resourceType: entry.resourceType,
-      resourceId: entry.resourceId,
-      meta,
+  const meta = {
+    ...(entry.meta || {}),
+    ...(resolvedUnitId ? { unitId: resolvedUnitId } : {}),
+    networkInfo: {
       ip,
       mac,
-      ts: new Date()
-    });
+      ...(entry.meta?.networkInfo && typeof entry.meta.networkInfo === "object"
+        ? entry.meta.networkInfo
+        : {})
+    }
+  };
+
+  // 1. Primary durable write to PostgreSQL `audit_logs`
+  try {
+    const pool = getPostgresPool();
+    await pool.query(
+      `INSERT INTO audit_logs (actor_id, action, resource_type, resource_id, unit_id, meta, ip, mac, ts)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`,
+      [
+        entry.actorId || "anonymous",
+        entry.action,
+        entry.resourceType || null,
+        entry.resourceId || resolvedUnitId,
+        resolvedUnitId,
+        JSON.stringify(meta),
+        ip,
+        mac,
+        now
+      ]
+    );
   } catch {
-    // Ignore audit write errors in PostgreSQL-only mode
+    // Non-blocking — never disrupt primary API call
+  }
+
+  // 2. Mirror to MongoDB `audit_logs` when connected
+  try {
+    const db = getMongoDb();
+    if (db && typeof db.collection === "function") {
+      const collection = db.collection(AUDIT_COLLECTION);
+      await collection.insertOne({
+        actorId: entry.actorId || "anonymous",
+        action: entry.action,
+        resourceType: entry.resourceType,
+        resourceId: entry.resourceId || resolvedUnitId || undefined,
+        meta,
+        ip,
+        mac,
+        ts: now
+      });
+    }
+  } catch {
+    // Ignore Mongo write errors in PostgreSQL-only mode
   }
 };
 

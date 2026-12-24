@@ -920,6 +920,54 @@ export const ensurePostgresTables = async () => {
       logger.warn({ err }, "Failed to create cooling_vibration_trend_3s table");
     });
 
+    // REUSABLE MACHINE PROCESS BATCH DURATION TABLE (e.g. ST-3 Heating / Sterilization / Cooling + Jumo Batch)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS machine_process_durations (
+        id BIGSERIAL PRIMARY KEY,
+        unit_id VARCHAR(64) NOT NULL,
+        machine_code VARCHAR(32) NOT NULL,
+        batch_key VARCHAR(64) NOT NULL,
+        jumo_batch_number VARCHAR(64),
+        jumo_pieces VARCHAR(128),
+        lot VARCHAR(64),
+        phase VARCHAR(24) NOT NULL,
+        started_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+        ended_at TIMESTAMP WITHOUT TIME ZONE,
+        duration_sec INTEGER NOT NULL DEFAULT 0,
+        status VARCHAR(16) NOT NULL DEFAULT 'running',
+        source VARCHAR(32) NOT NULL DEFAULT 'live_1s',
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (NOW() AT TIME ZONE 'Asia/Jakarta'),
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (NOW() AT TIME ZONE 'Asia/Jakarta')
+      );
+      CREATE INDEX IF NOT EXISTS idx_mpd_unit_machine_started ON machine_process_durations (unit_id, machine_code, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_mpd_unit_batch ON machine_process_durations (unit_id, machine_code, batch_key);
+      CREATE INDEX IF NOT EXISTS idx_mpd_running ON machine_process_durations (status) WHERE status = 'running';
+    `).catch((err) => {
+      logger.warn({ err }, "Failed to create machine_process_durations table");
+    });
+
+    // PERSISTENT AUDIT TRAIL TABLE IN POSTGRESQL (GUARANTEES ZERO LOST AUDIT LOGS)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id BIGSERIAL PRIMARY KEY,
+        actor_id VARCHAR(128) NOT NULL,
+        action VARCHAR(100) NOT NULL,
+        resource_type VARCHAR(64),
+        resource_id VARCHAR(128),
+        unit_id VARCHAR(64),
+        meta JSONB,
+        ip VARCHAR(64),
+        mac VARCHAR(64),
+        ts TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs (ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_unit_ts ON audit_logs (unit_id, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_resource_ts ON audit_logs (resource_id, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_action_ts ON audit_logs (action, ts DESC);
+    `).catch((err) => {
+      logger.warn({ err }, "Failed to create audit_logs table");
+    });
+
     // Move any existing minute-level rows from main table to temporary table
     await pool.query(`
       INSERT INTO cooling_tower_telemetry_minute (t_stamp, id_device, return_temp, supply_temp, st3_return_temp)
@@ -2127,6 +2175,22 @@ export const ensurePostgresTables = async () => {
       logger.info("Power meter IEEE-754 sentinels & 4-quadrant PF normalization verified");
     } catch (err: any) {
       logger.warn({ err: err.message }, "Power meter PF/sentinel startup cleanup deferred");
+    }
+
+    // 7. Clean stale July-Aug 2026 corrupted Cooling WF1-U3 baselines & tasks from pre-migration legacy counter
+    try {
+      await pool.query(`
+        DELETE FROM running_hours_baselines
+        WHERE unit_id = 'cooling-water-1' AND baseline_hours > 500
+      `);
+      await pool.query(`
+        DELETE FROM running_hours_tasks
+        WHERE unit_id = 'cooling-water-1'
+          AND created_at < '2026-12-01'::timestamp
+          AND actual_hours_at_trigger > 500
+      `);
+    } catch (err: any) {
+      logger.warn({ err: err.message }, "Cooling WF1-U3 legacy baseline cleanup deferred");
     }
 
     logger.info("postgres tables ensured and migrated to NUMERIC successfully");

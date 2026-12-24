@@ -926,6 +926,53 @@ export async function getEquipmentTotalRunningHours(tagId: string, nowDate: Date
   return map[tagId] ?? 0;
 }
 
+export interface EquipmentRunHoursDetailed extends EquipmentRunHoursLive {
+  isRunning: boolean;
+}
+
+export async function getAllEquipmentRunningHoursDetailedMap(
+  unitId?: string,
+  nowDate: Date = new Date()
+): Promise<Record<string, EquipmentRunHoursDetailed>> {
+  if (!trackerInitialized) {
+    await initEquipmentRunHoursTracker();
+  }
+  const pool = getPostgresPool();
+  const params: any[] = [];
+  let sql = `SELECT DISTINCT tag_id FROM equipment_run_sessions`;
+  if (unitId) {
+    sql += ` WHERE unit_id = $1`;
+    params.push(unitId);
+  }
+  const res = await pool.query(sql, params);
+  const tagSet = new Set<string>();
+  for (const r of res.rows) {
+    if (r.tag_id) tagSet.add(String(r.tag_id));
+  }
+  for (const [tagId, st] of tagStates.entries()) {
+    if (!unitId || st.unitId === unitId) {
+      tagSet.add(tagId);
+    }
+  }
+
+  // Hydrate any tag present in DB that hasn't ticked in memory yet
+  const unhydrated = Array.from(tagSet).filter((t) => !tagStates.has(t));
+  if (unhydrated.length > 0) {
+    await Promise.all(unhydrated.map((t) => refreshEquipmentTagBase(t, nowDate)));
+  }
+
+  const out: Record<string, EquipmentRunHoursDetailed> = {};
+  for (const tagId of tagSet) {
+    const live = getEquipmentRunHoursLive(tagId, nowDate);
+    const st = tagStates.get(tagId);
+    out[tagId] = {
+      ...live,
+      isRunning: Boolean(st?.activeSession)
+    };
+  }
+  return out;
+}
+
 /**
  * Queries exact daily run hours for ANY equipment `tagId` across every calendar day of `targetMonthIso` (`YYYY-MM`),
  * clipping cross-midnight sessions to exact WIB day boundaries and merging live active runtime for today.
