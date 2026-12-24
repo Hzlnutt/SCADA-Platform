@@ -328,18 +328,18 @@ export function St3DurationModal({
     if (sec <= 0 && !isActivePhase) {
       return (
         <div className="text-right font-mono">
-          <div className="text-xs font-bold text-slate-400 dark:text-slate-600">0 mnt</div>
-          <div className="text-[10px] text-slate-400/70 dark:text-slate-600">00:00:00</div>
+          <div className="text-sm font-bold text-slate-400 dark:text-slate-600">0 mnt</div>
+          <div className="text-[11px] text-slate-400/80 dark:text-slate-600">00:00:00</div>
         </div>
       );
     }
     return (
       <div className="text-right font-mono">
-        <div className={`inline-flex items-center justify-end gap-1.5 text-xs font-extrabold ${colorClass}`}>
-          {isActivePhase && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />}
+        <div className={`inline-flex items-center justify-end gap-1.5 text-sm font-extrabold ${colorClass}`}>
+          {isActivePhase && <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />}
           <span>{min} mnt</span>
         </div>
-        <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+        <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
           {formatDurationHms(sec)}
         </div>
       </div>
@@ -365,12 +365,12 @@ export function St3DurationModal({
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
                 List of Duration ST-3 Process — {machineName}
               </h2>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 24/7 PostgreSQL
               </span>
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px] text-slate-600 dark:text-slate-400">
               <span>
                 Status saat ini:{" "}
                 <strong
@@ -437,7 +437,7 @@ export function St3DurationModal({
         {/* Body */}
         <div className="p-4 sm:p-5 space-y-4">
           {/* Status Info Banner */}
-          <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.06] px-3.5 py-2.5 text-[11px] font-medium text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.06] px-4 py-3 text-xs font-medium text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
             <span>
               <strong>Pencatatan Server 24/7 (PostgreSQL):</strong> Durasi <strong>Heating</strong>,{" "}
               <strong>Sterilization</strong>, dan <strong>Cooling</strong> dicatat otomatis per detik di server dari
@@ -456,23 +456,23 @@ export function St3DurationModal({
                   key={proc}
                   type="button"
                   onClick={() => setProcessFilter((prev) => (prev === proc ? "ALL" : proc))}
-                  className={`text-left rounded-xl border p-3 transition cursor-pointer ${
+                  className={`text-left rounded-xl border p-3.5 transition cursor-pointer ${
                     processFilter === proc
                       ? "border-sky-500 bg-sky-500/10"
                       : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 hover:border-sky-400"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${meta.badgeClass}`}>
+                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-extrabold ${meta.badgeClass}`}>
                       <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
                       {meta.label}
                     </span>
-                    <span className="text-[11px] font-semibold text-slate-400">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                       {item.count} sesi
                     </span>
                   </div>
-                  <div className="mt-2 flex items-baseline justify-between gap-2">
-                    <span className="text-lg font-extrabold font-mono text-slate-900 dark:text-white">
+                  <div className="mt-2.5 flex items-baseline justify-between gap-2">
+                    <span className="text-xl font-extrabold font-mono text-slate-900 dark:text-white">
                       {formatDurationHms(item.seconds)}
                     </span>
                     <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
@@ -563,8 +563,8 @@ export function St3DurationModal({
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="overflow-x-auto scrollbar-thin">
               {activeTab === "batches" ? (
-                <table className="w-full min-w-[780px] text-left text-xs border-collapse">
-                  <thead className="bg-slate-50 dark:bg-slate-950/70 text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-[780px] text-left text-[13px] border-collapse">
+                  <thead className="bg-slate-50 dark:bg-slate-950/70 text-xs uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                     <tr>
                       <th className="px-3.5 py-3 w-12">No</th>
                       <th className="px-3.5 py-3">Tanggal</th>
@@ -607,21 +607,21 @@ export function St3DurationModal({
                             <div className="font-mono font-bold text-slate-800 dark:text-slate-100">
                               {row.date}
                             </div>
-                            <div className="font-mono text-[10px] text-slate-400">
+                            <div className="font-mono text-xs text-slate-500 dark:text-slate-400">
                               {row.startTime} – {row.isLive ? "Aktif" : row.endTime || "—"}
                             </div>
                           </td>
                           <td className="px-3.5 py-2.5 whitespace-nowrap">
                             {row.jumoBatchNumber ? (
-                              <span className="font-mono text-xs font-extrabold text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 rounded-md">
+                              <span className="font-mono text-[13px] font-extrabold text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 rounded-md">
                                 {row.jumoBatchNumber}
                               </span>
                             ) : (
                               <div>
-                                <span className="font-mono text-xs font-bold text-slate-700 dark:text-slate-200">
+                                <span className="font-mono text-[13px] font-bold text-slate-700 dark:text-slate-200">
                                   {row.batchKey}
                                 </span>
-                                <div className="text-[10px] text-slate-400">
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
                                   Jumo Batch: — (belum di API)
                                 </div>
                               </div>
@@ -632,7 +632,7 @@ export function St3DurationModal({
                               {row.jumoPieces || row.lot || "—"}
                             </div>
                             {row.isLive && row.activePhase && (
-                              <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                              <span className="mt-0.5 inline-flex items-center gap-1 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                 Sedang {row.activePhase}
                               </span>
@@ -676,8 +676,8 @@ export function St3DurationModal({
                   </tbody>
                 </table>
               ) : (
-                <table className="w-full min-w-[740px] text-left text-xs border-collapse">
-                  <thead className="bg-slate-50 dark:bg-slate-950/70 text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-[740px] text-left text-[13px] border-collapse">
+                  <thead className="bg-slate-50 dark:bg-slate-950/70 text-xs uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                     <tr>
                       <th className="px-3.5 py-3 w-12">No</th>
                       <th className="px-3.5 py-3">Tanggal</th>
@@ -737,7 +737,7 @@ export function St3DurationModal({
                             </td>
                             <td className="px-3.5 py-2.5 font-mono whitespace-nowrap">
                               {row.isLive ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-extrabold">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                   Sedang Berjalan
                                 </span>
@@ -751,7 +751,7 @@ export function St3DurationModal({
                               <div className="font-extrabold text-slate-900 dark:text-white">
                                 {formatDurationHms(row.durationSeconds)}
                               </div>
-                              <div className="text-[10px] text-slate-400">
+                              <div className="text-xs text-slate-500 dark:text-slate-400">
                                 {Math.round(row.durationSeconds / 60)} mnt
                               </div>
                             </td>
@@ -765,7 +765,7 @@ export function St3DurationModal({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>
               {activeTab === "batches"
                 ? `Menampilkan ${filteredBatches.length} batch proses ST-3 (tersimpan permanen di PostgreSQL)`

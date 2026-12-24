@@ -277,32 +277,32 @@ export default function MachineAuditTrail() {
       return (
         <div className="mt-3 overflow-hidden border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/50 dark:bg-slate-900/30 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-2">
-            <h4 className="text-xs font-bold text-[#002b5c] dark:text-slate-200 flex items-center gap-1.5 font-mono">
+            <h4 className="text-sm font-bold text-[#002b5c] dark:text-slate-200 flex items-center gap-1.5 font-mono">
               <span>⚡ Rincian Perubahan Parameter</span>
-              <span className="text-[10px] font-medium text-slate-400">({meta.changes.length} item)</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">({meta.changes.length} item)</span>
             </h4>
-            <div className="flex items-center gap-3 text-[10px] font-mono text-slate-500">
+            <div className="flex items-center gap-3 text-xs font-mono text-slate-500">
               <span>IP: <strong className="text-slate-700 dark:text-slate-300">{log.ip || "127.0.0.1"}</strong></span>
               <span>•</span>
               <span>MAC: <strong className="text-emerald-600 dark:text-emerald-400">{log.mac || meta.networkInfo?.mac || "00:A5:54:BB:6A:0C"}</strong></span>
             </div>
           </div>
           {meta.description && (
-            <p className="text-xs text-slate-600 dark:text-slate-300 font-mono italic">
+            <p className="text-[13px] text-slate-600 dark:text-slate-300 font-mono italic">
               {meta.description}
             </p>
           )}
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[650px] text-left text-xs border-collapse">
+          <div className="overflow-x-auto scrollbar-thin">
+            <table className="w-full min-w-[650px] text-left text-[13px] border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] uppercase font-bold text-slate-450 dark:text-slate-500">
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase font-bold text-slate-500 dark:text-slate-400">
                   <th className="pb-2 px-2">Parameter</th>
                   <th className="pb-2 px-2">Nilai Sebelumnya</th>
                   <th className="pb-2 px-2">Nilai Baru</th>
                   <th className="pb-2 px-2 text-right">Selisih</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-slate-700 dark:text-slate-350 font-mono">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-slate-700 dark:text-slate-300 font-mono">
                 {meta.changes.map((ch: any, idx: number) => (
                   <tr key={idx} className="hover:bg-slate-100/50 dark:hover:bg-slate-900/50">
                     <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200">{ch.field}</td>
@@ -328,27 +328,27 @@ export default function MachineAuditTrail() {
       if (diffs && diffs.length > 0) {
         return (
           <div className="mt-3 overflow-hidden border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/50 dark:bg-slate-900/30 p-4">
-            <h4 className="text-xs font-bold text-[#002b5c] dark:text-slate-200 mb-3 flex items-center gap-1.5">
+            <h4 className="text-sm font-bold text-[#002b5c] dark:text-slate-200 mb-3 flex items-center gap-1.5">
               <span>📋 Detail Perubahan Konfigurasi</span>
-              <span className="text-[10px] font-medium text-slate-400">({diffs.length} item diubah)</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">({diffs.length} item diubah)</span>
             </h4>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[500px] text-left text-xs border-collapse">
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[540px] text-left text-[13px] border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] uppercase font-bold text-slate-450 dark:text-slate-500 font-bold">
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase font-bold text-slate-500 dark:text-slate-400">
                     <th className="pb-2 px-2">Komponen / Parameter</th>
                     <th className="pb-2 px-2">Kategori Perubahan</th>
                     <th className="pb-2 px-2">Sebelumnya</th>
                     <th className="pb-2 px-2">Menjadi</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-slate-700 dark:text-slate-350">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-slate-700 dark:text-slate-300">
                   {diffs.map((diff, index) => (
                     <tr key={index} className="hover:bg-slate-100/50 dark:hover:bg-slate-900/50">
                       <td className="py-2.5 px-2 font-bold text-[#002b5c] dark:text-slate-200">{diff.item}</td>
-                      <td className="py-2.5 px-2 font-semibold text-slate-500">{diff.field}</td>
-                      <td className="py-2.5 px-2 font-mono text-[11px] text-rose-600 dark:text-rose-400 line-through bg-rose-500/[0.02] px-1 rounded">{diff.from}</td>
-                      <td className="py-2.5 px-2 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-500/[0.02] px-1 rounded">{diff.to}</td>
+                      <td className="py-2.5 px-2 font-semibold text-slate-600 dark:text-slate-300">{diff.field}</td>
+                      <td className="py-2.5 px-2 font-mono text-xs text-rose-600 dark:text-rose-400 line-through bg-rose-500/[0.02] px-1 rounded">{diff.from}</td>
+                      <td className="py-2.5 px-2 font-mono text-xs text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-500/[0.02] px-1 rounded">{diff.to}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -379,18 +379,18 @@ export default function MachineAuditTrail() {
       return (
         <div className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4 space-y-2.5">
           {meta.description && (
-            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
               {String(meta.description)}
             </p>
           )}
           {summaryPairs.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[13px]">
               {summaryPairs.map(([label, value]) => (
                 <div
                   key={label}
                   className="rounded-lg bg-white dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800 px-3 py-2"
                 >
-                  <span className="text-[10px] uppercase font-bold text-slate-400 block">{label}</span>
+                  <span className="text-xs uppercase font-bold text-slate-500 dark:text-slate-400 block">{label}</span>
                   <span className="font-mono font-bold text-slate-800 dark:text-slate-100 break-words">
                     {value}
                   </span>
@@ -404,7 +404,7 @@ export default function MachineAuditTrail() {
 
     // Fallback simple view
     return (
-      <pre className="mt-2 text-[11px] font-mono whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+      <pre className="mt-2 text-xs font-mono whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
         {JSON.stringify(meta, null, 2)}
       </pre>
     );
@@ -413,13 +413,13 @@ export default function MachineAuditTrail() {
   return (
     <div className="space-y-6">
       {/* Header Panel */}
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-[#f7fbff]/80 dark:bg-slate-950/70 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-4 transition-colors duration-300 backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-[#f7fbff]/80 dark:bg-slate-950/70 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-4 sm:p-5 transition-colors duration-300 backdrop-blur-md">
         <div>
-          <h3 className="text-sm font-bold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide">
+          <h3 className="text-base font-extrabold text-[#002b5c] dark:text-slate-100 uppercase tracking-wide">
             Machine Audit Trail Log ({unitId})
           </h3>
-          <p className="text-xs text-[#47729f] dark:text-slate-400 mt-0.5">
-            Rekam jejak seluruh perubahan konfigurasi, setpoint, batas threshold, dan aktivitas maintenance pada mesin ini.
+          <p className="text-[13px] text-[#47729f] dark:text-slate-400 mt-1">
+            Rekam jejak seluruh perubahan konfigurasi, alarm, maintenance, shift report, dan export pada mesin ini.
           </p>
         </div>
 
@@ -429,12 +429,12 @@ export default function MachineAuditTrail() {
             placeholder="Cari aktivitas / user / IP..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-56"
+            className="px-3.5 py-2 text-[13px] rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-60"
           />
           <select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="px-3.5 py-2 text-[13px] rounded-lg border border-[#acd3ff] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#002b5c] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">Semua Aksi</option>
             <option value="alarm.fix">Perbaikan Alarm (Operator)</option>
@@ -486,10 +486,10 @@ export default function MachineAuditTrail() {
             Belum ada log perubahan terdeteksi untuk mesin <strong className="font-semibold">{unitId}</strong>.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[650px] text-left text-xs border-collapse">
+          <div className="overflow-x-auto scrollbar-thin">
+            <table className="w-full min-w-[740px] text-left text-[13px] border-collapse">
               <thead>
-                <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-[10px] uppercase tracking-wider text-[#47729f] dark:text-slate-500 font-bold">
+                <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800 text-xs uppercase tracking-wider text-[#47729f] dark:text-slate-400 font-extrabold">
                   <th className="pb-3 px-3">Waktu (WIB)</th>
                   <th className="pb-3 px-3">Actor / User</th>
                   <th className="pb-3 px-3">Jenis Aksi</th>
@@ -499,47 +499,47 @@ export default function MachineAuditTrail() {
                   <th className="pb-3 px-3 text-right">Rincian</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-300">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-200">
                 {logs.map((log) => {
                   const isExpanded = expandedLogId === log._id;
                   const dateStr = new Date(log.ts).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" });
                   const resolvedMac = log.mac || log.meta?.networkInfo?.mac || "00:A5:54:BB:6A:0C";
                   return (
                     <tr key={log._id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/40 transition">
-                      <td className="py-3 px-3 font-mono text-[11px] whitespace-nowrap">{dateStr}</td>
-                      <td className="py-3 px-3 font-bold">{log.actorId}</td>
-                      <td className="py-3 px-3">
-                        <span className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase border ${getActionBadgeColor(log.action)}`}>
+                      <td className="py-3.5 px-3 font-mono text-xs whitespace-nowrap">{dateStr}</td>
+                      <td className="py-3.5 px-3 font-bold text-[13px]">{log.actorId}</td>
+                      <td className="py-3.5 px-3">
+                        <span className={`inline-block px-2.5 py-1 rounded text-[11px] font-extrabold uppercase border ${getActionBadgeColor(log.action)}`}>
                           {log.action}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-mono text-[11px] text-slate-500">{log.resourceId || unitId}</td>
-                      <td className="py-3 px-3 font-mono text-[11px] text-slate-500">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
+                      <td className="py-3.5 px-3 font-mono text-xs text-slate-600 dark:text-slate-300">{log.resourceId || unitId}</td>
+                      <td className="py-3.5 px-3 font-mono text-xs text-slate-600">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-xs">
                           {log.ip || "127.0.0.1"}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-mono text-[11px]">
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[10px] font-bold">
+                      <td className="py-3.5 px-3 font-mono text-xs">
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-mono text-xs font-bold">
                           {resolvedMac}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-right">
+                      <td className="py-3.5 px-3 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => setSelectedModalLog(log)}
-                            className="px-2.5 py-1 text-[11px] font-bold text-white bg-[#1f6fb5] hover:bg-[#155c99] rounded-lg transition shadow-xs flex items-center gap-1"
+                            className="px-3 py-1.5 text-xs font-bold text-white bg-[#1f6fb5] hover:bg-[#155c99] rounded-lg transition shadow-xs flex items-center gap-1 cursor-pointer"
                           >
                             <span>Detail</span>
-                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
                               <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
                             </svg>
                           </button>
                           <button
                             type="button"
                             onClick={() => setExpandedLogId(isExpanded ? null : log._id)}
-                            className="text-[11px] font-bold text-[#47729f] dark:text-slate-400 hover:underline"
+                            className="text-xs font-bold text-[#47729f] dark:text-slate-400 hover:underline cursor-pointer"
                             title="Expand inline"
                           >
                             {isExpanded ? "▲" : "▼"}
@@ -600,7 +600,7 @@ export default function MachineAuditTrail() {
 
       {/* Detail Modal Dialog for Audit Trail Entry */}
       {selectedModalLog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-6 animate-in fade-in duration-150">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl p-6 max-w-xl w-full border border-slate-200 dark:border-slate-800 max-h-[90vh] overflow-y-auto space-y-5">
             {/* Header */}
             <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-3.5">
@@ -611,10 +611,10 @@ export default function MachineAuditTrail() {
                   </svg>
                 </div>
                 <div>
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+                  <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Audit Trail #{selectedModalLog._id.slice(-8)}
                   </span>
-                  <h3 className="text-sm font-bold text-slate-800 dark:text-white font-mono">
+                  <h3 className="text-base font-extrabold text-slate-800 dark:text-white font-mono">
                     {selectedModalLog.action}
                   </h3>
                 </div>
@@ -630,21 +630,21 @@ export default function MachineAuditTrail() {
 
             {/* Network Specs: IP & MAC */}
             <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 font-mono">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
                 🌐 Spesifikasi Jaringan & Hardware
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-                  <span className="text-[10px] font-mono uppercase font-bold text-slate-400 block">IP Address</span>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                  <span className="text-xs font-mono uppercase font-bold text-slate-500 dark:text-slate-400 block">IP Address</span>
                   <span className="text-base font-bold font-mono text-[#002b5c] dark:text-slate-100 mt-0.5 block">
                     {selectedModalLog.ip || "127.0.0.1"}
                   </span>
-                  <span className="text-[10px] text-slate-400 font-mono">Client Subnet Address</span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">Client Subnet Address</span>
                 </div>
 
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-mono uppercase font-bold text-slate-400">MAC Address Fisik</span>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono uppercase font-bold text-slate-500 dark:text-slate-400">MAC Address Fisik</span>
                     <button
                       type="button"
                       onClick={() => {
@@ -653,7 +653,7 @@ export default function MachineAuditTrail() {
                         setCopiedMac(true);
                         setTimeout(() => setCopiedMac(false), 2000);
                       }}
-                      className="px-2 py-0.5 rounded text-[9px] bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 font-mono font-bold transition"
+                      className="px-2 py-0.5 rounded text-[11px] bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 font-mono font-bold transition"
                     >
                       {copiedMac ? "✓ Disalin" : "Salin MAC"}
                     </button>
@@ -661,33 +661,33 @@ export default function MachineAuditTrail() {
                   <span className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-0.5 block">
                     {selectedModalLog.mac || selectedModalLog.meta?.networkInfo?.mac || "00:A5:54:BB:6A:0C"}
                   </span>
-                  <span className="text-[10px] text-slate-400 font-mono">IEEE 802 Network Interface</span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">IEEE 802 Network Interface</span>
                 </div>
               </div>
             </div>
 
             {/* Changes / Metadata */}
             <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 font-mono">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
                 ⚡ Rincian Perubahan & Nilai
               </h4>
               {formatChangeDetails(selectedModalLog)}
             </div>
 
             {/* Operator & Time */}
-            <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-[13px]">
               <div>
-                <span className="text-[10px] text-slate-400 block font-bold font-mono">ACTOR / OPERATOR</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 block font-bold font-mono">ACTOR / OPERATOR</span>
                 <span className="font-bold text-slate-800 dark:text-slate-200 block mt-0.5">
                   {selectedModalLog.actorId}
                 </span>
-                <span className="text-[11px] text-slate-500 font-mono">
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
                   Resource: {selectedModalLog.resourceId || unitId}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block font-bold font-mono">WAKTU (WIB)</span>
-                <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200 block mt-0.5">
+                <span className="text-xs text-slate-500 dark:text-slate-400 block font-bold font-mono">WAKTU (WIB)</span>
+                <span className="font-mono text-[13px] font-bold text-slate-800 dark:text-slate-200 block mt-0.5">
                   {new Date(selectedModalLog.ts).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })} WIB
                 </span>
               </div>
@@ -697,7 +697,7 @@ export default function MachineAuditTrail() {
               <button
                 type="button"
                 onClick={() => setSelectedModalLog(null)}
-                className="px-5 py-2 text-xs font-bold text-white bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 rounded-xl transition shadow"
+                className="px-5 py-2 text-[13px] font-bold text-white bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 rounded-xl transition shadow"
               >
                 Tutup
               </button>

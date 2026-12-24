@@ -1392,10 +1392,10 @@ function StandardMachineOverview({
             color: isDark ? "#cbd5e1" : "#334155",
             usePointStyle: true,
             pointStyle: "circle",
-            boxWidth: 9,
-            boxHeight: 9,
+            boxWidth: 10,
+            boxHeight: 10,
             padding: 16,
-            font: { size: 11.5, weight: "bold" as const, family: "Plus Jakarta Sans" }
+            font: { size: 12.5, weight: "bold" as const, family: "Plus Jakarta Sans" }
           }
         },
         tooltip: {
@@ -1419,7 +1419,7 @@ function StandardMachineOverview({
       scales: {
         x: {
           grid: { display: false },
-          ticks: { color: isDark ? "#94a3b8" : "#475569", font: { size: 10.5, weight: "bold" as const } }
+          ticks: { color: isDark ? "#94a3b8" : "#475569", font: { size: 12, weight: "bold" as const } }
         },
         yPh: {
           type: "linear" as const,
@@ -1427,8 +1427,8 @@ function StandardMachineOverview({
           min: 6,
           max: 8.5,
           grid: { display: false },
-          ticks: { color: "rgba(59, 130, 246, 0.75)", font: { size: 10 } },
-          title: { display: true, text: "pH", color: "rgba(59, 130, 246, 0.75)", font: { size: 10.5, weight: "bold" as const } }
+          ticks: { color: "rgba(59, 130, 246, 0.8)", font: { size: 11.5 } },
+          title: { display: true, text: "pH", color: "rgba(59, 130, 246, 0.8)", font: { size: 12, weight: "bold" as const } }
         },
         yTds: {
           type: "linear" as const,
@@ -1436,8 +1436,8 @@ function StandardMachineOverview({
           min: 200,
           max: 350,
           grid: { display: false },
-          ticks: { color: "rgba(249, 115, 22, 0.75)", font: { size: 10 } },
-          title: { display: true, text: "TDS (ppm)", color: "rgba(249, 115, 22, 0.75)", font: { size: 10.5, weight: "bold" as const } }
+          ticks: { color: "rgba(249, 115, 22, 0.8)", font: { size: 11.5 } },
+          title: { display: true, text: "TDS (ppm)", color: "rgba(249, 115, 22, 0.8)", font: { size: 12, weight: "bold" as const } }
         },
         yTemp: {
           type: "linear" as const,
@@ -1445,8 +1445,8 @@ function StandardMachineOverview({
           min: processTempBounds.min,
           max: processTempBounds.max,
           grid: { color: isDark ? "rgba(51, 65, 85, 0.35)" : "rgba(203, 213, 225, 0.45)" },
-          ticks: { color: "#10b981", font: { size: 10.5, weight: "bold" as const } },
-          title: { display: true, text: "Temp (°C)", color: "#10b981", font: { size: 10.5, weight: "bold" as const } }
+          ticks: { color: "#10b981", font: { size: 12, weight: "bold" as const } },
+          title: { display: true, text: "Temp (°C)", color: "#10b981", font: { size: 12, weight: "bold" as const } }
         }
       }
     }),
@@ -1937,7 +1937,7 @@ function StandardMachineOverview({
               : (latest[machine.tagId]?.value !== undefined ? `${latest[machine.tagId]?.value} ${machine.unit}` : "API TIDAK TERKIRIM"),
             base: `${machine.dailyBase ? machine.dailyBase.toLocaleString() : "N/A"} ${machine.unit}`,
             color: (unitId.startsWith("cooling-water") ? (typeof liveData.makeupWater.vol !== "number") : (latest[machine.tagId]?.value === undefined))
-              ? "text-rose-500 font-bold text-[13px] md:text-sm"
+              ? "text-rose-500 font-bold text-sm sm:text-base"
               : "text-[#1f6fb5] dark:text-sky-400 font-extrabold",
             bg: "bg-[#1f6fb5]/10"
           }] : []),
@@ -1945,21 +1945,21 @@ function StandardMachineOverview({
             label: "Supply Temp", 
             val: typeof liveData.supplyTemp === "number" ? `${liveData.supplyTemp.toFixed(1)} °C` : liveData.supplyTemp, 
             base: `${baselines.SPLY_WTR_TEMP.toFixed(1)} °C`, 
-            color: typeof liveData.supplyTemp === "number" ? "text-emerald-600 dark:text-emerald-400" : liveData.supplyTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
+            color: typeof liveData.supplyTemp === "number" ? "text-emerald-600 dark:text-emerald-400" : liveData.supplyTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-emerald-500/10" 
           },
           { 
             label: "Return Temp", 
             val: typeof liveData.returnTemp === "number" ? `${liveData.returnTemp.toFixed(1)} °C` : liveData.returnTemp, 
             base: `${baselines.RTN_WTR_TEMP.toFixed(1)} °C`, 
-            color: typeof liveData.returnTemp === "number" ? "text-blue-600 dark:text-blue-400" : liveData.returnTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
+            color: typeof liveData.returnTemp === "number" ? "text-blue-600 dark:text-blue-400" : liveData.returnTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-blue-500/10" 
           },
           { 
             label: "Delta T", 
             val: typeof deltaT === "number" ? `${deltaT.toFixed(1)} °C` : deltaT, 
             base: `${(baselines.RTN_WTR_TEMP - baselines.SPLY_WTR_TEMP).toFixed(1)} °C`, 
-            color: typeof deltaT === "number" ? "text-indigo-600 dark:text-indigo-400" : deltaT === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
+            color: typeof deltaT === "number" ? "text-indigo-600 dark:text-indigo-400" : deltaT === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-indigo-500/10" 
           },
           { 
@@ -1969,21 +1969,21 @@ function StandardMachineOverview({
               typeof liveData.ambientHumidity === "number"
                 ? `RH ${liveData.ambientHumidity.toFixed(0)}%${typeof (liveData as any).ambientIlluminance === "number" ? ` · ${Math.round((liveData as any).ambientIlluminance).toLocaleString("id-ID")} lux` : ""}`
                 : "30.0 °C", 
-            color: typeof liveData.ambientTemp === "number" ? "text-amber-600 dark:text-amber-400" : liveData.ambientTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
+            color: typeof liveData.ambientTemp === "number" ? "text-amber-600 dark:text-amber-400" : liveData.ambientTemp === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-amber-500/10" 
           },
           { 
             label: "CT Efficiency", 
             val: typeof liveData.ctEfficiency === "number" ? `${liveData.ctEfficiency.toFixed(1)} %` : liveData.ctEfficiency, 
             base: "92.0 %", 
-            color: typeof liveData.ctEfficiency === "number" ? "text-purple-600 dark:text-purple-400" : liveData.ctEfficiency === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
+            color: typeof liveData.ctEfficiency === "number" ? "text-purple-600 dark:text-purple-400" : liveData.ctEfficiency === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-purple-500/10" 
           },
           { 
             label: "Total Energy", 
             val: typeof liveData.totalEnergy === "number" ? `${liveData.totalEnergy.toLocaleString()} kWh` : liveData.totalEnergy, 
             base: "N/A", 
-            color: typeof liveData.totalEnergy === "number" ? "text-sky-600 dark:text-sky-400" : liveData.totalEnergy === "Gagal Polling API" ? "text-amber-500 font-bold text-[13px] md:text-sm" : "text-rose-500 font-bold text-[13px] md:text-sm", 
+            color: typeof liveData.totalEnergy === "number" ? "text-sky-600 dark:text-sky-400" : liveData.totalEnergy === "Gagal Polling API" ? "text-amber-500 font-bold text-sm sm:text-base" : "text-rose-500 font-bold text-sm sm:text-base", 
             bg: "bg-sky-500/10" 
           }
         ].map((card, idx) => (
@@ -1991,14 +1991,14 @@ function StandardMachineOverview({
             key={idx}
             className="flex flex-col justify-between p-4 bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl transition-all duration-300 hover:scale-[1.02] hover:shadow-lg dark:hover:shadow-sky-950/20 shadow-sm"
           >
-            <div className="text-[10px] sm:text-xs uppercase tracking-wider text-[#47729f] dark:text-slate-500 font-bold">
+            <div className="text-xs uppercase tracking-wider text-[#47729f] dark:text-slate-400 font-extrabold">
               {card.label}
             </div>
-            <div className={`mt-2 text-xl sm:text-2xl font-extrabold tracking-tight ${card.color}`}>
+            <div className={`mt-2 text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight ${card.color}`}>
               {card.val}
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400 dark:text-slate-500">
-              <span className={`w-1.5 h-1.5 rounded-full ${card.bg}`} />
+            <div className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${card.bg}`} />
               <span>Base: {card.base}</span>
             </div>
           </div>
@@ -2020,25 +2020,25 @@ function StandardMachineOverview({
                   Updates every 3s
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
+              <div className="overflow-x-auto scrollbar-thin">
+                <table className="w-full min-w-[520px] text-left text-sm border-collapse">
                   <thead>
-                    <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800/50 text-[11px] uppercase tracking-wider text-[#47729f] dark:text-slate-500 font-bold">
-                      <th className="pb-2">Parameter</th>
-                      <th className="pb-2 text-right">Current</th>
-                      <th className="pb-2 text-right">Average</th>
-                      <th className="pb-2 text-right">Baseline</th>
+                    <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800/50 text-xs uppercase tracking-wider text-[#47729f] dark:text-slate-400 font-extrabold">
+                      <th className="pb-2.5">Parameter</th>
+                      <th className="pb-2.5 text-right">Current</th>
+                      <th className="pb-2.5 text-right">Average</th>
+                      <th className="pb-2.5 text-right">Baseline</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-300">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-200">
                     {telemetryRows.map((row: any, idx: number) => (
                       <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
-                        <td className="py-2.5 text-xs font-semibold">{row.name}</td>
-                        <td className={`py-2.5 text-right font-mono font-bold text-xs ${row.alert ? "text-rose-500 animate-pulse" : ""}`}>
+                        <td className="py-3 text-sm font-semibold">{row.name}</td>
+                        <td className={`py-3 text-right font-mono font-bold text-sm ${row.alert ? "text-rose-500 animate-pulse" : ""}`}>
                           {row.val}
                         </td>
-                        <td className="py-2.5 text-right font-mono text-xs text-[#47729f] dark:text-slate-500">{row.avg}</td>
-                        <td className="py-2.5 text-right font-mono text-xs text-slate-400 dark:text-slate-600">{row.base}</td>
+                        <td className="py-3 text-right font-mono text-sm text-[#47729f] dark:text-slate-400">{row.avg}</td>
+                        <td className="py-3 text-right font-mono text-sm text-slate-500 dark:text-slate-400">{row.base}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -2070,23 +2070,23 @@ function StandardMachineOverview({
                         : "bg-amber-500/10 text-amber-600 border border-amber-500/30";
 
                       return (
-                        <div key={alarm.id} className="flex items-start justify-between p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-800 hover:border-sky-300 dark:hover:border-slate-700 transition">
-                          <div className="space-y-1">
-                            <div className="text-[11px] font-bold text-[#002b5c] dark:text-slate-200 line-clamp-1">
+                        <div key={alarm.id} className="flex items-start justify-between gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-800 hover:border-sky-300 dark:hover:border-slate-700 transition">
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-[13px] font-bold text-[#002b5c] dark:text-slate-100 line-clamp-2">
                               {formatAlarmMessage(alarm.description, alarm.equipment)}
                             </div>
-                            <div className="text-[9px] text-[#47729f] dark:text-slate-500 font-mono">
+                            <div className="text-xs text-[#47729f] dark:text-slate-400 font-mono">
                               {alarm.equipment} | {alarm.timestamp}
                             </div>
                           </div>
-                          <span className={`text-[8px] font-extrabold uppercase px-2 py-0.5 rounded-md ${tone}`}>
+                          <span className={`text-[11px] font-extrabold uppercase px-2 py-0.5 rounded-md shrink-0 ${tone}`}>
                             {type}
                           </span>
                         </div>
                       );
                     })
                   ) : (
-                    <div className="py-6 text-center text-xs text-[#47729f] dark:text-slate-500 italic font-semibold">
+                    <div className="py-6 text-center text-sm text-[#47729f] dark:text-slate-500 italic font-semibold">
                       No active alarms. System operating normal.
                     </div>
                   )}
@@ -2095,7 +2095,7 @@ function StandardMachineOverview({
               <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-900 text-center">
                 <Link
                   to={`/machines/${groupId}/${unitId}/alarm`}
-                  className="text-xs font-bold text-[#1f6fb5] hover:text-[#002b5c] dark:hover:text-slate-200 hover:underline"
+                  className="text-[13px] font-bold text-[#1f6fb5] hover:text-[#002b5c] dark:hover:text-slate-200 hover:underline"
                 >
                   View All Alarms &rarr;
                 </Link>
@@ -2180,15 +2180,15 @@ function StandardMachineOverview({
                     ].map((row, rIdx) => (
                       <div
                         key={rIdx}
-                        className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-900/50 flex flex-col justify-between"
+                        className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-900/50 flex flex-col justify-between"
                       >
-                        <span className="text-[10px] text-[#47729f] dark:text-slate-500 font-medium">
+                        <span className="text-xs text-[#47729f] dark:text-slate-400 font-semibold">
                           {row.label}
                         </span>
-                        <span className={`mt-0.5 font-bold font-mono text-xs ${row.highlight ?? "text-[#002b5c] dark:text-slate-300"}`}>
+                        <span className={`mt-1 font-bold font-mono text-[15px] ${row.highlight ?? "text-[#002b5c] dark:text-slate-200"}`}>
                           {row.value}
                         </span>
-                        <span className="text-[9px] text-slate-400 dark:text-slate-600 font-mono mt-0.5">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">
                           Base: {row.base}
                         </span>
                       </div>
@@ -2224,12 +2224,12 @@ function StandardMachineOverview({
                   const fill = isOffline ? 0 : (typeof item.rawVal === "number" ? (item.rawVal / item.max) * 100 : 0);
 
                   return (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    <div key={idx} className="space-y-1.5">
+                      <div className="flex justify-between text-[13px] font-bold text-slate-600 dark:text-slate-300">
                         <span>{item.label}</span>
-                        <span className={`font-mono ${isOffline ? (item.rawVal === "Gagal Polling API" ? "text-amber-500 font-bold" : "text-rose-500 font-bold") : "text-[#002b5c] dark:text-slate-200"}`}>{val}</span>
+                        <span className={`font-mono ${isOffline ? (item.rawVal === "Gagal Polling API" ? "text-amber-500 font-bold" : "text-rose-500 font-bold") : "text-[#002b5c] dark:text-slate-100"}`}>{val}</span>
                       </div>
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden">
                         <div className={`h-full ${item.barColor} rounded-full transition-all duration-500`} style={{ width: `${fill}%` }} />
                       </div>
                     </div>
@@ -2256,12 +2256,12 @@ function StandardMachineOverview({
                   const fill = isOffline ? 0 : (typeof item.rawVal === "number" ? (item.rawVal / item.max) * 100 : 0);
 
                   return (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    <div key={idx} className="space-y-1.5">
+                      <div className="flex justify-between text-[13px] font-bold text-slate-600 dark:text-slate-300">
                         <span>{item.label}</span>
-                        <span className={`font-mono ${isOffline ? (item.rawVal === "Gagal Polling API" ? "text-amber-500 font-bold" : "text-rose-500 font-bold") : "text-[#002b5c] dark:text-slate-200"}`}>{val}</span>
+                        <span className={`font-mono ${isOffline ? (item.rawVal === "Gagal Polling API" ? "text-amber-500 font-bold" : "text-rose-500 font-bold") : "text-[#002b5c] dark:text-slate-100"}`}>{val}</span>
                       </div>
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden">
                         <div className={`h-full ${item.barColor} rounded-full transition-all duration-500`} style={{ width: `${fill}%` }} />
                       </div>
                     </div>
@@ -2278,29 +2278,29 @@ function StandardMachineOverview({
               </h4>
               <div className="space-y-4">
                 {/* Pump A */}
-                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800">
-                  <div className="flex justify-between items-center mb-1">
-                    <span className="text-xs font-extrabold text-[#002b5c] dark:text-slate-300">Dosing Pump A</span>
-                    <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${isOfflineVal(liveData.dosingA.status) ? "bg-rose-500/10 text-rose-500" : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 animate-pulse"}`}>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <span className="text-[13px] font-extrabold text-[#002b5c] dark:text-slate-200">Dosing Pump A</span>
+                    <span className={`text-[11px] px-2 py-0.5 rounded font-bold ${isOfflineVal(liveData.dosingA.status) ? "bg-rose-500/10 text-rose-500" : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 animate-pulse"}`}>
                       {liveData.dosingA.status}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 text-[9px] text-[#47729f] dark:text-slate-500 font-mono">
+                  <div className="grid grid-cols-3 gap-1.5 text-xs text-[#47729f] dark:text-slate-400 font-mono">
                     <div>
                       <div>Flow Rate</div>
-                      <div className={`font-bold ${isOfflineVal(liveData.dosingA.flow) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-300"}`}>
+                      <div className={`font-bold ${isOfflineVal(liveData.dosingA.flow) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-200"}`}>
                         {isOfflineVal(liveData.dosingA.flow) ? liveData.dosingA.flow : `${typeof liveData.dosingA.flow === "number" ? liveData.dosingA.flow.toFixed(1) : liveData.dosingA.flow} L/h`}
                       </div>
                     </div>
                     <div>
                       <div>Run Hrs</div>
-                      <div className={`font-bold ${isOfflineVal(liveData.dosingA.hrs) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-300"}`}>
+                      <div className={`font-bold ${isOfflineVal(liveData.dosingA.hrs) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-200"}`}>
                         {isOfflineVal(liveData.dosingA.hrs) ? liveData.dosingA.hrs : `${typeof liveData.dosingA.hrs === "number" ? liveData.dosingA.hrs.toLocaleString() : liveData.dosingA.hrs} h`}
                       </div>
                     </div>
                     <div>
                       <div>Daily Cons</div>
-                      <div className={`font-bold ${isOfflineVal(liveData.dosingA.cons) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-300"}`}>
+                      <div className={`font-bold ${isOfflineVal(liveData.dosingA.cons) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-200"}`}>
                         {isOfflineVal(liveData.dosingA.cons) ? liveData.dosingA.cons : `${typeof liveData.dosingA.cons === "number" ? liveData.dosingA.cons.toFixed(1) : liveData.dosingA.cons} L/d`}
                       </div>
                     </div>
@@ -2308,29 +2308,29 @@ function StandardMachineOverview({
                 </div>
 
                 {/* Pump B */}
-                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800">
-                  <div className="flex justify-between items-center mb-1">
-                    <span className="text-xs font-extrabold text-[#002b5c] dark:text-slate-300">Dosing Pump B</span>
-                    <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${isOfflineVal(liveData.dosingB.status) ? "bg-rose-500/10 text-rose-500" : "bg-slate-500/10 text-slate-500 border border-slate-500/20"}`}>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <span className="text-[13px] font-extrabold text-[#002b5c] dark:text-slate-200">Dosing Pump B</span>
+                    <span className={`text-[11px] px-2 py-0.5 rounded font-bold ${isOfflineVal(liveData.dosingB.status) ? "bg-rose-500/10 text-rose-500" : "bg-slate-500/10 text-slate-500 border border-slate-500/20"}`}>
                       {liveData.dosingB.status}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 text-[9px] text-[#47729f] dark:text-slate-500 font-mono">
+                  <div className="grid grid-cols-3 gap-1.5 text-xs text-[#47729f] dark:text-slate-400 font-mono">
                     <div>
                       <div>Flow Rate</div>
-                      <div className={`font-bold ${isOfflineVal(liveData.dosingB.flow) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-300"}`}>
+                      <div className={`font-bold ${isOfflineVal(liveData.dosingB.flow) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-200"}`}>
                         {isOfflineVal(liveData.dosingB.flow) ? liveData.dosingB.flow : `${typeof liveData.dosingB.flow === "number" ? liveData.dosingB.flow.toFixed(1) : liveData.dosingB.flow} L/h`}
                       </div>
                     </div>
                     <div>
                       <div>Run Hrs</div>
-                      <div className={`font-bold ${isOfflineVal(liveData.dosingB.hrs) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-300"}`}>
+                      <div className={`font-bold ${isOfflineVal(liveData.dosingB.hrs) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-200"}`}>
                         {isOfflineVal(liveData.dosingB.hrs) ? liveData.dosingB.hrs : `${typeof liveData.dosingB.hrs === "number" ? liveData.dosingB.hrs.toLocaleString() : liveData.dosingB.hrs} h`}
                       </div>
                     </div>
                     <div>
                       <div>Daily Cons</div>
-                      <div className={`font-bold ${isOfflineVal(liveData.dosingB.cons) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-300"}`}>
+                      <div className={`font-bold ${isOfflineVal(liveData.dosingB.cons) ? "text-rose-500" : "text-[#002b5c] dark:text-slate-200"}`}>
                         {isOfflineVal(liveData.dosingB.cons) ? liveData.dosingB.cons : `${typeof liveData.dosingB.cons === "number" ? liveData.dosingB.cons.toFixed(1) : liveData.dosingB.cons} L/d`}
                       </div>
                     </div>
@@ -2347,8 +2347,8 @@ function StandardMachineOverview({
               </h4>
               <div className="space-y-4">
                 <div className="flex justify-between items-center">
-                  <span className="text-xs font-bold text-slate-500">Operation Status</span>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isOfflineVal(liveData.blowdown.status) ? "bg-rose-500/10 text-rose-500 border-rose-500/20" : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"}`}>
+                  <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">Operation Status</span>
+                  <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${isOfflineVal(liveData.blowdown.status) ? "bg-rose-500/10 text-rose-500 border-rose-500/20" : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"}`}>
                     {liveData.blowdown.status}
                   </span>
                 </div>
@@ -2360,12 +2360,12 @@ function StandardMachineOverview({
                   const fill = isOffline ? 0 : (typeof item.rawVal === "number" ? (item.rawVal / item.max) * 100 : 0);
 
                   return (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    <div key={idx} className="space-y-1.5">
+                      <div className="flex justify-between text-[13px] font-bold text-slate-600 dark:text-slate-300">
                         <span>{item.label}</span>
-                        <span className={`font-mono ${isOffline ? "text-rose-500 font-bold" : "text-[#002b5c] dark:text-slate-200"}`}>{val}</span>
+                        <span className={`font-mono ${isOffline ? "text-rose-500 font-bold" : "text-[#002b5c] dark:text-slate-100"}`}>{val}</span>
                       </div>
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden">
                         <div className={`h-full ${item.barColor} rounded-full transition-all duration-500`} style={{ width: `${fill}%` }} />
                       </div>
                     </div>
@@ -2377,23 +2377,23 @@ function StandardMachineOverview({
 
           {/* pH & TDS Temp Supply 24H Line Chart */}
           <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm transition-colors duration-300">
-            <h4 className="text-sm font-extrabold text-[#002b5c] dark:text-slate-100 mb-4 border-b border-[#acd3ff]/30 pb-2">
+            <h4 className="text-base font-extrabold text-[#002b5c] dark:text-slate-100 mb-4 border-b border-[#acd3ff]/30 pb-2.5">
               pH, TDS Supply, Supply Water Temp Trend
             </h4>
-            <div className="h-64 min-h-0">
+            <div className="h-72 min-h-0">
               <Line data={processChartData} options={chartOptions} />
             </div>
           </div>
 
           {/* Area Equipment Status Table */}
           <div className="bg-white dark:bg-slate-950 border border-[#acd3ff] dark:border-slate-800 rounded-xl p-5 shadow-sm transition-colors duration-300">
-            <h4 className="text-sm font-extrabold text-[#002b5c] dark:text-slate-100 mb-4 border-b border-[#acd3ff]/30 pb-2">
+            <h4 className="text-base font-extrabold text-[#002b5c] dark:text-slate-100 mb-4 border-b border-[#acd3ff]/30 pb-2.5">
               Equipment Status & Area Matrix
             </h4>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+            <div className="overflow-x-auto scrollbar-thin">
+              <table className="w-full min-w-[820px] text-left text-[13px] border-collapse">
                 <thead>
-                  <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800/50 text-[10px] uppercase tracking-wider text-[#47729f] dark:text-slate-500 font-bold">
+                  <tr className="border-b border-[#acd3ff]/50 dark:border-slate-800/50 text-xs uppercase tracking-wider text-[#47729f] dark:text-slate-400 font-extrabold">
                     <th className="pb-3 px-3">Area / Loop</th>
                     <th className="pb-3 px-3">Status</th>
                     <th className="pb-3 px-3 text-right">Flow (m³/h)</th>
@@ -2406,12 +2406,12 @@ function StandardMachineOverview({
                     <th className="pb-3 px-3 text-center">Maint.</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-300">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-900 font-medium text-[#002b5c] dark:text-slate-200">
                   {liveData.equipment.map((row, idx) => (
                     <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
-                      <td className="py-3 px-3 font-bold">{row.area}</td>
-                      <td className="py-3 px-3">
-                        <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold ${row.status === "Running"
+                      <td className="py-3.5 px-3 font-bold">{row.area}</td>
+                      <td className="py-3.5 px-3">
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-xs font-bold ${row.status === "Running"
                             ? "bg-emerald-500/15 text-emerald-500"
                             : row.status === "Stopped"
                             ? "bg-amber-500/15 text-amber-500"
@@ -2421,36 +2421,36 @@ function StandardMachineOverview({
                           {row.status}
                         </span>
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono ${isOfflineVal(row.flow) ? "text-rose-500 font-bold" : ""}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono ${isOfflineVal(row.flow) ? "text-rose-500 font-bold" : ""}`}>
                         {typeof row.flow === "number" ? row.flow.toFixed(1) : row.flow}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono ${isOfflineVal(row.press) ? "text-rose-500 font-bold" : ""}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono ${isOfflineVal(row.press) ? "text-rose-500 font-bold" : ""}`}>
                         {typeof row.press === "number" ? row.press.toFixed(2) : row.press}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono ${isOfflineVal(row.curr) ? "text-rose-500 font-bold" : ""}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono ${isOfflineVal(row.curr) ? "text-rose-500 font-bold" : ""}`}>
                         {typeof row.curr === "number" ? row.curr.toFixed(1) : row.curr}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono ${isOfflineVal(row.pow) ? "text-rose-500 font-bold" : ""}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono ${isOfflineVal(row.pow) ? "text-rose-500 font-bold" : ""}`}>
                         {typeof row.pow === "number" ? row.pow.toFixed(1) : row.pow}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono font-bold ${isOfflineVal(row.vib) ? "text-rose-500" : typeof row.vib === "number" && row.vib >= 7.1 ? "text-rose-500" : typeof row.vib === "number" && row.vib >= 4.5 ? "text-amber-500" : "text-sky-500"}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono font-bold ${isOfflineVal(row.vib) ? "text-rose-500" : typeof row.vib === "number" && row.vib >= 7.1 ? "text-rose-500" : typeof row.vib === "number" && row.vib >= 4.5 ? "text-amber-500" : "text-sky-500"}`}>
                         <div>{typeof row.vib === "number" ? row.vib.toFixed(2) : row.vib}</div>
                         {(row as any).vibAxes &&
                           ((row as any).vibAxes.x !== null || (row as any).vibAxes.y !== null || (row as any).vibAxes.z !== null) && (
-                            <div className="text-[9.5px] font-normal text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
                               X {(row as any).vibAxes.x ?? "—"} · Y {(row as any).vibAxes.y ?? "—"} · Z {(row as any).vibAxes.z ?? "—"}
                               {(row as any).vibAxes.temp !== null ? ` · ${(row as any).vibAxes.temp}°C` : ""}
                             </div>
                           )}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono font-bold ${isOfflineVal(row.temp) ? "text-rose-500" : "text-orange-500"}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono font-bold ${isOfflineVal(row.temp) ? "text-rose-500" : "text-orange-500"}`}>
                         {typeof row.temp === "number" ? row.temp.toFixed(1) : row.temp}
                       </td>
-                      <td className={`py-3 px-3 text-right font-mono ${isOfflineVal(row.hrs) ? "text-rose-500 font-bold" : "text-[#47729f] dark:text-slate-500"}`}>
+                      <td className={`py-3.5 px-3 text-right font-mono ${isOfflineVal(row.hrs) ? "text-rose-500 font-bold" : "text-[#47729f] dark:text-slate-400"}`}>
                         {typeof row.hrs === "number" ? row.hrs.toLocaleString() : row.hrs}
                       </td>
-                      <td className="py-3 px-3 text-center">
-                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${row.maint === "Good"
+                      <td className="py-3.5 px-3 text-center">
+                        <span className={`inline-block px-2.5 py-0.5 rounded text-xs font-bold ${row.maint === "Good"
                             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                             : isOfflineVal(row.maint)
                             ? "bg-rose-500/10 text-rose-500 font-bold"
